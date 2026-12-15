@@ -1,0 +1,203 @@
+import DaylightHosts
+import Foundation
+import Network
+import Security
+
+struct SunshineHTTP: Sendable {
+    // SecIdentity is an immutable certificate/private-key pair.
+    struct Trust: @unchecked Sendable {
+        let port: Int
+        let identity: SecIdentity
+        let serverDER: Data
+    }
+
+    let endpoint: HostEndpoint
+    let trust: Trust?
+
+    func request(_ path: String, query: String, timeout: TimeInterval = 5,
+                 post: Data? = nil, contentType: String? = nil) async throws -> Data {
+        try Task.checkCancellation()
+        let port = trust?.port ?? endpoint.port
+        let host = endpoint.host.contains(":")
+            ? "[\(endpoint.host.replacingOccurrences(of: "%", with: "%25"))]" : endpoint.host
+        let target = query.isEmpty ? path : "\(path)?\(query)"
+        var headers = "\(post == nil ? "GET" : "POST") \(target) HTTP/1.1\r\n"
+        headers += "Host: \(host):\(port)\r\nConnection: close\r\nAccept-Encoding: identity\r\n"
+        if let post {
+            headers += "Content-Length: \(post.count)\r\n"
+            if let contentType { headers += "Content-Type: \(contentType)\r\n" }
+        }
+        var message = Data((headers + "\r\n").utf8)
+        if let post { message.append(post) }
+        let connection = try Exchange(host: endpoint.host, port: port, trust: trust)
+        return try await connection.run(message, timeout: timeout)
+    }
+}
+
+/// One connection per request. No redirects, credential cache, TLS resumption,
+/// or automatic GET retries (a launch request changes state on the host).
+private final class Exchange: @unchecked Sendable {
+    // All mutable state, including TLS callbacks and cancellation, is confined to queue.
+    private let queue = DispatchQueue(label: "app.daylight.mac.sunshine")
+    private var connection: NWConnection!
+    private var completion: CheckedContinuation<Data, Error>?
+    private var cancelled = false
+    private var response = HTTPResponse()
+    private var pinMatched = false
+    private var identityRequested = false
+    private let secure: Bool
+
+    init(host: String, port: Int, trust: SunshineHTTP.Trust?) throws {
+        secure = trust != nil
+        var tls: NWProtocolTLS.Options?
+        if let trust {
+            guard let identity = sec_identity_create(trust.identity) else { throw SessionError.crypto }
+            let options = NWProtocolTLS.Options()
+            let security = options.securityProtocolOptions
+            sec_protocol_options_set_min_tls_protocol_version(security, .TLSv12)
+            sec_protocol_options_set_tls_resumption_enabled(security, false)
+            sec_protocol_options_set_tls_tickets_enabled(security, false)
+            sec_protocol_options_set_verify_block(security, { [weak self] _, peer, accept in
+                let peerTrust = sec_trust_copy_ref(peer).takeRetainedValue()
+                SecTrustSetNetworkFetchAllowed(peerTrust, false)
+                let chain = SecTrustCopyCertificateChain(peerTrust) as? [SecCertificate]
+                let matches = chain?.first.map { SecCertificateCopyData($0) as Data == trust.serverDER } == true
+                self?.pinMatched = matches
+                accept(matches)
+                if !matches { self?.finish(.failure(SessionError.changedCertificate)) }
+            }, queue)
+            sec_protocol_options_set_challenge_block(security, { [weak self] _, reply in
+                guard self?.pinMatched == true else { return reply(nil) }
+                self?.identityRequested = true
+                reply(identity)
+            }, queue)
+            tls = options
+        }
+        guard let raw = UInt16(exactly: port), let service = NWEndpoint.Port(rawValue: raw) else {
+            throw SessionError.invalidResponse
+        }
+        connection = NWConnection(host: NWEndpoint.Host(host), port: service,
+                                  using: NWParameters(tls: tls, tcp: NWProtocolTCP.Options()))
+    }
+
+    func run(_ message: Data, timeout: TimeInterval) async throws -> Data {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { completion in
+                queue.async {
+                    self.completion = completion
+                    guard !self.cancelled else { return self.finish(.failure(CancellationError())) }
+                    self.connection.stateUpdateHandler = { state in
+                        guard self.completion != nil else { return }
+                        switch state {
+                        case .ready:
+                            guard !self.secure || (self.pinMatched && self.identityRequested) else {
+                                return self.finish(.failure(SessionError.tls))
+                            }
+                            self.connection.send(content: message, completion: .contentProcessed { error in
+                                if let error { self.fail(error) } else { self.receive() }
+                            })
+                        case .failed(let error), .waiting(let error): self.fail(error)
+                        default: break
+                        }
+                    }
+                    self.connection.start(queue: self.queue)
+                    self.queue.asyncAfter(deadline: .now() + timeout) { [weak self = self] in
+                        self?.finish(.failure(SessionError.timedOut))
+                    }
+                }
+            }
+        } onCancel: {
+            self.queue.async {
+                self.cancelled = true
+                self.finish(.failure(CancellationError()))
+            }
+        }
+    }
+
+    private func receive() {
+        guard completion != nil else { return }
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 32 * 1024) { data, _, end, error in
+            do {
+                if let body = try self.response.receive(data, end: end && error == nil) {
+                    self.finish(.success(body))
+                } else if let error {
+                    self.fail(error)
+                } else {
+                    self.receive()
+                }
+            } catch {
+                self.finish(.failure(error))
+            }
+        }
+    }
+
+    private func fail(_ error: NWError) {
+        if case .tls = error { finish(.failure(SessionError.tls)) }
+        else { finish(.failure(SessionError.unavailable)) }
+    }
+
+    private func finish(_ result: Result<Data, Error>) {
+        guard let completion else { return }
+        self.completion = nil
+        connection.stateUpdateHandler = nil
+        connection.cancel()
+        completion.resume(with: result)
+    }
+}
+
+/// Sunshine's Simple-Web-Server sends uncompressed XML with a Content-Length
+/// or closes after the response. Reject redirects and ambiguous framing.
+struct HTTPResponse {
+    private static let maxHeader = 16 * 1024
+    private static let maxBody = 1024 * 1024
+    private var buffer = Data()
+    private var receivedHeaders = false
+    private var length: Int?
+
+    mutating func receive(_ data: Data?, end: Bool) throws -> Data? {
+        if let data { buffer.append(data) }
+        if !receivedHeaders {
+            guard let delimiter = buffer.range(of: Data("\r\n\r\n".utf8)) else {
+                guard !end, buffer.count <= Self.maxHeader else { throw SessionError.invalidResponse }
+                return nil
+            }
+            guard delimiter.lowerBound <= Self.maxHeader,
+                  let headers = String(data: buffer[..<delimiter.lowerBound], encoding: .utf8)
+            else { throw SessionError.invalidResponse }
+            try parse(headers)
+            buffer.removeSubrange(..<delimiter.upperBound)
+            receivedHeaders = true
+        }
+        guard buffer.count <= (length ?? Self.maxBody) else { throw SessionError.invalidResponse }
+        if let length {
+            if buffer.count == length { return buffer }
+            if end { throw SessionError.invalidResponse }
+        } else if end {
+            return buffer
+        }
+        return nil
+    }
+
+    private mutating func parse(_ headers: String) throws {
+        let lines = headers.components(separatedBy: "\r\n")
+        let status = lines[0].split(separator: " ")
+        guard status.count >= 2, status[0] == "HTTP/1.1" || status[0] == "HTTP/1.0" else {
+            throw SessionError.invalidResponse
+        }
+        if status[1] == "401" { throw SessionError.unauthorized }
+        guard status[1] == "200" else { throw SessionError.invalidResponse }
+        for line in lines.dropFirst() {
+            guard let separator = line.firstIndex(of: ":") else { throw SessionError.invalidResponse }
+            let value = line[line.index(after: separator)...].trimmingCharacters(in: .whitespaces)
+            switch line[..<separator].lowercased() {
+            case "content-length":
+                guard length == nil, let count = Int(value), (1...Self.maxBody).contains(count)
+                else { throw SessionError.invalidResponse }
+                length = count
+            case "transfer-encoding": throw SessionError.invalidResponse
+            case "content-encoding" where value.lowercased() != "identity": throw SessionError.invalidResponse
+            default: break
+            }
+        }
+    }
+}
