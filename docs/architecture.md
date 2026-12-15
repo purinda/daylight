@@ -79,11 +79,11 @@ before forwarding paste. Serialise [clipboard transactions](clipboard.md)
 off the media queues. Cancel on focus loss. If either direction is unavailable,
 keep streaming with separate clipboards.
 
-**Daylight statistics** ship with the first streaming build. Input, transport,
-decoder, renderer and audio paths publish numeric counters and timestamps to a
-bounded, nonblocking collector. A background worker correlates frames and
-provides snapshots for the [live view and benchmark](performance.md). Keep
-aggregation, UI updates and export out of callback threads.
+**[Session statistics](performance.md)** read the decoded size, presented
+frame count and estimated network round trip while the panel is visible.
+Compile detailed instrumentation, benchmarks and export only into debug
+builds, starting with the first stream. In those builds a background worker
+correlates bounded timing samples off the media threads.
 
 ## Ending a session
 

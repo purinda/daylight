@@ -60,6 +60,10 @@ can be negotiated and verified.
 
 ## Statistics
 
+The regular panel uses only the RTT estimate from this table, alongside
+Daylight's decoded size and presented frame rate. The remaining fields
+inform [debug diagnostics](performance.md#measurement-boundaries).
+
 | Source | Interpretation for Daylight |
 | --- | --- |
 | [`DECODE_UNIT`](https://github.com/moonlight-stream/moonlight-common-c/blob/bf0fe07b3df9b1250c9627bbebe18c30c7b5118b/src/Limelight.h#L158-L209) | `enqueueTimeUs − receiveTimeUs` spans first buffer to assembly on the local core clock. `presentationTimeUs` is media time. `frameHostProcessingLatency` is host-reported in tenths of a millisecond, with zero meaning unavailable. |
@@ -70,4 +74,4 @@ can be negotiated and verified.
 Mark video `packetCountFecRecovered`, `packetCountFecFailed`, `packetCountOOS`
 and `packetCountInvalid` **unavailable**. These counters establish neither zero
 loss nor an exact loss rate. Validate any replacement against known packet
-loss before enabling it in [Daylight statistics](performance.md#measurement-boundaries).
+loss before enabling it in the debug inspector.

@@ -107,28 +107,13 @@
         <div id="toast" role="status" hidden></div>
       </div>
 
-      <aside id="inspector" aria-label="Session Statistics" hidden>
+      <aside id="inspector" class="compact" aria-label="Session Statistics" hidden>
         <header><h2>Session Statistics</h2><button data-act="stats" title="Close statistics" aria-label="Close statistics" data-icon="close"></button></header>
-        <div class="delay">
-          <div class="subhead"><b>Client video delay</b><small>Last 30 s</small></div>
-          <div class="metric"><strong id="median"></strong><span>ms</span><small>Median</small><span class="p95"><b id="p95"></b> ms p95</span></div>
-          <svg id="plot" role="img" aria-label="Sample client video delay over 30 seconds, milliseconds" viewBox="0 0 300 113"></svg>
-        </div>
-        <div class="readings">
-          <div>Presented<span>60 fps</span></div>
-          <div>Frame gap <small>p95</small><span>16.9 ms</span></div>
-          <div>Frames dropped<span>0</span></div>
-        </div>
-        <div class="stages">
-          <div class="subhead"><b>On this Mac</b><small>Median</small></div>
-          <div id="breakdown"></div>
-        </div>
-        <div class="network">
-          <div class="subhead"><b>Network</b><small>Estimated</small></div>
-          <div>Round trip <small>RTT</small><span>6 ms</span></div>
-          <div>RTT deviation<span>1 ms</span></div>
-        </div>
-        <button class="primary" data-act="benchmark"><span data-icon="gauge"></span>Run Benchmark</button>
+        <dl class="summary">
+          <div><dt>Stream resolution</dt><dd data-stat="resolution"></dd></div>
+          <div><dt>Frame rate</dt><dd data-stat="fps"></dd></div>
+          <div><dt>Network round trip</dt><dd data-stat="rtt"></dd></div>
+        </dl>
       </aside>
     </section>
     <div id="popup" hidden></div>

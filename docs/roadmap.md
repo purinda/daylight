@@ -3,7 +3,7 @@
 [Daylight](../README.md) · [Desktop](desktop.md) · [Architecture](architecture.md) · [Clipboard](clipboard.md) · [Performance](performance.md)
 
 The first usable desktop release requires **Linux copy → Mac paste and Mac
-copy → Linux paste**, responsive everyday editing and built-in measurements.
+copy → Linux paste**, responsive everyday editing and simple session statistics.
 Streaming alone is an intermediate build and a fallback for unsupported hosts.
 These are proposed milestones. No client tests or benchmarks have run.
 
@@ -12,8 +12,8 @@ These are proposed milestones. No client tests or benchmarks have run.
 | Step | Acceptance test |
 | --- | --- |
 | 0. Prove the shared clipboard | Run the [two-way experiment](clipboard.md#first-experiment) on the intended Linux session. Require 20 exact pastes each way and pass the conflict, focus and failure cases below. Record any access barrier. Stock streaming work can proceed while clipboard support is unresolved. |
-| 1. First streaming build | Pair by address, open an advertised desktop and reach hardware-decoded H.264 video with stereo audio and input. Disconnect and resume without a second PIN or helper. Reject wrong PINs and changed certificates. Cancel a stalled start and retry. Pass the [statistics tests](performance.md#acceptance-tests) and save the first built-in benchmark. |
-| 2. Integrated desktop | Enable Shared Clipboard, complete the [clipboard checks](#clipboard-checks) and [desktop checks](#desktop-checks) and rerun the benchmark after each change to the streaming paths. |
+| 1. First streaming build | Pair by address, open an advertised desktop and reach hardware-decoded H.264 video with stereo audio and input. Disconnect and resume without a second PIN or helper. Reject wrong PINs and changed certificates. Cancel a stalled start and retry. Pass the [statistics tests](performance.md#acceptance-tests) and record the first baseline in a debug build. |
+| 2. Integrated desktop | Enable Shared Clipboard, complete the [clipboard checks](#clipboard-checks) and [desktop checks](#desktop-checks) and repeat internal performance tests after streaming changes. |
 | 3. First usable release | Demonstrate both clipboard directions on the intended Linux desktop and every other supported setup. List streaming-only combinations. Meet the [performance targets](#performance-targets) and pass the recovery checks without data loss or stuck input. |
 
 ## Clipboard checks
@@ -43,9 +43,10 @@ streaming-only state and uninterrupted input, video and audio.
 
 ## Performance targets
 
-Use [Daylight's benchmark](performance.md#run-a-benchmark) on the wired
-1080p60 reference setup. Compare each run with earlier Daylight builds under
-matching conditions. Report missing data and repeat incomplete runs.
+Run [developer benchmarks](performance.md#developer-benchmarks) on the wired
+1080p60 reference setup. Compare like-for-like Daylight debug builds. Report
+missing data and repeat incomplete runs. Verify separately that releases
+contain only the three session readings and no benchmark tools.
 
 - Target p95 local input handling ≤ 2 ms for ordinary forwarded keys and p95
   client video delay ≤ 33 ms from complete frame callback to actual presentation.

@@ -166,6 +166,14 @@ h2 { font-size: 18px; letter-spacing: -.35px; font-weight: 660 }
 #inspector header button { width: 23px; height: 23px; border-radius: 50%; background: #0001 }
 #inspector header button:hover { background: #0002 }
 #inspector header .icon { width: 14px; height: 14px; stroke-width: 2.4 }
+#inspector.compact { width: 290px; padding: 15px 18px 13px; border-radius: 16px; background-color: #fcfcffed }
+#inspector.compact h2 { font-size: 16px; letter-spacing: -.2px; font-weight: 620 }
+.summary { margin: 11px 0 0; padding-top: 8px; border-top: 1px solid var(--line) }
+.summary div { display: flex; justify-content: space-between; align-items: baseline; line-height: 29px }
+.summary dt { color: #545861 }
+.summary dd { margin: 0; font-weight: 560 }
+
+/* Detailed inspector in the developer preview */
 #inspector>div { border-top: 1px solid var(--line); margin-top: 11px; padding-top: 11px }
 .subhead { justify-content: space-between; font-size: 14px }
 .subhead b { font-weight: 600 }

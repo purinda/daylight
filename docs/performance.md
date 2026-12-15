@@ -2,20 +2,38 @@
 
 [Daylight](../README.md) · [Streaming paths](architecture.md#streaming-paths) · [Release tests](roadmap.md)
 
-Build the following tools into the **first streaming build**. Use one Daylight
-collector for everyday diagnosis and repeatable runs. All budgets below are
-initial targets awaiting measurement.
+Keep the release UI small. Build separate development diagnostics into the
+**first streaming debug build**. All budgets below are proposed targets.
 
-## In the app
+## Session statistics
 
-Open **View → Session Statistics** in a window or full screen. Show presented
-fps, client video delay, frame gaps, drops, network estimates and audio
-underruns for the last 30 seconds. Refresh once a second. Provide a keyboard
-shortcut, VoiceOver labels, units and a text table alongside any graphs.
-Opening the overlay must leave capture and pacing unchanged.
+Click **Statistics** or press **S** in the [offline preview](mockups/index.html)
+to toggle the panel. In the native client, keep the shortcut local to Daylight
+controls so typing in the remote app still works.
 
-Expand a stage to see sample count, median, p95 and p99 for durations, plus
-counts and rates for discrete events. Label values **measured on Mac**,
+| Reading | What it means |
+| --- | --- |
+| Stream resolution | Current decoded width × height in pixels, even if the host reduced the requested size. |
+| Frame rate | Distinct frames presented per second, in fps. |
+| Network round trip | Estimated time to the host and back in ms. |
+
+Refresh once a second only while visible. Reuse the current frame size,
+presentation counter and cached transport estimate. Label missing or stale
+values **Unavailable** and clear them on reconnect. Include VoiceOver labels
+and units. Stop sampling on close and store no history.
+
+## Debug builds only
+
+Exclude the detailed collector, inspector, benchmark commands and export
+code from native release builds. There is no switch or shortcut to enable
+them in a release. The remaining measurement and benchmark plan applies to
+development builds.
+
+In the [debug inspector](mockups/04-debug-statistics.png), show a 30-second
+timeline, stage timings, frame gaps, drops, network estimates and audio
+underruns. Provide a text alternative to charts. Show sample count, median,
+p95 and p99 for durations, plus counts and rates for discrete events.
+Label values **measured on Mac**,
 **host reported**, **estimated** or **unavailable**. Exclude missing samples
 from percentiles, show coverage and flag small samples.
 
@@ -46,9 +64,9 @@ Neither RTT nor the first frame after input establishes when a specific change
 became visible. Optionally film a physical input indicator and a deterministic
 screen response together to validate end-to-end latency independently.
 
-## Run a benchmark
+## Developer benchmarks
 
-1. Choose **Session → Run Benchmark**. Record the Daylight build, Mac model,
+1. Choose **Run Benchmark** in the debug inspector. Record the Daylight build, Mac model,
    OS, host build and encoder if known, network type, codec, bitrate, requested
    and decoded frame sizes, frame rate, display refresh, window mode and power
    state. Start with wired LAN, H.264 SDR at 1920×1080, 20 Mbps, 60 fps and
@@ -68,7 +86,7 @@ screen response together to validate end-to-end latency independently.
 
 ## Cost and privacy
 
-Use preallocated per-producer rings, counters and fixed-size histograms.
+Use preallocated per-producer rings, counters and fixed-size histograms in debug builds.
 On overflow count lost measurements and continue streaming. No locks, heap
 allocation, disk writes or waiting in the collection path. Aggregate off the
 media threads. Discard raw samples after aggregation. Never record keystrokes,
@@ -76,6 +94,16 @@ pointer locations, clipboard contents, media, credentials or host addresses.
 No automatic upload.
 
 ## Acceptance tests
+
+**Release builds**
+
+- Check the three readings, including a host-capped resolution, a frame rate
+  below the requested rate and unavailable RTT. Verify keyboard and VoiceOver
+  access, unchanged input capture and pacing, and no polling after close.
+- Inspect the release build and menus. No detailed collector, benchmark action,
+  hidden command, developer flag or export path should be present.
+
+**Debug builds**
 
 - Feed known timestamps, reordered frames, missing presentations and a
   reconnect into the collector. Verify stage durations, percentile bins,
