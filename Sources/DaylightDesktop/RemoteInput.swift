@@ -10,20 +10,20 @@ enum RemoteEvent: Equatable {
     case horizontal(Int16)
 
     @MainActor
-    func send() {
+    func send() -> Bool {
         switch self {
         case let .key(key, down, modifiers):
             // The high bit marks a normalized Win32 key in the GameStream protocol.
-            LiSendKeyboardEvent(key.vk | Int16.min, CChar(down ? KEY_ACTION_DOWN : KEY_ACTION_UP),
-                                modifiers | (key.extended ? CChar(MODIFIER_EXTENDED) : 0))
+            return LiSendKeyboardEvent(key.vk | Int16.min, CChar(down ? KEY_ACTION_DOWN : KEY_ACTION_UP),
+                                       modifiers | (key.extended ? CChar(MODIFIER_EXTENDED) : 0)) == 0
         case let .move(p):
-            LiSendMousePositionEvent(p.x, p.y, p.width, p.height)
+            return LiSendMousePositionEvent(p.x, p.y, p.width, p.height) == 0
         case let .button(button, down):
-            LiSendMouseButtonEvent(CChar(down ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE), button)
+            return LiSendMouseButtonEvent(CChar(down ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE), button) == 0
         case let .vertical(units):
-            LiSendHighResScrollEvent(units)
+            return LiSendHighResScrollEvent(units) == 0
         case let .horizontal(units):
-            LiSendHighResHScrollEvent(units)
+            return LiSendHighResHScrollEvent(units) == 0
         }
     }
 }
@@ -32,18 +32,24 @@ enum RemoteEvent: Equatable {
 final class RemoteInput {
     enum Route { case local, remote, release }
 
-    private let send: @MainActor (RemoteEvent) -> Void
+    private enum ClipboardDecision { case idle, deciding, handled }
+    private var clipboardDecision = ClipboardDecision.idle
+    private var consumedShortcuts: Set<Int> = []
+    private let enqueue: @MainActor (RemoteEvent) -> Bool
     private var bindings: [Int: [RemoteKey]] = [:]
     private var keys: [RemoteKey] = []
     private var buttons: Set<Int32> = []
     private var scrollRemainder = CGPoint.zero
     private var allowMomentum = false
 
-    init(send: @escaping @MainActor (RemoteEvent) -> Void = { $0.send() }) {
-        self.send = send
+    init(send: @escaping @MainActor (RemoteEvent) -> Bool = { $0.send() }) {
+        enqueue = send
     }
 
-    func keyboard(_ event: NSEvent, terminal: Bool) -> Route {
+    @discardableResult
+    private func send(_ event: RemoteEvent) -> Bool { enqueue(event) }
+
+    func keyboard(_ event: NSEvent, terminal: Bool, onClipboardShortcut: ((Bool) -> Bool)? = nil) -> Route {
         let code = Int(event.keyCode)
         let flags = event.modifierFlags
         switch event.type {
@@ -68,6 +74,7 @@ final class RemoteInput {
             }
             return .local // Let AppKit update its own modifier state too.
         case .keyUp:
+            if consumedShortcuts.remove(code) != nil { return .remote }
             guard bindings[code] != nil else { return .local }
             release(code)
             return .remote
@@ -75,9 +82,21 @@ final class RemoteInput {
             if code == kVK_Escape, flags.contains([.control, .option]), !flags.contains(.command) {
                 return .release
             }
+            if event.isARepeat, consumedShortcuts.contains(code) { return .remote }
+            // AppKit can omit a Command key equivalent's key-up. A fresh
+            // physical down always starts a new gesture.
+            if !event.isARepeat, clipboardDecision == .idle { consumedShortcuts.remove(code) }
             guard let chord = RemoteKey.chord(code, flags: flags, terminal: terminal) else { return .local }
             // Sunshine handles repeat. Don't resurrect a key held through a focus change.
-            if !event.isARepeat { press(code, chord) }
+            guard !event.isARepeat, bindings[code] == nil else { return .remote }
+            if (code == kVK_ANSI_C || code == kVK_ANSI_V),
+               flags.intersection(.deviceIndependentFlagsMask) == .command {
+                guard clipboardDecision == .idle else { return .remote }
+                if let onClipboardShortcut, interceptClipboard(code, using: onClipboardShortcut) {
+                    return .remote
+                }
+            }
+            press(code, chord)
             return .remote
         default:
             return .local
@@ -86,23 +105,68 @@ final class RemoteInput {
 
     private var modifiers: CChar { keys.reduce(0) { $0 | $1.modifier } }
 
-    private func press(_ code: Int, _ chord: [RemoteKey]) {
-        guard bindings[code] == nil else { return }
+    private func interceptClipboard(_ code: Int, using handler: (Bool) -> Bool) -> Bool {
+        clipboardDecision = .deciding
+        defer { clipboardDecision = .idle }
+        consumedShortcuts.insert(code)
+        if handler(code == kVK_ANSI_V) || clipboardDecision == .handled { return true }
+        // Do not forward a down if a nested event already released it.
+        return consumedShortcuts.remove(code) == nil
+    }
+
+    func sendClipboardShortcut(paste: Bool, terminal: Bool) -> Bool {
+        // A callback can send synchronously. Even a failed attempt consumes
+        // the gesture so a false result cannot trigger a second chord.
+        let previous = clipboardDecision
+        guard previous != .handled else { return false }
+        clipboardDecision = .handled
+        defer { if previous == .idle { clipboardDecision = .idle } }
+
+        let code = paste ? kVK_ANSI_V : kVK_ANSI_C
+        guard let chord = RemoteKey.chord(code, flags: .command, terminal: terminal),
+              bindings[code] == nil else { return false }
+        // A delayed acknowledgement may arrive while other keys are down.
+        // Reuse a held Ctrl or required Shift, but never change the shortcut.
+        let required = chord.reduce(CChar(0)) { $0 | $1.modifier }
+        guard keys.allSatisfy({ $0.modifier & required != 0 }) else { return false }
+        let pressed = press(code, chord.filter { $0.modifier & modifiers == 0 })
+        let released = release(code)
+        return pressed && released
+    }
+
+    @discardableResult
+    private func press(_ code: Int, _ chord: [RemoteKey]) -> Bool {
+        guard bindings[code] == nil else { return false }
         bindings[code] = chord
         for key in chord where !keys.contains(key) {
             keys.append(key)
-            send(.key(key, down: true, modifiers: modifiers))
+            guard send(.key(key, down: true, modifiers: modifiers)) else {
+                keys.removeAll { $0 == key }
+                return false
+            }
+            guard bindings[code] != nil else { return false }
         }
+        return true
     }
 
-    private func release(_ code: Int) {
+    @discardableResult
+    private func release(_ code: Int) -> Bool {
         // Resolve on key-down only. A translated modifier may still be held
         // by another shortcut or by the corresponding physical key.
-        guard let chord = bindings.removeValue(forKey: code) else { return }
-        for key in chord.reversed() where !bindings.values.contains(where: { $0.contains(key) }) {
+        guard let chord = bindings.removeValue(forKey: code) else { return false }
+        var success = true
+        for key in chord.reversed() where keys.contains(key) {
+            guard !bindings.values.contains(where: { $0.contains(key) }) else { continue }
             keys.removeAll { $0 == key }
-            send(.key(key, down: false, modifiers: modifiers))
+            let up = RemoteEvent.key(key, down: false, modifiers: modifiers)
+            if !send(up) {
+                // Retry only a rejected release, never a down. If the queue
+                // remains full, retain the key for releaseAll() cleanup.
+                success = false
+                if !send(up) { keys.append(key) }
+            }
         }
+        return success
     }
 
     func pointer(_ event: NSEvent, at point: CGPoint, in viewport: Viewport) {
@@ -165,6 +229,8 @@ final class RemoteInput {
     }
 
     func releaseAll() {
+        if clipboardDecision == .deciding { clipboardDecision = .handled }
+        consumedShortcuts.removeAll()
         for button in buttons { send(.button(button, down: false)) }
         buttons.removeAll()
         bindings.removeAll()

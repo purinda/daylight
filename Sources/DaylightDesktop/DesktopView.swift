@@ -23,6 +23,9 @@ public final class DesktopView: NSView, Sendable {
     public override var acceptsFirstResponder: Bool { inputEnabled }
     public var terminalProfile = false
     public var onReleaseInput: (() -> Void)?
+    /// Called on plain Command-C (false) or Command-V (true). Return true to
+    /// consume the gesture, or false to keep the normal Linux-only shortcut.
+    public var onClipboardShortcut: ((Bool) -> Bool)?
     public var frameSize: CGSize { decoder.latest?.size ?? .zero }
     public var presentedFPS: Int { stopped ? 0 : presenter?.fps ?? 0 }
 
@@ -118,6 +121,7 @@ public final class DesktopView: NSView, Sendable {
         releaseInput()
         stopped = true
         onReleaseInput = nil
+        onClipboardShortcut = nil
         stopObserving()
         presenter?.layer.removeFromSuperlayer()
         decoder.shutdown()
@@ -129,12 +133,13 @@ public final class DesktopView: NSView, Sendable {
         set {
             guard !stopped, newValue != inputEnabled else { return }
             if newValue {
-                // AppKit may route Command equivalents to menus and swallow their key-ups.
-                // Observe only this app, and only while the desktop is first responder.
+                // Intercept before performKeyEquivalent and menu dispatch. A consumed
+                // event must never also trigger a local copy or paste.
                 monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) {
                     [weak self] event in
                     guard let self, self.captures(event) else { return event }
-                    switch self.remote.keyboard(event, terminal: self.terminalProfile) {
+                    switch self.remote.keyboard(event, terminal: self.terminalProfile,
+                                                onClipboardShortcut: self.onClipboardShortcut) {
                     case .local: return event
                     case .remote: return nil
                     case .release:
@@ -154,6 +159,13 @@ public final class DesktopView: NSView, Sendable {
 
     public func releaseInput() { inputEnabled = false }
 
+    /// Enqueue one complete shortcut in the current profile, bypassing the
+    /// gesture callback. A false result must not be retried automatically.
+    public func sendClipboardShortcut(paste: Bool) -> Bool {
+        guard hasInputFocus else { return false }
+        return remote.sendClipboardShortcut(paste: paste, terminal: terminalProfile)
+    }
+
     private func relinquish() {
         guard inputEnabled else { return }
         releaseInput()
@@ -172,11 +184,14 @@ public final class DesktopView: NSView, Sendable {
         super.viewDidHide()
     }
 
+    private var hasInputFocus: Bool {
+        guard inputEnabled, !stopped, let window else { return false }
+        return window.isKeyWindow && window.isVisible && window.firstResponder === self &&
+            window.attachedSheet == nil && NSApp.isActive && !isHiddenOrHasHiddenAncestor
+    }
+
     private func captures(_ event: NSEvent) -> Bool {
-        guard inputEnabled, let window, event.window === window, window.isKeyWindow,
-              window.firstResponder === self, window.attachedSheet == nil,
-              NSApp.isActive, !isHiddenOrHasHiddenAncestor else { return false }
-        return true
+        hasInputFocus && event.window === window
     }
 
     public override func resetCursorRects() {
