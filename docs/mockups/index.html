@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'self' file: 'unsafe-inline'; script-src 'self' file:">
+  <title>Daylight — Interactive preview</title>
+  <link rel="stylesheet" href="daylight.css">
+  <script defer src="preview.js"></script>
+</head>
+<body>
+  <main aria-label="Daylight preview">
+    <section id="hosts" aria-label="Saved computers">
+      <aside id="sidebar">
+        <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+        <div class="brand">
+          <svg viewBox="0 0 48 48" width="39" height="39" aria-hidden="true">
+            <defs>
+              <linearGradient id="sky" x2="0" y2="1">
+                <stop stop-color="#ff774b"/><stop offset=".64" stop-color="#ffc863"/><stop offset="1" stop-color="#fff2ba"/>
+              </linearGradient>
+              <clipPath id="mask"><path d="M24 0C4 0 0 4 0 24S4 48 24 48 48 44 48 24 44 0 24 0"/></clipPath>
+            </defs>
+            <g clip-path="url(#mask)">
+              <path fill="url(#sky)" d="M0 0h48v48H0z"/>
+              <circle cx="24" cy="26" r="11" fill="#fffcee"/>
+              <path fill="#fe9161" d="M0 25Q8 19 21 27T48 22V48H0"/>
+              <path fill="#287d8b" d="M0 31C20 36 27 19 48 23V49H0"/>
+              <path fill="#133d53" d="M0 26C21 26 35 42 48 32V49H0"/>
+              <path fill="#08273c" d="M0 38Q13 31 26 40T48 39V48H0"/>
+            </g>
+          </svg>Daylight
+        </div>
+        <h2>Computers</h2>
+        <nav id="computers" aria-label="Select computer"></nav>
+        <footer>
+          <button data-act="add"><span data-icon="plus"></span>Add Computer</button>
+          <button data-act="settings" aria-label="Settings" title="Settings" data-icon="gear"></button>
+        </footer>
+      </aside>
+      <section id="details">
+        <header>
+          <div><h1 id="name"></h1><div id="address"></div></div>
+          <button data-act="info" data-icon="more" aria-label="Computer details" title="Computer details"></button>
+        </header>
+        <figure>
+          <img src="alpine-dawn.png" alt="Saved illustration of an alpine sunrise">
+          <figcaption><span data-icon="display"></span>Desktop</figcaption>
+        </figure>
+        <div class="options">
+          <button data-act="display">
+            <span data-icon="display"></span>Display
+            <span class="value" id="mode"></span><span data-icon="choose"></span>
+          </button>
+          <button data-act="profile">
+            <span data-icon="keyboard"></span>Keyboard
+            <span class="value profile"></span><span data-icon="choose"></span>
+          </button>
+          <button data-act="share" role="switch" aria-checked="false">
+            <span data-icon="clipboard"></span>
+            <span>Shared Clipboard<small>Mac ↔ Linux for this session</small></span>
+            <span class="switch"></span>
+          </button>
+        </div>
+        <footer>
+          <span class="paired"><span data-icon="shield"></span>Paired</span>
+          <button id="connect" data-act="connect" class="primary">Connect<span data-icon="return"></span></button>
+        </footer>
+      </section>
+    </section>
+
+    <section id="session" aria-label="Desktop session" hidden>
+      <header class="toolbar">
+        <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+        <button data-act="back" aria-label="Disconnect and return to computers" title="Back to computers" data-icon="back"></button>
+        <strong id="connectedName"></strong><i class="dot online"></i>
+        <span class="spacer"></span>
+        <button data-act="profile" title="Keyboard profile"><span data-icon="keyboard"></span><span class="profile"></span><span data-icon="down"></span></button>
+        <button data-act="clipboard" title="Shared Clipboard options"><span data-icon="clipboard"></span><span id="shareText"></span><span data-icon="down"></span></button>
+        <i class="separator"></i>
+        <button data-act="audio" aria-label="Mute audio" title="Mute audio"></button>
+        <button data-act="fit" data-icon="fit" aria-label="Display options" title="Display options"></button>
+        <button data-act="release" data-icon="pointer" aria-label="Release input" title="Release input (⌃⌥Esc)"></button>
+        <i class="separator"></i>
+        <button data-act="stats" title="Session Statistics (S)" aria-expanded="false"><span data-icon="stats"></span>Statistics</button>
+      </header>
+      <div id="screen">
+        <div class="panel" aria-label="Linux desktop">
+          <div><i class="workspace"></i><i class="workspace"></i></div>
+          <span>Wed Dec 16<em>9:41 AM</em></span>
+          <div><span data-icon="wifi"></span><span data-icon="speaker"></span><span data-icon="power"></span></div>
+        </div>
+        <section id="editor" aria-label="Sample Linux text editor">
+          <header>
+            <button data-act="open"><span data-icon="folder"></span>Open<span data-icon="down"></span></button>
+            <button data-act="new" data-icon="new" title="New document" aria-label="New document"></button>
+            <div class="filename"><b>alpine.css</b><small>~/Projects/atlas</small></div>
+            <button data-act="save">Save</button>
+            <button data-act="editorMenu" data-icon="menu" title="Editor menu" aria-label="Editor menu"></button>
+            <button data-act="hideEditor" data-icon="close" title="Close editor" aria-label="Close editor"></button>
+          </header>
+          <div id="code" aria-label="Select a sample line"></div>
+          <footer><span>CSS</span><span>Tab Width  2</span><span id="line"></span><span>INS</span></footer>
+        </section>
+        <button id="reopen" hidden data-act="reopen"><span data-icon="file"></span>Open Text Editor</button>
+        <button id="recapture" hidden data-act="release">Input released · Click to resume</button>
+        <div id="toast" role="status" hidden></div>
+      </div>
+
+      <aside id="inspector" aria-label="Session Statistics" hidden>
+        <header><h2>Session Statistics</h2><button data-act="stats" title="Close statistics" aria-label="Close statistics" data-icon="close"></button></header>
+        <div class="delay">
+          <div class="subhead"><b>Client video delay</b><small>Last 30 s</small></div>
+          <div class="metric"><strong id="median"></strong><span>ms</span><small>Median</small><span class="p95"><b id="p95"></b> ms p95</span></div>
+          <svg id="plot" role="img" aria-label="Sample client video delay over 30 seconds, milliseconds" viewBox="0 0 300 113"></svg>
+        </div>
+        <div class="readings">
+          <div>Presented<span>60 fps</span></div>
+          <div>Frame gap <small>p95</small><span>16.9 ms</span></div>
+          <div>Frames dropped<span>0</span></div>
+        </div>
+        <div class="stages">
+          <div class="subhead"><b>On this Mac</b><small>Median</small></div>
+          <div id="breakdown"></div>
+        </div>
+        <div class="network">
+          <div class="subhead"><b>Network</b><small>Estimated</small></div>
+          <div>Round trip <small>RTT</small><span>6 ms</span></div>
+          <div>RTT deviation<span>1 ms</span></div>
+        </div>
+        <button class="primary" data-act="benchmark"><span data-icon="gauge"></span>Run Benchmark</button>
+      </aside>
+    </section>
+    <div id="popup" hidden></div>
+  </main>
+
+  <dialog aria-labelledby="modalTitle">
+    <form method="dialog">
+      <h2 id="modalTitle"></h2>
+      <div id="content"></div>
+      <footer><button value="close">Cancel</button><button class="primary" value="ok">Done</button></footer>
+    </form>
+  </dialog>
+</body>
+</html>

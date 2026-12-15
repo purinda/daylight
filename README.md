@@ -5,8 +5,14 @@ Daylight is a proposed macOS-only client for a Linux desktop running
 between a remote editor, a Linux terminal and Mac apps with familiar shortcuts,
 crisp text and predictable input.
 
-**Design stage.** This repository contains plans only. There is no client or
-Linux companion to install. All behaviours and performance targets are proposed.
+**Design stage.** Explore the [offline prototype](docs/mockups/index.html)
+by opening it locally in a desktop browser. The planned client remains a
+native Mac app. The preview uses fictional computers, clipboard text and
+statistics. There is no streaming client or Linux companion to install.
+
+[Saved computers](docs/mockups/01-hosts.png) ·
+[Linux desktop](docs/mockups/02-desktop.png) ·
+[Session statistics](docs/mockups/03-statistics.png)
 
 ## A first session
 
