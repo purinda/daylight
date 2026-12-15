@@ -1,13 +1,14 @@
 # Daylight
 
 Daylight is a native Mac client for Linux desktops running
-[Sunshine](https://github.com/SunshineStream/Sunshine). **0.9.1** adds PIN
-pairing, Desktop streaming, stereo sound, keyboard and pointer input, and
-live statistics. This version is available from the local build below.
+[Sunshine](https://github.com/SunshineStream/Sunshine). **0.9.2** streams
+your desktop with stereo sound, keyboard and pointer input, fullscreen
+controls that hide and optional [two-way text sharing](#shared-clipboard).
 
 The [0.9.0 download](https://github.com/purinda/daylight/releases/tag/v0.9.0)
-supports discovery and saving computers only. Quit any older copy before
-opening 0.9.1. Saved computers carry over.
+supports discovery and saving computers only. Build 0.9.2 locally. When
+ready to switch, disconnect and quit the older copy before opening 0.9.2.
+Saved computers carry over.
 
 ## Build and open
 
@@ -17,7 +18,7 @@ Run from the project root with the Xcode toolchain selected for this shell.
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 ./Scripts/build-app.sh
-open build/Daylight.app
+open build/0.9.2/Daylight.app
 ```
 
 The first build uses [the dependency script](Scripts/prepare-dependencies.sh)
@@ -65,17 +66,43 @@ addresses never silently replace entries.
 4. Type in a Linux editor, move the pointer, scroll and check stereo playback.
    **Editor** maps common Command shortcuts to Linux Ctrl shortcuts. In a
    terminal, choose **Terminal** to send Ctrl-Shift-C/V for ⌘C/⌘V. Physical
-   Ctrl-C still interrupts. The Mac and Linux clipboards are separate.
+   Ctrl-C still interrupts. The clipboards stay separate until you opt in.
 5. Press **⌃⌥Esc** or click **Release Input** to return control to macOS.
    Click the picture to capture again. Use the full-screen button or
-   resize the window to fit the picture. **Statistics** shows decoded size,
-   presented frame rate and estimated network round trip when available.
+   resize the window to fit the picture. In fullscreen, move the pointer
+   to the top edge to reveal the controls over the picture. **Statistics**
+   shows decoded size, presented frame rate and estimated network round
+   trip when available.
 6. **Disconnect**, close the window or quit to end the Mac stream. Daylight
    leaves Desktop running on Linux. Click **Connect** again to resume.
 
 Use **… → Pair Again** only after verifying a changed server independently.
 **… → Forget Computer** removes credentials and the saved entry from this
 Mac. To revoke the Mac on Linux, remove it from Sunshine’s paired devices.
+
+## Shared Clipboard
+
+Sharing is off for every new stream. It needs the logged-in Linux desktop
+user’s **existing SSH key login**, Python 3.8+ and a supported X11 or Wayland
+session. Sunshine pairing cannot grant clipboard access. Daylight runs its
+bundled helper through SSH without installing files or a service on Linux.
+
+1. In Mac Terminal, verify the SSH host key for the exact address saved in
+   Daylight against a fingerprint from the Linux computer. Check that
+   key-based login works without a password. [Setup and limitations](docs/clipboard.md)
+   cover unrecognized keys and unsupported desktops.
+2. While streaming, choose **Clipboard**, enter your Linux username and
+   select **Enable for This Session**. Wait for **Ready**. Close the panel
+   and click the desktop to control it again.
+3. Select Linux text and press ⌘C. Wait for **Copied to Mac**, then switch
+   to a Mac app and paste. For the other direction, copy text on the Mac,
+   return to Daylight, focus the Linux destination and press ⌘V.
+4. Use **Get Linux Clipboard** for text copied with a Linux menu. Choose
+   **Disable** to restore Linux-only shortcuts. An enabled but unavailable
+   connection blocks ⌘C/V so a failed transfer cannot paste stale text.
+
+Only plain text up to 32 KiB is supported. Clipboard managers on either
+computer may retain copied text. Avoid transferring secrets.
 
 ## Troubleshooting
 
@@ -101,6 +128,7 @@ With the same Xcode environment, run
 ```sh
 ./Scripts/prepare-dependencies.sh
 swift test --scratch-path .build/daylight-tests
+python3 -B -m unittest discover -s Linux
 ```
 
 Automated tests use fixtures and local media or loopback servers. They do
@@ -118,7 +146,7 @@ with fictional data. Open it locally in a browser. The [host picker](docs/mockup
 are design references. The [developer mockup](docs/mockups/README.md)
 shows the detailed diagnostics and benchmarks planned for debug builds only.
 
-The first usable streaming release requires [plain-text clipboard sharing](docs/clipboard.md)
-in both directions. The [desktop guide](docs/desktop.md), [architecture](docs/architecture.md),
+Validate [both clipboard directions](docs/clipboard.md#first-experiment)
+on each target desktop. The [desktop guide](docs/desktop.md), [architecture](docs/architecture.md),
 [streaming core audit](docs/moonlight-core.md), [performance plan](docs/performance.md)
 and [roadmap](docs/roadmap.md) describe the proposed design and release tests.

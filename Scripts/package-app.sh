@@ -3,8 +3,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 ./Scripts/build-app.sh release
-cd build
-version=$(plutil -extract CFBundleShortVersionString raw Daylight.app/Contents/Info.plist)
+version=$(plutil -extract CFBundleShortVersionString raw Packaging/Info.plist)
+cd "build/$version"
 arch=$(lipo -archs Daylight.app/Contents/MacOS/Daylight)
 archive="Daylight-$version-$arch.zip"
 ditto -c -k --sequesterRsrc --keepParent Daylight.app "$archive"

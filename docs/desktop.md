@@ -2,8 +2,8 @@
 
 [Daylight](../README.md) · [Clipboard](clipboard.md) · [Acceptance tests](roadmap.md)
 
-These are proposed defaults for one stream. Only a focused stream view sends
-input. Mac controls, sheets and settings always get normal Mac editing keys.
+Only a focused stream view sends input. Mac controls, sheets and settings
+get normal Mac editing keys.
 
 ## Where keys go
 
@@ -16,18 +16,18 @@ input. Mac controls, sheets and settings always get normal Mac editing keys.
 | ⌘C, ⌘X, ⌘V, ⌘A, ⌘Z, ⇧⌘Z, ⌘S, ⌘F in **Editor** | Replace Command with Linux Ctrl and preserve Shift. Only [copy and paste](clipboard.md) can transfer text across devices. |
 | ⌘C and ⌘V in **Terminal** | Send Ctrl+Shift+C/V by default. Physical Ctrl+C still interrupts. Disable the other Editor translations here. |
 
-Start in Editor. Show the current profile on the window and in a full-screen
-overlay, with a quick switch and editable bindings. The stream gives us pixels
-without reliable Linux app identity. Switching profiles is manual. Warn about
-Ctrl+C on first use and offer **Send Linux Shortcut** for chords macOS reserves.
-Unmapped Command chords stay local. Resolve shortcuts before sending modifiers
-and remember the mapping until key-up, even if a profile changes.
+Daylight starts in Editor. Switch profiles manually in the toolbar or the
+fullscreen overlay. The stream cannot reliably identify the active Linux
+app. Hover over the switch for a reminder. Choose Terminal before copying
+in a shell because Editor sends Ctrl+C, which can interrupt a command.
+Unmapped Command chords stay local. Editable bindings and a menu for
+reserved Linux shortcuts are future work.
 
 **Shared Clipboard.** With [sharing enabled](clipboard.md#using-the-shared-clipboard),
 copy in Linux with ⌘C and paste in a Mac app with ⌘V, or copy in a Mac app
 with ⌘C and paste in Linux with ⌘V. Both profiles support both directions.
-Use **Paste Linux Clipboard** to paste a Linux-only copy. With sharing off,
-the profile's copy and paste shortcuts stay entirely on Linux.
+Use **Get Linux Clipboard** after copying through a Linux menu. Disable
+sharing to keep both shortcuts entirely on Linux.
 
 **Typing.** Start with physical key positions and a matching Linux layout.
 Test US and a non-US layout for punctuation, dead keys and AltGr. Later, try
@@ -58,9 +58,16 @@ send both the composing keystrokes and the committed text.
 
 ## Leaving and returning
 
-Use a normal macOS full-screen Space. On focus loss or a Space switch, release
-input and pause clipboard exchange. Keep stereo audio playing with local volume
-and mute controls. Follow output-device changes without restarting video.
+In 0.9.2 the fullscreen Space keeps the remote picture at a constant size.
+Hover at the top to reveal controls. They hide after the pointer leaves,
+once any menus and panels close. macOS can reveal its own menu bar there.
+Focus loss or a Space switch releases input and cancels pending transfers.
+Click the picture to recapture. Sleep or disconnect ends clipboard sharing.
+
+## Recovery and audio goals
+
+Keep stereo audio playing with local volume and mute controls. Follow
+output-device changes without restarting video.
 
 On sleep, lock or link loss, stop forwarding, silence and flush audio, discard
 pending transfers and show the disconnected state on return. Try a bounded,

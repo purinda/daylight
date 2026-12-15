@@ -60,6 +60,13 @@ private final class TestSurface: SessionSurface {
     }
     var terminalProfile = false
     var onReleaseInput: (() -> Void)?
+    var onClipboardShortcut: ((Bool) -> Bool)?
+    var canSend = true
+    var sent: [String] = []
+    func sendClipboardShortcut(paste: Bool) -> Bool {
+        sent.append((terminalProfile ? "terminal-" : "editor-") + (paste ? "paste" : "copy"))
+        return canSend
+    }
     var frameSize: CGSize { .zero }
     var presentedFPS: Int { 0 }
     func focus() { stream.record("focus") }
@@ -72,6 +79,36 @@ private final class TestSurface: SessionSurface {
         XCTAssertFalse(Thread.isMainThread)
         stream.record("video")
         return annexB == Data([1, 2, 3])
+    }
+}
+
+@MainActor
+private final class TestClipboard: ClipboardLink {
+    var enabled = false
+    var ready = false
+    var host: String?
+    var user: String?
+    var cancellations = 0
+    var pending: (@MainActor (Bool) -> Bool)?
+
+    func connect(host: String, user: String) {
+        enabled = true
+        ready = false
+        self.host = host
+        self.user = user
+    }
+
+    func disconnect() {
+        enabled = false
+        ready = false
+    }
+
+    func cancelPending() { cancellations += 1 }
+
+    func handleShortcut(paste: Bool, send: @escaping @MainActor (Bool) -> Bool) -> Bool {
+        guard enabled else { return false }
+        if ready { pending = send }
+        return true
     }
 }
 
@@ -349,5 +386,101 @@ final class SessionTests: XCTestCase {
         let stillPaired = await hosts.paired
         XCTAssertFalse(stillPaired)
         XCTAssertTrue(ComputerLibrary(file: file).computers.isEmpty)
+    }
+
+    func testSharingRequiresOptInAndSendsOnlyOneAcknowledgedChord() async throws {
+        let host = try studio()
+        let stream = TestStream()
+        let surface = TestSurface(stream)
+        let hosts = TestHosts(requests: [stream.prepare(.success)])
+        let link = TestClipboard()
+        let model = SessionModel(client: hosts, clipboard: link) { surface }
+        model.enableClipboard(user: "studio")
+        XCTAssertFalse(link.enabled)
+        await model.refreshPairing(for: host)
+        model.connect(host)
+        await model.operation?.value
+        let shortcut = try XCTUnwrap(surface.onClipboardShortcut)
+        XCTAssertFalse(shortcut(false))
+        XCTAssertFalse(shortcut(true))
+        model.enableClipboard(user: " studio ")
+        XCTAssertEqual(link.host, host.endpoint.host)
+        XCTAssertEqual(link.user, "studio")
+        let reminder = model.clipboardReminder
+        XCTAssertTrue(shortcut(true))
+        XCTAssertNotEqual(reminder, model.clipboardReminder)
+        XCTAssertNil(link.pending)
+        link.ready = true
+        XCTAssertTrue(shortcut(false))
+        XCTAssertTrue(surface.sent.isEmpty)
+        let copy = try XCTUnwrap(link.pending)
+        XCTAssertTrue(copy(false))
+        XCTAssertFalse(copy(false))
+        model.terminal = true
+        XCTAssertTrue(shortcut(true))
+        let paste = try XCTUnwrap(link.pending)
+        XCTAssertTrue(paste(true))
+        XCTAssertFalse(paste(true))
+        XCTAssertEqual(surface.sent, ["editor-copy", "terminal-paste"])
+        surface.canSend = false
+        XCTAssertTrue(shortcut(true))
+        let rejected = try XCTUnwrap(link.pending)
+        XCTAssertFalse(rejected(true))
+        surface.canSend = true
+        XCTAssertFalse(rejected(true))
+        XCTAssertEqual(surface.sent.count, 3)
+        model.disconnect()
+        await model.operation?.value
+        XCTAssertFalse(link.enabled)
+        XCTAssertNil(surface.onClipboardShortcut)
+    }
+
+    func testLateClipboardRepliesCannotCrossCaptureProfileOrSessionBoundaries() async throws {
+        let host = try studio()
+        let stream = TestStream()
+        let surface = TestSurface(stream)
+        let hosts = TestHosts(requests: [stream.prepare(.success), stream.prepare(.success)])
+        let link = TestClipboard()
+        let model = SessionModel(client: hosts, clipboard: link) { surface }
+        await model.refreshPairing(for: host)
+        model.connect(host)
+        await model.operation?.value
+        model.enableClipboard(user: "studio")
+        link.ready = true
+        let shortcut = try XCTUnwrap(surface.onClipboardShortcut)
+        let cancellations = link.cancellations
+        XCTAssertTrue(shortcut(true))
+        let stalePaste = try XCTUnwrap(link.pending)
+        surface.onReleaseInput?()
+        XCTAssertFalse(shortcut(false))
+        model.captureInput()
+        XCTAssertFalse(stalePaste(true))
+        XCTAssertTrue(shortcut(false))
+        let staleCopy = try XCTUnwrap(link.pending)
+        model.terminal = true
+        model.terminal = false
+        XCTAssertFalse(staleCopy(false))
+        XCTAssertGreaterThan(link.cancellations, cancellations)
+        XCTAssertTrue(shortcut(true))
+        let beforeDisable = try XCTUnwrap(link.pending)
+        model.disableClipboard()
+        XCTAssertFalse(shortcut(true))
+        model.enableClipboard(user: "studio")
+        link.ready = true
+        XCTAssertFalse(beforeDisable(true))
+        XCTAssertTrue(shortcut(true))
+        let beforeDisconnect = try XCTUnwrap(link.pending)
+        model.disconnect()
+        await model.operation?.value
+        model.connect(host)
+        await model.operation?.value
+        XCTAssertFalse(link.enabled)
+        XCTAssertFalse(shortcut(true))
+        model.enableClipboard(user: "studio")
+        link.ready = true
+        XCTAssertFalse(beforeDisconnect(true))
+        XCTAssertTrue(surface.sent.isEmpty)
+        model.disconnect()
+        await model.operation?.value
     }
 }

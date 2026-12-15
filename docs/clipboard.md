@@ -2,96 +2,113 @@
 
 [Daylight](../README.md) · [Shortcut profiles](desktop.md) · [Roadmap](roadmap.md)
 
-The first usable desktop release requires plain text in **both directions**.
-Each supported setup must pass the same tests for Linux → Mac and Mac → Linux.
+Daylight 0.9.2 can transfer plain text in either direction during a stream.
+Sharing starts **off**. The [stock streaming protocol](moonlight-core.md#clipboard)
+has no clipboard transport. Daylight runs a temporary helper as the Linux
+desktop user over a separate SSH connection. No Linux service, package
+installation or new listening port is part of the app.
+
+The draft [Sunshine change for X11](https://github.com/SunshineStream/Sunshine/pull/5782)
+depends on the open [common-c clipboard proposal](https://github.com/moonlight-stream/moonlight-common-c/pull/155).
+Neither is required by Daylight. A future native path would need compatible
+host and client support and a way to negotiate it before use.
 
 ## Using the shared clipboard
 
-Sharing starts **Off**. Offer **Shared Clipboard** for the current session
-once both directions are available. Name the host, explain that clipboard
-history may retain secrets and show when sharing is active. Transfer text
-only in response to a user action. Connecting or changing focus moves nothing.
+1. Verify [SSH access](#first-use-ssh) from this Mac before enabling sharing.
+2. In the stream, choose **Clipboard**. In fullscreen, move to the top edge
+   to reveal the controls. Check the computer and enter the username for the
+   graphical Linux session. Choose **Enable for This Session**. Daylight
+   does not collect an SSH password or private key.
+3. Check the reported backend. Close the popover and click the picture to
+   control Linux. Pick **Editor** for Ctrl+C/V or **Terminal** for
+   Ctrl+Shift+C/V. Physical Ctrl+C still interrupts terminal jobs.
 
-| Task | What happens |
+| Task | Action |
 | --- | --- |
-| Copy in Linux and paste on the Mac | In Daylight, select text and press ⌘C. Arm a one-shot watch, then send the [profile's copy shortcut](desktop.md). Write the new Linux text once to [NSPasteboard](https://developer.apple.com/documentation/appkit/nspasteboard). After **Copied to Mac**, switch to a Mac app and press ⌘V normally. |
-| Copy on the Mac and paste in Linux | Copy in a Mac app with ⌘C. Focus the Linux destination in Daylight and press ⌘V. Read the Mac pasteboard once. Wait for Linux to confirm it can serve that exact clipboard generation, then send the profile's paste shortcut once. |
+| Linux to Mac | Select Linux text and press ⌘C. Wait for **Copied to Mac** before switching apps and pasting with ⌘V. |
+| Mac to Linux | Copy in the Mac app. Return to Daylight, click to recapture, focus the destination and press ⌘V. |
+| Copy from a Linux menu | Choose **Get Linux Clipboard** in the sharing panel. Wait for confirmation before closing it. |
+| Keep both shortcuts on Linux | Choose **Disable**. The keyboard profile still applies. |
 
-While sharing, **Fetch Linux Clipboard** retrieves a copy made through a
-Linux menu. **Paste Linux Clipboard** uses the existing host contents without
-reading the Mac. With sharing off or unsupported, show **Streaming only** and
-keep both desktops' normal local clipboard behaviour.
+If sharing is enabled but unavailable, Daylight consumes the shortcuts and
+shows the error. Choose **Retry** after fixing access or **Disable** to
+restore ordinary Linux shortcuts. Video and input remain independent of SSH.
 
-## What the host can do
+## First-use SSH
 
-Treat stock Sunshine as streaming only. The [source audit](moonlight-core.md#clipboard)
-explains the missing endpoint and the unmerged MIME exchange proposal.
-Its host implementation targets X11. Recheck both ends before adopting
-any upstream capability.
+Use the computer's actual host name or IP shown in the popover, without
+the Sunshine port. Replace both example values below. In Mac Terminal, use
+the first command only if you need to establish host trust. Independently
+compare the SSH host key fingerprint with the Linux computer or its
+administrator before accepting a new key. Stop on an unexpected change.
 
-[Moonlight Qt's keyboard handler](https://github.com/moonlight-stream/moonlight-qt/blob/master/app/streaming/input/keyboard.cpp)
-uses `LiSendUtf8TextEvent` for [text input](https://github.com/SunshineStream/Sunshine/blob/9ddaadcd2dd2b30b16aa48191b992dfd44fe4bb2/src/input.cpp#L1387-L1394).
-Never use that as a clipboard fallback. Track [Qt #2019](https://github.com/moonlight-stream/moonlight-qt/pull/2019)
-for client work. The endpoint claimed by [Qt #2122](https://github.com/moonlight-stream/moonlight-qt/pull/2122)
-is absent from the audited hosts. [Apollo's Linux clipboard functions](https://github.com/ClassicOldSong/Apollo/blob/master/src/platform/linux/misc.cpp)
-are placeholders.
+```sh
+ssh -F /dev/null -l linuxuser studio.local
+```
 
-## First experiment
+After exiting that shell, check that the same account can run Python 3.8+
+using public-key authentication without a prompt.
 
-Before building the stream, connect a foreground Mac test window to a small
-process in the logged-in Linux desktop over host-verified, authenticated SSH
-on a test LAN. Use synthetic data. Exercise both read and write on each end.
-Arm a Linux copy from the Mac test window, copy on Linux and paste into
-TextEdit. Edit and copy in TextEdit, return to the test window to transfer,
-then paste on Linux by hand. This isolates clipboard access from remote input.
+```sh
+ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o PreferredAuthentications=publickey -l linuxuser studio.local python3 --version
+```
 
-| Session under test | What to establish |
-| --- | --- |
-| X11 | Observe [CLIPBOARD](https://www.x.org/releases/current/doc/xorg-docs/icccm/icccm.html) owner changes and request UTF-8. Take ownership for writes and serve requests until ownership changes. Ignore PRIMARY selection. Test an owner exiting before the read. |
-| Wayland | [Core selection offers](https://github.com/wayland-mirror/wayland/blob/main/protocol/wayland.xml) depend on keyboard focus. Test whether the compositor permits background reading and writing through a mechanism such as [ext-data-control](https://github.com/wayland-mirror/wayland-protocols/blob/main/staging/ext-data-control/ext-data-control-v1.xml). Check native and XWayland apps separately. |
+Daylight uses the system SSH client, standard SSH port, known hosts and
+default identities or keys already in the Mac SSH agent. SSH aliases,
+custom ports, jump hosts and forwarding in SSH config do not apply.
+The helper is sent over standard input. Its code comes from the signed
+app bundle. Sunshine pairing and SSH trust are independent. Check the
+[Linux helper requirements](../Linux/README.md) for the desktop session.
 
-Record the desktop, compositor, version and permissions. The intended host
-environment is unknown. Mark read-only, write-only and denied setups as
-streaming only. Document which access failed before considering alternatives.
-
-## Acceptance in both directions
-
-Run these cases in the experiment and repeat them through the finished stream
-with normal shortcuts. Use a terminal editor with an inert buffer for pastes.
-
-- Require **20 exact pastes each way** across editor and terminal. Include
-  emoji, combining accents, non-Latin scripts, multiline text and repeated
-  identical copies. Verify one destination write per successful transfer.
-- Copy A, B and C rapidly, delay replies and replay acknowledgements. Require
-  the final paste to yield C without echoes or duplicates. Change the destination
-  clipboard during transfer and verify the newer local copy survives.
-- Switch Mac apps before completion, change the Linux target, release input
-  and reconnect. Check that focus alone transfers nothing and cancelled
-  requests never paste when focus returns.
-- Deny access, drop the connection before delivery and lose an acknowledgement
-  after delivery. Expect a visible failure, no paste or typing, no automatic
-  retry and a successful fresh request after recovery.
+- **X11** uses the CLIPBOARD selection. Selecting text into PRIMARY alone
+  does not update it. The helper needs access to the desktop's X server.
+- **Wayland** requires compositor access to a supported data-control
+  protocol. If native access is unavailable the helper can try X11 through
+  XWayland. Verify native and XWayland apps separately. Some desktops
+  restrict background access or do not bridge both selections.
 
 ## Trust and lifetime
 
-Prefer a released, negotiated upstream capability if it meets the same privacy
-requirements. Otherwise run an optional companion as the desktop user. Pair it
-separately with explicit approval on Linux, mutually authenticate and encrypt
-the channel, and bind short-lived requests to one host, login and stream.
-Sunshine pairing alone grants no companion access.
+Only explicit actions transfer text. Connecting, returning to Daylight and
+changing focus do not fetch either clipboard. Sharing accepts nonempty
+UTF-8 plain text up to 32 KiB. Images, file lists and rich formatting are
+outside this version. Clipboard history on either computer can retain
+sensitive information. Avoid copying secrets while sharing.
 
-Use non-empty UTF-8 plain text up to 32 KiB or a smaller negotiated limit.
-Reject malformed, oversized and non-text offers. Tag requests with session,
-origin, sequence and expiry. Ignore echoes of our own writes and superseded
-replies. Record the destination's [Mac change count](https://developer.apple.com/documentation/appkit/nspasteboard/changecount)
-or Linux ownership generation when the request starts. Recheck before writing
-and abort on conflict.
+For ⌘C the helper records the current Linux selection generation before the
+Mac sends the remote copy shortcut. A later read waits for a change. For ⌘V,
+Daylight reads the Mac text, waits for Linux to acknowledge clipboard
+ownership, then sends one paste shortcut. Acknowledgement does not prove
+which Linux application received the paste. Keep the destination focused
+until the action finishes. Daylight never falls back to simulated typing.
 
-Cancel on blur, input release or a new target selection. Recheck focus before
-forwarding paste. Pixels alone cannot prove which Linux app has focus. Test
-host-side focus changes and document any remaining race. Revoke sharing on
-lock, sleep or disconnect. On failure or timeout, suppress the pending paste
-and show the error. A lost acknowledgement may leave text on Linux. Never
-roll back over newer data or type as a fallback. Discard temporary buffers,
-keep no history and log no clipboard contents. Helper failure leaves the
-stream usable.
+The Mac checks its pasteboard change count during transfer. There is no
+continuous mirroring or echo of incoming writes. A second shortcut while
+busy can be rejected. Changing keyboard profile, losing capture or leaving
+the app cancels pending transfers. Cancellation or a lost reply after a
+Linux write can leave that text on Linux. Never retry a paste automatically.
+Disabling sharing, ending the stream or sleeping the Mac closes sharing.
+
+## First experiment
+
+Use two text editors and synthetic text. Try both directions in the table
+above, including a copy made with the Linux menu. Repeat with a Linux
+terminal editor using an inert buffer. Check **Editor** and **Terminal**,
+standard input release and fullscreen. Record the actual backend and Linux
+desktop. A successful SSH login alone cannot establish clipboard support.
+
+## Acceptance in both directions
+
+- Require **20 exact pastes each way** on each intended desktop. Include
+  emoji, combining accents, non-Latin scripts, multiline text and repeated
+  identical copies. Verify one destination write per successful transfer.
+- Copy A, B and C rapidly. Verify no echoes, duplicate chords or delayed
+  replays. Allow an explicit busy error, then repeat C when ready.
+- Change the Mac clipboard mid-transfer. Verify a newer Mac copy survives.
+  Exercise Linux owner changes and a clipboard manager during a read.
+- Blur, release and recapture, switch profiles, or reconnect while waiting.
+  A stale acknowledgement must not cause a paste. Reconnect with sharing off.
+- Test rejected host keys, unavailable backends, oversized text, delayed
+  replies and timeouts. Verify visible errors and no automatic typing.
+  Test **Disable** and a fresh **Retry** without interrupting the stream.

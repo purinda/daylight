@@ -20,10 +20,13 @@ final class SessionModel: ObservableObject {
     @Published private(set) var pin: String?
     @Published private(set) var pairing: [UUID: Bool] = [:]
     @Published private(set) var captured = false
+    @Published private(set) var clipboardReminder = UUID()
     @Published var mode = DesktopMode.fullHD
     @Published var failure: Failure?
     @Published var terminal = false {
         didSet {
+            guard oldValue != terminal else { return }
+            cancelClipboard()
             if captured { surface?.releaseInput() }
             surface?.terminalProfile = terminal
             if captured { captureInput() }
@@ -31,6 +34,8 @@ final class SessionModel: ObservableObject {
     }
 
     private let client: any HostSessions
+    let clipboard: (any ClipboardLink)?
+    private var inputGeneration = UUID()
     private let makeSurface: @MainActor () -> any SessionSurface
     private let worker = DispatchQueue(label: "app.daylight.stream", qos: .userInitiated)
     private var control: (any StreamControl)?
@@ -44,9 +49,11 @@ final class SessionModel: ObservableObject {
 
     init(
         client: any HostSessions = SunshineSessionClient(),
+        clipboard: (any ClipboardLink)? = nil,
         makeSurface: @escaping @MainActor () -> any SessionSurface = { DesktopView(frame: .zero) }
     ) {
         self.client = client
+        self.clipboard = clipboard
         self.makeSurface = makeSurface
     }
 
@@ -115,6 +122,10 @@ final class SessionModel: ObservableObject {
                     guard let self, self.attempt == id else { return }
                     self.releaseInput()
                 }
+                view.onClipboardShortcut = { [weak self] paste in
+                    guard let self, self.attempt == id else { return false }
+                    return self.requestClipboard(paste: paste)
+                }
                 control = stream.control
                 surface = view
                 phase = .starting
@@ -165,9 +176,45 @@ final class SessionModel: ObservableObject {
 
     func releaseInput() {
         guard captured else { return }
+        cancelClipboard()
         captured = false
         surface?.releaseInput()
         surface?.inputEnabled = false
+    }
+
+    func enableClipboard(user: String) {
+        guard phase == .playing, let host else { return }
+        cancelClipboard()
+        clipboard?.connect(host: host.endpoint.host, user: user.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    func disableClipboard() {
+        inputGeneration = UUID()
+        clipboard?.disconnect()
+    }
+
+    func cancelClipboard() {
+        inputGeneration = UUID()
+        clipboard?.cancelPending()
+    }
+
+    private func requestClipboard(paste: Bool) -> Bool {
+        guard let clipboard, phase == .playing, captured, let surface, surface.inputEnabled else { return false }
+        if clipboard.enabled && !clipboard.ready { clipboardReminder = UUID() }
+        let generation = inputGeneration
+        let profile = terminal
+        var consumed = false
+        return clipboard.handleShortcut(paste: paste) { [weak self, weak surface] requested in
+            // Acknowledgements are single-use. Even release followed by immediate
+            // recapture, or switching profiles twice, invalidates the old action.
+            guard !consumed else { return false }
+            consumed = true
+            guard let self, let surface, self.surface === surface,
+                  generation == self.inputGeneration, requested == paste, self.terminal == profile,
+                  self.phase == .playing, self.captured, surface.inputEnabled,
+                  self.clipboard?.enabled == true, self.clipboard?.ready == true else { return false }
+            return surface.sendClipboardShortcut(paste: paste)
+        }
     }
 
     func disconnect() {
@@ -181,6 +228,7 @@ final class SessionModel: ObservableObject {
         case .playing:
             phase = .stopping
             releaseInput()
+            disableClipboard()
             operation = Task { await stopStream() }
         case .idle, .stopping, .forgetting:
             break
@@ -212,6 +260,7 @@ final class SessionModel: ObservableObject {
     private func finish() {
         attempt = nil
         surface?.onReleaseInput = nil
+        surface?.onClipboardShortcut = nil
         surface?.shutdown()
         surface = nil
         control = nil

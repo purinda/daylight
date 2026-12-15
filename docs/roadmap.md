@@ -5,7 +5,9 @@
 The first usable desktop release requires **Linux copy → Mac paste and Mac
 copy → Linux paste**, responsive everyday editing and simple session statistics.
 Streaming alone is an intermediate build and a fallback for unsupported hosts.
-These are proposed milestones. No client tests or benchmarks have run.
+These milestones describe acceptance goals. Automated tests cover the
+client and helper. Validation on the intended desktop and performance
+measurements are separate steps.
 
 ## Delivery order
 
@@ -24,8 +26,8 @@ multiline text, rapid successive copies, conflicting changes, focus switches,
 failed transfers and zero echoes. Require one paste per successful gesture
 and none after cancellation or timeout. Reject oversized data, replayed
 messages and untrusted peers. Confirm no synthetic typing or content in logs.
-Disable the helper on a stock host and verify separate clipboards, a visible
-streaming-only state and uninterrupted input, video and audio.
+Choose **Disable** in Shared Clipboard and verify separate clipboards,
+Linux-only shortcuts and uninterrupted input, video and audio.
 
 ## Desktop checks
 

@@ -12,7 +12,8 @@ esac
 scratch=${DAYLIGHT_SCRATCH_PATH:-.build/app}
 swift build --scratch-path "$scratch" -c "$configuration" --product Daylight
 bin=$(swift build --scratch-path "$scratch" -c "$configuration" --show-bin-path)
-app=build/Daylight.app
+version=$(plutil -extract CFBundleShortVersionString raw Packaging/Info.plist)
+app=build/$version/Daylight.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/Licenses"
 # Replace the signed executable in one rename so a running copy keeps its own image.
 executable=$(mktemp "$app/Contents/MacOS/Daylight.XXXXXXXX")
@@ -27,6 +28,7 @@ fi
 mv "$executable" "$app/Contents/MacOS/Daylight"
 install -m 644 Packaging/Info.plist "$app/Contents/"
 install -m 644 Packaging/Daylight.icns docs/mockups/alpine-dawn.png "$app/Contents/Resources/"
+install -m 644 Linux/daylight_clipboard.py "$app/Contents/Resources/"
 install -m 644 .build/daylight-deps/licenses/*.txt "$app/Contents/Resources/Licenses/"
 plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - --timestamp=none "$app"

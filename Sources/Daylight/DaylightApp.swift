@@ -1,10 +1,11 @@
 import AppKit
+import DaylightClipboard
 import DaylightDesktop
 import SwiftUI
 
 @MainActor
 final class DaylightDelegate: NSObject, NSApplicationDelegate {
-    let session = SessionModel()
+    let session = SessionModel(clipboard: SharedClipboard())
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard session.busy else { return .terminateNow }

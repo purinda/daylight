@@ -1,4 +1,5 @@
 import AppKit
+import DaylightClipboard
 import DaylightDesktop
 import DaylightHosts
 import DaylightPairing
@@ -62,6 +63,8 @@ protocol SessionSurface: AnyObject, Sendable {
     var inputEnabled: Bool { get set }
     var terminalProfile: Bool { get set }
     var onReleaseInput: (() -> Void)? { get set }
+    var onClipboardShortcut: ((Bool) -> Bool)? { get set }
+    func sendClipboardShortcut(paste: Bool) -> Bool
     var frameSize: CGSize { get }
     var presentedFPS: Int { get }
     func releaseInput()
@@ -72,3 +75,15 @@ protocol SessionSurface: AnyObject, Sendable {
 extension DesktopView: SessionSurface {
     func focus() { window?.makeFirstResponder(self) }
 }
+
+@MainActor
+protocol ClipboardLink: AnyObject {
+    var enabled: Bool { get }
+    var ready: Bool { get }
+    func connect(host: String, user: String)
+    func disconnect()
+    func cancelPending()
+    func handleShortcut(paste: Bool, send: @escaping @MainActor (Bool) -> Bool) -> Bool
+}
+
+extension SharedClipboard: ClipboardLink {}

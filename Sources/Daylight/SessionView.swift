@@ -1,4 +1,5 @@
 import AppKit
+import DaylightClipboard
 import DaylightDesktop
 import SwiftUI
 
@@ -7,13 +8,13 @@ struct SessionView: View {
     @ObservedObject var session: SessionModel
     let desktop: DesktopView
     let host: SavedComputer
+    @StateObject private var controls = FullScreenControls()
     @State private var showStats = false
     @State private var waitingForPicture = false
+    @State private var username = NSUserName()
 
     var body: some View {
-        VStack(spacing: 0) {
-            toolbar.disabled(session.phase != .playing)
-            Divider()
+        ZStack(alignment: .top) {
             ZStack {
                 Color.black
                 DesktopSurface(desktop: desktop)
@@ -43,16 +44,42 @@ struct SessionView: View {
                         SessionStatistics(size: desktop.frameSize, fps: desktop.presentedFPS, rtt: session.roundTrip)
                     }
                     .onTapGesture { showStats = false }
+                    .padding(.top, controls.revealed ? controls.topInset + FullScreenControls.height : 0)
                     .padding(14)
                 }
             }
+            .overlay(alignment: .bottom) {
+                if let link = session.clipboard as? SharedClipboard, session.phase == .playing {
+                    ClipboardStatus(link: link, reminder: session.clipboardReminder)
+                        .padding(.bottom, session.captured ? 26 : 85)
+                }
+            }
+            .padding(.top, controls.reservedHeight)
+            if !controls.fullScreen || controls.revealed {
+                VStack(spacing: 0) {
+                    toolbar
+                        .disabled(session.phase != .playing)
+                        .background(ControlBackdrop())
+                    Divider()
+                }
+                .padding(.top, controls.fullScreen ? controls.topInset : 0)
+            }
         }
         .frame(minWidth: 785, minHeight: 490)
+        .background(StreamWindowObserver(controls: controls))
         .ignoresSafeArea(.container, edges: .top)
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { event in
             if let window = event.object as? NSWindow, window === desktop.window {
                 session.disconnect()
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            session.cancelClipboard()
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
+            .merge(with: NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.sessionDidResignActiveNotification),
+                   NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidSleepNotification))) { _ in
+            session.disableClipboard()
         }
         .task(id: session.phase) {
             guard session.phase == .playing else { return }
@@ -73,7 +100,7 @@ struct SessionView: View {
     }
 
     private var toolbar: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             Text(host.name).font(.headline).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 0)
             Picker("Keyboard profile", selection: $session.terminal) {
@@ -81,7 +108,10 @@ struct SessionView: View {
                 Text("Terminal").tag(true)
             }
             .labelsHidden().pickerStyle(.segmented).frame(width: 152)
-            .help("Use Terminal for Ctrl-Shift-C and Ctrl-Shift-V on Linux.")
+            .help("⌘C / ⌘V send Ctrl+C / Ctrl+V in Editor and Ctrl+Shift+C / Ctrl+Shift+V in Terminal. Physical Ctrl+C still interrupts.")
+            if let link = session.clipboard as? SharedClipboard {
+                ClipboardControls(link: link, session: session, host: host, controls: controls, username: $username)
+            }
             Button(session.captured ? "Release Input" : "Capture Input") {
                 if session.captured { session.releaseInput() } else { session.captureInput() }
             }
@@ -98,15 +128,16 @@ struct SessionView: View {
             Button {
                 desktop.window?.toggleFullScreen(nil)
             } label: {
-                Label("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right")
+                Label(controls.fullScreen ? "Exit Full Screen" : "Full Screen",
+                      systemImage: controls.fullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
             }
             .buttonStyle(.borderless).labelStyle(.iconOnly)
             .help("Toggle full screen")
             Button("Disconnect") { session.disconnect() }
                 .help("Disconnect and leave Desktop running in Sunshine.")
         }
-        .padding(.leading, 88).padding(.trailing, 16)
-        .frame(height: 52)
+        .padding(.leading, controls.fullScreen ? 16 : 88).padding(.trailing, 16)
+        .frame(height: FullScreenControls.height)
         .background(.bar)
     }
 }

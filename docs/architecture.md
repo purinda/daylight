@@ -70,14 +70,13 @@ for sample preparation.
 
 ## Session services
 
-**Shared Clipboard** is required both ways for the first usable desktop
-release. A session coordinator negotiates read and write support with a
-compatible host or a separately authenticated user-session helper. After opt-in,
+**Shared Clipboard** in 0.9.2 uses an optional, temporary Linux helper
+over a separate authenticated SSH channel. After session opt-in,
 route ⌘C from the Linux selection through the host clipboard to NSPasteboard.
 Route ⌘V from NSPasteboard to the Linux clipboard and wait for acknowledgement
 before forwarding paste. Serialise [clipboard transactions](clipboard.md)
-off the media queues. Cancel on focus loss. If either direction is unavailable,
-keep streaming with separate clipboards.
+off the media queues. Cancel on focus loss. If the helper fails, keep
+streaming and block shared shortcuts until retry or explicit disable.
 
 **[Session statistics](performance.md)** read the decoded size, presented
 frame count and estimated network round trip while the panel is visible.
