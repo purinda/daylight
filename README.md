@@ -1,46 +1,92 @@
 # Daylight
 
-Daylight is a proposed macOS-only client for a Linux desktop running
-[Sunshine](https://github.com/SunshineStream/Sunshine). The goal is to move
-between a remote editor, a Linux terminal and Mac apps with familiar shortcuts,
-crisp text and predictable input.
+Daylight is a native macOS client in development for Linux desktops running
+[Sunshine](https://github.com/SunshineStream/Sunshine). This first build can
+**discover, check, save and forget computers**. Pairing, streaming, remote
+input, clipboard sharing and session statistics are still planned.
 
-**Design stage.** Explore the [offline prototype](docs/mockups/index.html)
-by opening it locally in a desktop browser. The planned client remains a
-native Mac app. The preview uses fictional computers, clipboard text and
-statistics. There is no streaming client or Linux companion to install.
+## Daylight 0.9.0
 
-[Saved computers](docs/mockups/01-hosts.png) ·
-[Linux desktop](docs/mockups/02-desktop.png) ·
-[Session statistics](docs/mockups/03-statistics.png)
+[Daylight 0.9.0](https://github.com/purinda/daylight/releases/tag/v0.9.0)
+targets Apple silicon Macs running macOS 14 or newer. Download the ZIP and
+matching checksum to the same folder. In that folder, verify with
+`shasum -a 256 -c Daylight-0.9.0-arm64.zip.sha256`, then unzip and
+open Daylight in Finder. The app is ad-hoc signed and unnotarized, so macOS
+may warn or block launch. You can also build it from source below.
 
-## A first session
+Testing so far covers automated checks with local fixtures, DNS-SD and a
+loopback server. A real Linux Sunshine session remains untested.
 
-1. Add the Linux machine by address. Daylight shows a PIN to enter in Sunshine.
-   Choose **Desktop** if the host offers it.
-2. On a supported host, enable **Shared Clipboard** for this session. Scroll
-   with two fingers, select a line in a Linux editor and press ⌘C. When
-   **Copied to Mac** appears, switch to Notes with ⌘Tab and paste with ⌘V.
-3. Edit the line in Notes and copy it with ⌘C. Return to Daylight, focus the
-   Linux editor and press ⌘V to paste the edit. Select the **Terminal** profile
-   for terminal copy and paste so ⌘C leaves the running job alone.
-4. Go full screen or disconnect. Disconnecting leaves the remote task running
-   where the host permits it.
+## Build and open
 
-## What comes first
+On macOS 14 or newer with Swift 5.10 or newer and the macOS SDK, run from
+the project root
 
-**The first usable desktop release requires plain-text copy and paste in both
-directions.** Test [the shared clipboard](docs/clipboard.md) both ways before
-building the streaming window. Stock Sunshine provides the streaming baseline.
-Without a compatible host capability or an optional Linux user-session helper,
-Daylight offers streaming only. Each desktop keeps its own clipboard.
+```sh
+./Scripts/build-app.sh
+open build/Daylight.app
+```
 
-The first usable client should make one desktop feel responsive all day.
-[Desktop behaviour](docs/desktop.md) defines where keys go, how to release
-input and what happens across displays, Spaces and sleep.
-[Architecture](docs/architecture.md) covers the Swift client and Moonlight core.
-The [source audit](docs/moonlight-core.md) records which features the pinned
-core and Sunshine versions support and where Daylight needs its own solution.
-[Session statistics](docs/performance.md) show stream resolution, frame rate
-and network round trip. Detailed diagnostics and benchmark tools stay in
-debug builds. The [roadmap](docs/roadmap.md) sets the release criteria.
+You can also double-click `build/Daylight.app` in Finder. The script builds
+for this Mac, packages the artwork and network privacy declarations, and
+ad-hoc signs the bundle for local use. Pass `debug` for a debug build.
+No installation, signing account or third-party packages are required.
+To build a versioned ZIP and checksum under `build/` for this Mac's
+architecture, run `./Scripts/package-app.sh`.
+
+## Add a computer
+
+1. Start Sunshine on Linux. In Daylight choose **Add Computer** or press ⌘N.
+   This starts Bonjour discovery for `_nvstream._tcp` on the local network.
+   Allow local network access if macOS asks.
+2. Choose an advertised computer and check its address and port. Alternatively,
+   enter a hostname or IP address such as `studio.local`, `192.0.2.8:47989`
+   or `[2001:db8::1]:47989`. Use the GameStream HTTP port, normally 47989.
+3. Click **Add**. Only then does Daylight request `/serverinfo` over HTTP
+   from the selected endpoint. It expects a valid Sunshine UUID. Closing the
+   sheet stops discovery and cancels any pending lookup. The server's reply
+   is unencrypted and unauthenticated. Use a network you trust.
+
+Daylight stores the reported UUID, display name and endpoint in
+`~/Library/Application Support/Daylight/Computers.json`. It does not store
+credentials. The saved list does not indicate live reachability. To remove
+an entry locally, select it and choose **… → Forget Computer**. Duplicate IDs
+and changed identities at saved addresses never silently replace entries.
+
+### If discovery is empty
+
+- Check Sunshine is advertising on the same network. Guest Wi-Fi, VPNs,
+  routed subnets or multicast filtering can hide Bonjour announcements.
+  **Retry** restarts browsing. Manual entry is always available.
+- If macOS lists Daylight under **System Settings → Privacy & Security →
+  Local Network**, check its permission. Manual entry still requires network
+  access. If a check fails, confirm the host and HTTP port are reachable.
+  Daylight permits local networking without a blanket transport exception.
+
+## Tests
+
+Run `swift test` with Xcode's Swift toolchain. If the standalone command line
+tools cannot find XCTest, use a per-command developer directory
+
+```sh
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test
+```
+
+The default suite uses isolated fixtures and a loopback HTTP server. To
+exercise DNS-SD on this Mac only, add
+`-Xswiftc -DDAYLIGHT_LOCAL_DNSSD_TESTS --filter LocalBonjour`. These tests
+advertise temporary services, check removal and take a discovered computer
+through Add, server lookup, saving, reopening and forgetting.
+
+## Mockups and plans
+
+The [offline prototype](docs/mockups/index.html) illustrates future sessions
+with fictional data. Open it locally in a browser. The [host picker](docs/mockups/01-hosts.png),
+[Linux desktop](docs/mockups/02-desktop.png) and [simple statistics](docs/mockups/03-statistics.png)
+are design references. The [developer mockup](docs/mockups/README.md)
+shows the detailed diagnostics and benchmarks planned for debug builds only.
+
+The first usable streaming release requires [plain-text clipboard sharing](docs/clipboard.md)
+in both directions. The [desktop guide](docs/desktop.md), [architecture](docs/architecture.md),
+[streaming core audit](docs/moonlight-core.md), [performance plan](docs/performance.md)
+and [roadmap](docs/roadmap.md) describe the proposed design and release tests.
