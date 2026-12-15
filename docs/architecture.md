@@ -11,10 +11,11 @@ and move media work off it. Swift versus C++ or Rust is unbenchmarked here.
 Profile the actual pipeline before moving work across another language boundary.
 
 Use [moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c)
-for GameStream transport, packet recovery, media callbacks and input. Pin a
-tested revision **with its bundled modified ENet submodule**. The core depends
-on incompatible API and ABI changes for IPv6 and retransmission. Keep a thin
-C bridge for callback lifetimes, buffer ownership and mapping errors into Swift.
+for GameStream transport, packet recovery, media callbacks and input. Start
+with the [audited core and its submodule pins](moonlight-core.md#integration).
+Its modified ENet has incompatible API and ABI changes for IPv6 and
+retransmission. Keep a thin C bridge for callback lifetimes, buffer ownership
+and mapping errors into Swift.
 [Moonlight Qt](https://github.com/moonlight-stream/moonlight-qt) is a protocol
 and behaviour reference. A Mac-only app can use native views and media APIs
 without taking on Qt, SDL or the full FFmpeg rendering stack.
@@ -28,7 +29,7 @@ No licence has been chosen for Daylight.
 
 One session controller serialises lifecycle transitions. It reports pairing,
 starting, streaming, reconnecting and failure states to the UI. See the
-[core API](https://github.com/moonlight-stream/moonlight-common-c/blob/master/src/Limelight.h)
+[core API](https://github.com/moonlight-stream/moonlight-common-c/blob/bf0fe07b3df9b1250c9627bbebe18c30c7b5118b/src/Limelight.h)
 and Qt's [pairing loop](https://github.com/moonlight-stream/moonlight-qt/blob/master/app/backend/nvpairingmanager.cpp),
 [HTTP client](https://github.com/moonlight-stream/moonlight-qt/blob/master/app/backend/nvhttp.cpp)
 and [stream startup](https://github.com/moonlight-stream/moonlight-qt/blob/master/app/streaming/session.cpp).

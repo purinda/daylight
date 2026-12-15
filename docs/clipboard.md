@@ -24,23 +24,17 @@ keep both desktops' normal local clipboard behaviour.
 
 ## What the host can do
 
-Upstream review, 16 December 2026. Recheck the actual host and client versions
-before choosing a transport.
+Treat stock Sunshine as streaming only. The [source audit](moonlight-core.md#clipboard)
+explains the missing endpoint and the unmerged MIME exchange proposal.
+Its host implementation targets X11. Recheck both ends before adopting
+any upstream capability.
 
-- [Moonlight Qt's keyboard handler](https://github.com/moonlight-stream/moonlight-qt/blob/master/app/streaming/input/keyboard.cpp)
-  calls `LiSendUtf8TextEvent` to type text into the focused host app.
-  [Sunshine handles it as input](https://github.com/SunshineStream/Sunshine/blob/master/src/input.cpp).
-  It neither reads the host clipboard nor sets it.
-- [Sunshine's route table](https://github.com/SunshineStream/Sunshine/blob/master/src/nvhttp.cpp)
-  has no `/actions/clipboard` route despite the claim in
-  [Qt #2122](https://github.com/moonlight-stream/moonlight-qt/pull/2122).
-  [Apollo's Linux clipboard functions](https://github.com/ClassicOldSong/Apollo/blob/master/src/platform/linux/misc.cpp)
-  are placeholders.
-- [Sunshine #5782](https://github.com/SunshineStream/Sunshine/pull/5782)
-  proposes opt-in X11 text exchange alongside
-  [common-c #155](https://github.com/moonlight-stream/moonlight-common-c/pull/155)
-  and [Qt #2019](https://github.com/moonlight-stream/moonlight-qt/pull/2019).
-  These are open proposals. Treat stock hosts as streaming-only for this feature.
+[Moonlight Qt's keyboard handler](https://github.com/moonlight-stream/moonlight-qt/blob/master/app/streaming/input/keyboard.cpp)
+uses `LiSendUtf8TextEvent` for [text input](https://github.com/SunshineStream/Sunshine/blob/9ddaadcd2dd2b30b16aa48191b992dfd44fe4bb2/src/input.cpp#L1387-L1394).
+Never use that as a clipboard fallback. Track [Qt #2019](https://github.com/moonlight-stream/moonlight-qt/pull/2019)
+for client work. The endpoint claimed by [Qt #2122](https://github.com/moonlight-stream/moonlight-qt/pull/2122)
+is absent from the audited hosts. [Apollo's Linux clipboard functions](https://github.com/ClassicOldSong/Apollo/blob/master/src/platform/linux/misc.cpp)
+are placeholders.
 
 ## First experiment
 

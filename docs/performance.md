@@ -26,11 +26,14 @@ to that timebase only after verifying their units and origin. Assign each
 incoming frame a session generation and sequence number. Carry it through
 asynchronous decode, Metal submission and presentation, even if callbacks
 arrive out of order. Start a fresh segment on reconnect, wake or mode change.
+Use the [audited transport fields](moonlight-core.md#statistics) only as
+supplemental data. Keep core assembly time separate from Daylight's callback
+timings. Media timestamps cannot confirm display.
 
 | Signal | What Daylight records |
 | --- | --- |
 | Local input | AppKit handler entry to routing decision, then to return from the transport enqueue call. Separate forwarded events, local actions and failures. This stops before network delivery. |
-| Network | Sample estimated RTT and absolute changes between successive RTT samples. Where available, report packet jitter, loss as missing over expected packets, and recovery counts. Frame arrival variation includes host and scheduling effects. Never count a frame gap as packet loss. |
+| Network | Show estimated RTT and smoothed deviation when available. Mark video packet jitter, exact loss and recovery counts unavailable on the audited core. Frame arrival variation includes host and scheduling effects. Never count a frame gap as packet loss. |
 | Host | Keep any reported capture or processing durations separate. Never subtract timestamps from unsynchronised host and Mac clocks. |
 | Decode and queues | From complete frame callback to decoder submission, submission to decoded buffer callback, then buffer ready to Metal commit. Sample queue depths and high-water marks. |
 | Display | Measure Metal commit to actual [drawable presentation](https://developer.apple.com/documentation/metal/mtldrawable/presentedtime). **Client video delay** spans receipt of a complete encoded frame to presentation of that same frame. Treat zero or missing presentation times as unconfirmed. GPU completion alone cannot confirm display. |
@@ -46,9 +49,10 @@ screen response together to validate end-to-end latency independently.
 ## Run a benchmark
 
 1. Choose **Session → Run Benchmark**. Record the Daylight build, Mac model,
-   OS, host build and encoder if known, network type, codec, bitrate, stream
-   size and rate, display refresh, window mode and power state. Start with
-   wired LAN, H.264 SDR at 1920×1080, 20 Mbps, 60 fps and a 60 Hz display.
+   OS, host build and encoder if known, network type, codec, bitrate, requested
+   and decoded frame sizes, frame rate, display refresh, window mode and power
+   state. Start with wired LAN, H.264 SDR at 1920×1080, 20 Mbps, 60 fps and
+   a 60 Hz display.
 2. Use the same versioned 60 fps motion clip playing on the host. Warm up for
    30 seconds and measure for two minutes. Run the guided input exercise
    separately with 100 manual key presses in a test editor. Never replay input.
@@ -77,6 +81,8 @@ No automatic upload.
   reconnect into the collector. Verify stage durations, percentile bins,
   missing counts and isolation between sessions. Induce one audio underrun
   and one frame replacement and check each appears once.
+- Simulate a counter wrap and reconnect. Confirm unsupported video counters
+  remain unavailable in the overlay and export, even during known packet loss.
 - Force overflow and verify bounded memory and uninterrupted playback. Compare
   matched builds with collection enabled and disabled using an independent
   profiler. Target less than one additional percentage point of CPU use and

@@ -39,7 +39,8 @@ send both the composing keystrokes and the committed text.
 ## Pointer and picture
 
 - Default to an absolute pointer. Map AppKit points through the visible video
-  rectangle, flip the vertical axis as needed and exclude letterbox bars.
+  rectangle using the [core's coordinate rules](moonlight-core.md#picture-and-input).
+  Exclude Mac letterbox bars and leave encoded padding to Sunshine.
   Keep a drag active to the edge and deliver button-up even outside the picture.
   Check for a double cursor when the host draws its own. Offer relative capture
   for apps that need it, with the same local escape.
@@ -50,9 +51,10 @@ send both the composing keystrokes and the committed text.
   change and full-screen transitions. Fit the stream without stretching.
   Offer 1:1 pixels for text inspection. Retina rendering cannot restore detail
   missing from a low-resolution stream. A higher stream mode costs bandwidth
-  and decode time. Request it on connect or reconnect. Window resize scales
-  the picture locally. It cannot guarantee a new Linux display mode, desktop
-  scale or virtual monitor.
+  and decode time. Fit the actual decoded size even when the host sends fewer
+  pixels than requested. Resizing changes only local presentation. Reconnect
+  for stream resolution, bitrate or fps changes. Linux display mode, desktop
+  scaling and virtual monitors remain host decisions.
 
 ## Leaving and returning
 

@@ -33,6 +33,8 @@ The first usable client should make one desktop feel responsive all day.
 [Desktop behaviour](docs/desktop.md) defines where keys go, how to release
 input and what happens across displays, Spaces and sleep.
 [Architecture](docs/architecture.md) covers the Swift client and Moonlight core.
+The [source audit](docs/moonlight-core.md) records which features the pinned
+core and Sunshine versions support and where Daylight needs its own solution.
 Build in [live statistics and benchmarks](docs/performance.md) from the first
 stream so each change can be checked against earlier Daylight runs. The
 [roadmap](docs/roadmap.md) sets the release criteria.

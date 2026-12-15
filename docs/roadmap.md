@@ -29,9 +29,10 @@ streaming-only state and uninterrupted input, video and audio.
 
 ## Desktop checks
 
-- Select, drag and scroll in both axes. Repeat at every picture corner, after
-  resizing and when moving between Retina and standard displays. Bars ignore
-  clicks. The pointer hits the same targets. Check text at 1:1 and fit scales.
+- Select, drag and scroll in both axes. Check all four picture corners after
+  resizing, moving between Retina and standard displays and receiving a
+  smaller frame than requested. Mac bars ignore clicks. The pointer reaches
+  both far edges. Check text at 1:1 and fit scales.
 - Copy in both profiles, interrupt a test command with physical Ctrl+C and
   switch apps while holding Shift. Verify ⌘Tab, the release chord and Spaces
   remain local. No key or button stays down. Repeat typing with a second layout.
