@@ -1,18 +1,31 @@
 # Roadmap and acceptance tests
 
-[Daylight](../README.md) · [Desktop](desktop.md) · [Architecture](architecture.md) · [Clipboard](clipboard.md)
+[Daylight](../README.md) · [Desktop](desktop.md) · [Architecture](architecture.md) · [Clipboard](clipboard.md) · [Performance](performance.md)
 
+The first usable desktop release requires **Linux copy → Mac paste and Mac
+copy → Linux paste**, responsive everyday editing and built-in measurements.
+Streaming alone is an intermediate build and a fallback for unsupported hosts.
 These are proposed milestones. No client tests or benchmarks have run.
 
 ## Delivery order
 
 | Step | Acceptance test |
 | --- | --- |
-| 0. Prove Linux copy | Run the [small clipboard experiment](clipboard.md#first-experiment) on the intended desktop. Record the exact session and passing cases or the permission barrier. A blocked session rules out that integration until solved. Continue with stock streaming. |
-| 1. One stock desktop | Add a host by address, pair, choose an advertised desktop and reach an interactive hardware-decoded H.264 picture with stereo audio. Disconnect and resume without a second PIN or helper. Reject a wrong PIN and a changed certificate. Cancel a stalled start and retry successfully. Capture the first performance baseline. |
-| 2. Daily editing | Complete the [desktop checks](#desktop-checks) in a window and full screen. Meet the [performance targets](#performance-validation) on the reference setup. Resolve input loss and stalls before adding more integrations. |
-| 3. Copy to Mac | Repeat step 0 through the actual session. Copy from a Linux editor and terminal, switch to Notes and paste. Require one exact write per copy. Test a newer Mac copy, loss of focus, denied access and helper loss. Verify no late overwrite, clipboard content in logs or stream interruption. |
-| 4. Paste to Linux | Opt in separately. Paste text into an editor and a terminal with the appropriate profile. Verify a single paste after acknowledgement, zero echoes and zero synthetic typing. Reject oversized data, untrusted peers and replayed messages. Repeat with the companion absent and confirm Linux-only editing still works. |
+| 0. Prove the shared clipboard | Run the [two-way experiment](clipboard.md#first-experiment) on the intended Linux session. Require 20 exact pastes each way and pass the conflict, focus and failure cases below. Record any access barrier. Stock streaming work can proceed while clipboard support is unresolved. |
+| 1. First streaming build | Pair by address, open an advertised desktop and reach hardware-decoded H.264 video with stereo audio and input. Disconnect and resume without a second PIN or helper. Reject wrong PINs and changed certificates. Cancel a stalled start and retry. Pass the [statistics tests](performance.md#acceptance-tests) and save the first built-in benchmark. |
+| 2. Integrated desktop | Enable Shared Clipboard, complete the [clipboard checks](#clipboard-checks) and [desktop checks](#desktop-checks) and rerun the benchmark after each change to the streaming paths. |
+| 3. First usable release | Demonstrate both clipboard directions on the intended Linux desktop and every other supported setup. List streaming-only combinations. Meet the [performance targets](#performance-targets) and pass the recovery checks without data loss or stuck input. |
+
+## Clipboard checks
+
+Run the [full acceptance cases](clipboard.md#acceptance-in-both-directions)
+in both directions using the Editor and Terminal profiles. Verify Unicode and
+multiline text, rapid successive copies, conflicting changes, focus switches,
+failed transfers and zero echoes. Require one paste per successful gesture
+and none after cancellation or timeout. Reject oversized data, replayed
+messages and untrusted peers. Confirm no synthetic typing or content in logs.
+Disable the helper on a stock host and verify separate clipboards, a visible
+streaming-only state and uninterrupted input, video and audio.
 
 ## Desktop checks
 
@@ -27,25 +40,20 @@ These are proposed milestones. No client tests or benchmarks have run.
   Check for duplicate audio, stuck input, resumed clipboard grants and leaked
   decoder sessions. A cancelled retry must stay cancelled.
 
-## Performance validation
+## Performance targets
 
-Use the same Mac, Linux machine, Sunshine build and wired LAN for Daylight and
-Moonlight Qt. Record hardware, OS, compositor, encoder, display refresh, bitrate,
-RTT and packet loss. Start at 1920×1080, H.264 SDR, 60 fps on a 60 Hz display.
-Warm up for one minute, then run three five-minute passes of the same typing,
-scrolling and continuous-motion workload per client.
+Use [Daylight's benchmark](performance.md#run-a-benchmark) on the wired
+1080p60 reference setup. Compare each run with earlier Daylight builds under
+matching conditions. Report missing data and repeat incomplete runs.
 
-| Proposed initial target | How to measure |
-| --- | --- |
-| Input to visible change, p95 ≤ 60 ms | Film a key indicator and a deterministic on-screen response together at ≥240 fps for 100 presses per client. Report median and p95. RTT alone cannot measure this. |
-| Client video delay, p95 ≤ 33 ms | Timestamp frame assembly, decode submit/completion and [actual presentation](https://developer.apple.com/documentation/metal/mtldrawable/presentedtime) on a common monotonic timeline. Measure assembly completion to presentation and report each component. |
-| Smooth 60 fps | During continuous motion, target p95 gaps ≤ 20 ms between distinct presented frames and fewer than 1% missed frame slots. Count network loss, decode failures, replacements and repeats separately. |
-| Lightweight sustained use | With Instruments, compare CPU, GPU time, energy, memory and queue depths. Target median CPU use ≤ 1.1 times Qt's, no growing queues, no sustained memory growth and zero audio underruns during a 30-minute run. |
-
-Repeat on Wi-Fi, with jitter and loss, at higher pixel counts and on a
-high-refresh display. Report these separately. Check recovery and pacing
-before tuning buffers. Record whether each miss starts at the host, network,
-decoder or display, or remains unexplained.
+- Target p95 local input handling ≤ 2 ms for ordinary forwarded keys and p95
+  client video delay ≤ 33 ms from complete frame callback to actual presentation.
+- During steady motion, target p95 gaps ≤ 20 ms between distinct presented
+  frames and fewer than 1% missed 60 Hz slots. Count slots without a new frame
+  over total slots in the measured interval. Inspect the breakdown by cause.
+- Extend the motion run with audio to 30 minutes. Require zero underruns,
+  bounded queues and no sustained memory growth. Investigate regressions in
+  CPU or GPU time outside the observed variation between runs.
 
 ## Later experiments
 

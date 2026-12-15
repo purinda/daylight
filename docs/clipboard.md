@@ -1,9 +1,26 @@
-# Copy across the session
+# Shared Clipboard
 
 [Daylight](../README.md) · [Shortcut profiles](desktop.md) · [Roadmap](roadmap.md)
 
-The first success is copying a line in Linux and pasting it into a Mac app
-with ⌘V. Test this before building the streaming window.
+The first usable desktop release requires plain text in **both directions**.
+Each supported setup must pass the same tests for Linux → Mac and Mac → Linux.
+
+## Using the shared clipboard
+
+Sharing starts **Off**. Offer **Shared Clipboard** for the current session
+once both directions are available. Name the host, explain that clipboard
+history may retain secrets and show when sharing is active. Transfer text
+only in response to a user action. Connecting or changing focus moves nothing.
+
+| Task | What happens |
+| --- | --- |
+| Copy in Linux and paste on the Mac | In Daylight, select text and press ⌘C. Arm a one-shot watch, then send the [profile's copy shortcut](desktop.md). Write the new Linux text once to [NSPasteboard](https://developer.apple.com/documentation/appkit/nspasteboard). After **Copied to Mac**, switch to a Mac app and press ⌘V normally. |
+| Copy on the Mac and paste in Linux | Copy in a Mac app with ⌘C. Focus the Linux destination in Daylight and press ⌘V. Read the Mac pasteboard once. Wait for Linux to confirm it can serve that exact clipboard generation, then send the profile's paste shortcut once. |
+
+While sharing, **Fetch Linux Clipboard** retrieves a copy made through a
+Linux menu. **Paste Linux Clipboard** uses the existing host contents without
+reading the Mac. With sharing off or unsupported, show **Streaming only** and
+keep both desktops' normal local clipboard behaviour.
 
 ## What the host can do
 
@@ -27,47 +44,39 @@ before choosing a transport.
 
 ## First experiment
 
-Use two temporary test programs and synthetic text on a test LAN. Send a
-single clipboard change from the logged-in Linux user's session over a
-host-verified, authenticated SSH connection to a foreground Mac receiver.
-Write to [NSPasteboard.general](https://developer.apple.com/documentation/appkit/nspasteboard)
-and paste into TextEdit. This isolates desktop access from streaming and
-leaves the production transport undecided.
+Before building the stream, connect a foreground Mac test window to a small
+process in the logged-in Linux desktop over host-verified, authenticated SSH
+on a test LAN. Use synthetic data. Exercise both read and write on each end.
+Arm a Linux copy from the Mac test window, copy on Linux and paste into
+TextEdit. Edit and copy in TextEdit, return to the test window to transfer,
+then paste on Linux by hand. This isolates clipboard access from remote input.
 
 | Session under test | What to establish |
 | --- | --- |
-| X11 | Watch [CLIPBOARD](https://www.x.org/releases/current/doc/xorg-docs/icccm/icccm.html) owner changes and request UTF-8. Selecting text in PRIMARY alone must do nothing. Test an owner that exits before the read. |
-| Wayland | Record compositor, version and permissions. [Core selection offers](https://github.com/wayland-mirror/wayland/blob/main/protocol/wayland.xml) depend on keyboard focus. Test whether the compositor permits a background mechanism such as [ext-data-control](https://github.com/wayland-mirror/wayland-protocols/blob/main/staging/ext-data-control/ext-data-control-v1.xml). Test native and XWayland apps separately. |
+| X11 | Observe [CLIPBOARD](https://www.x.org/releases/current/doc/xorg-docs/icccm/icccm.html) owner changes and request UTF-8. Take ownership for writes and serve requests until ownership changes. Ignore PRIMARY selection. Test an owner exiting before the read. |
+| Wayland | [Core selection offers](https://github.com/wayland-mirror/wayland/blob/main/protocol/wayland.xml) depend on keyboard focus. Test whether the compositor permits background reading and writing through a mechanism such as [ext-data-control](https://github.com/wayland-mirror/wayland-protocols/blob/main/staging/ext-data-control/ext-data-control-v1.xml). Check native and XWayland apps separately. |
 
-The host desktop and session type are still unknown. Record both, then try
-20 copies across an editor and terminal, including repeated text, emoji,
-combining accents and multiple lines. Require 20 exact pastes, zero stale writes
-and zero writes after cancellation. Time the copy gesture to Mac confirmation
-using a single camera viewing both displays. If background access is denied,
-test a user-invoked host action or mark the direction unavailable. Report
-results per desktop and session type before claiming support.
+Record the desktop, compositor, version and permissions. The intended host
+environment is unknown. Mark read-only, write-only and denied setups as
+streaming only. Document which access failed before considering alternatives.
 
-## Proposed interaction
+## Acceptance in both directions
 
-Sharing starts **Off**. Offer each direction separately for this session,
-show the host and active permissions, and explain that copied text may contain
-secrets and may enter system clipboard history. Never sync existing contents
-on connect. Leave normal Linux shortcuts available when sharing is off.
+Run these cases in the experiment and repeat them through the finished stream
+with normal shortcuts. Use a terminal editor with an inert buffer for pastes.
 
-1. **Copy to Mac first.** On ⌘C, record the Mac pasteboard change count. Ask
-   the helper to watch for one new Linux clipboard change with a short timeout.
-   Once ready, send the [profile's copy chord](desktop.md).
-   On receipt, check that the stream still has focus and the Mac pasteboard's
-   [change count](https://developer.apple.com/documentation/appkit/nspasteboard/changecount)
-   has not advanced. Write once and show **Copied to Mac**. A timeout or
-   conflict leaves the Mac pasteboard alone. Offer **Fetch Linux Clipboard**
-   for a copy made via a context menu or a missed change.
-2. **Paste from Mac next.** Read plain text only on ⌘V in the stream.
-   Wait for confirmation that Linux owns and can serve the new text, then
-   send the profile's paste chord once. On failure, show **Paste unavailable**
-   and send no keys. **Paste Linux Clipboard** always sends just the Linux
-   shortcut and never reads the Mac pasteboard. Never fall back to typing,
-   especially into a shell.
+- Require **20 exact pastes each way** across editor and terminal. Include
+  emoji, combining accents, non-Latin scripts, multiline text and repeated
+  identical copies. Verify one destination write per successful transfer.
+- Copy A, B and C rapidly, delay replies and replay acknowledgements. Require
+  the final paste to yield C without echoes or duplicates. Change the destination
+  clipboard during transfer and verify the newer local copy survives.
+- Switch Mac apps before completion, change the Linux target, release input
+  and reconnect. Check that focus alone transfers nothing and cancelled
+  requests never paste when focus returns.
+- Deny access, drop the connection before delivery and lose an acknowledgement
+  after delivery. Expect a visible failure, no paste or typing, no automatic
+  retry and a successful fresh request after recovery.
 
 ## Trust and lifetime
 
@@ -77,9 +86,18 @@ separately with explicit approval on Linux, mutually authenticate and encrypt
 the channel, and bind short-lived requests to one host, login and stream.
 Sunshine pairing alone grants no companion access.
 
-Start with non-empty UTF-8 plain text up to 32 KiB or a smaller negotiated
-limit. Reject malformed, oversized and non-text offers without truncation.
-Tag writes with session, origin and sequence. Ignore own writes, duplicate
-replies and expired requests. Cancel on blur or input release and revoke on
-lock, sleep or disconnect. Drop temporary buffers and keep no history. Never log
-clipboard data on either device. A failed helper must leave the stream usable.
+Use non-empty UTF-8 plain text up to 32 KiB or a smaller negotiated limit.
+Reject malformed, oversized and non-text offers. Tag requests with session,
+origin, sequence and expiry. Ignore echoes of our own writes and superseded
+replies. Record the destination's [Mac change count](https://developer.apple.com/documentation/appkit/nspasteboard/changecount)
+or Linux ownership generation when the request starts. Recheck before writing
+and abort on conflict.
+
+Cancel on blur, input release or a new target selection. Recheck focus before
+forwarding paste. Pixels alone cannot prove which Linux app has focus. Test
+host-side focus changes and document any remaining race. Revoke sharing on
+lock, sleep or disconnect. On failure or timeout, suppress the pending paste
+and show the error. A lost acknowledgement may leave text on Linux. Never
+roll back over newer data or type as a fallback. Discard temporary buffers,
+keep no history and log no clipboard contents. Helper failure leaves the
+stream usable.

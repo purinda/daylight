@@ -23,6 +23,12 @@ Ctrl+C on first use and offer **Send Linux Shortcut** for chords macOS reserves.
 Unmapped Command chords stay local. Resolve shortcuts before sending modifiers
 and remember the mapping until key-up, even if a profile changes.
 
+**Shared Clipboard.** With [sharing enabled](clipboard.md#using-the-shared-clipboard),
+copy in Linux with ⌘C and paste in a Mac app with ⌘V, or copy in a Mac app
+with ⌘C and paste in Linux with ⌘V. Both profiles support both directions.
+Use **Paste Linux Clipboard** to paste a Linux-only copy. With sharing off,
+the profile's copy and paste shortcuts stay entirely on Linux.
+
 **Typing.** Start with physical key positions and a matching Linux layout.
 Test US and a non-US layout for punctuation, dead keys and AltGr. Later, try
 [Mac text input](https://developer.apple.com/documentation/appkit/nstextinputclient)

@@ -57,16 +57,32 @@ and [stream startup](https://github.com/moonlight-stream/moonlight-qt/blob/maste
 
 | Path | Proposed responsibilities |
 | --- | --- |
-| Input | AppKit resolves [local shortcuts and profiles](desktop.md) first. An ordered sender forwards key transitions, pointer positions and high-resolution scroll events through the core without waiting for a frame. Keep [clipboard requests](clipboard.md) off the media queues. |
+| Input | AppKit resolves [local shortcuts and profiles](desktop.md) first. An ordered sender forwards key transitions, pointer positions and high-resolution scroll events through the core without waiting for a frame. |
 | Decode | Begin with H.264 SDR. Copy borrowed Annex B bytes into pooled storage before returning from the callback. On a video worker, build a format description from SPS/PPS and length-prefixed samples for [VideoToolbox](https://developer.apple.com/documentation/videotoolbox/vtdecompressionsession). Verify hardware decode. |
 | Render | Map decoded Core Video pixel buffers to Metal textures with [CVMetalTextureCache](https://developer.apple.com/documentation/corevideo/cvmetaltexturecache) to avoid copying decoded frames through the CPU. Convert colour and scale on the GPU. Retain surfaces through GPU completion. |
 | Presentation | Drive presentation from the display clock. Hold at most one ready decoded frame, replacing stale output with newer frames. Bound in-flight decode work. Preserve compressed reference dependencies and request a keyframe after loss of decoder state. Prefer a repeated frame over steadily increasing latency. |
 | Audio | Decode negotiated [Opus multistream](https://www.opus-codec.org/docs/opus_api-1.5/group__opus__multistream.html) packets with libopus into a bounded PCM ring. Core Audio pulls samples without waiting, allocating or logging. Start with stereo. Count underruns, watch A/V drift and refill after output changes. |
 
-Compare Qt's [Metal renderer](https://github.com/moonlight-stream/moonlight-qt/blob/master/app/streaming/video/ffmpeg-renderers/vt_metal.mm)
-for texture lifetimes and pacing with Moonlight iOS's
-[VideoDecoderRenderer](https://github.com/moonlight-stream/moonlight-ios/blob/master/Limelight/Stream/VideoDecoderRenderer.m)
-for sample preparation and display-layer handling.
+Implementation references include Qt's [Metal renderer](https://github.com/moonlight-stream/moonlight-qt/blob/master/app/streaming/video/ffmpeg-renderers/vt_metal.mm)
+for texture lifetimes and Moonlight iOS's [VideoDecoderRenderer](https://github.com/moonlight-stream/moonlight-ios/blob/master/Limelight/Stream/VideoDecoderRenderer.m)
+for sample preparation.
+
+## Session services
+
+**Shared Clipboard** is required both ways for the first usable desktop
+release. A session coordinator negotiates read and write support with a
+compatible host or a separately authenticated user-session helper. After opt-in,
+route ⌘C from the Linux selection through the host clipboard to NSPasteboard.
+Route ⌘V from NSPasteboard to the Linux clipboard and wait for acknowledgement
+before forwarding paste. Serialise [clipboard transactions](clipboard.md)
+off the media queues. Cancel on focus loss. If either direction is unavailable,
+keep streaming with separate clipboards.
+
+**Daylight statistics** ship with the first streaming build. Input, transport,
+decoder, renderer and audio paths publish numeric counters and timestamps to a
+bounded, nonblocking collector. A background worker correlates frames and
+provides snapshots for the [live view and benchmark](performance.md). Keep
+aggregation, UI updates and export out of callback threads.
 
 ## Ending a session
 

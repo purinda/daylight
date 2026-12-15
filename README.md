@@ -12,24 +12,27 @@ Linux companion to install. All behaviours and performance targets are proposed.
 
 1. Add the Linux machine by address. Daylight shows a PIN to enter in Sunshine.
    Choose **Desktop** if the host offers it.
-2. Work in a resizable Mac window and scroll with two fingers. If the host
-   supports sharing, enable **Copy to Mac** for this session.
-3. Select a line in a Linux editor and press ⌘C. When **Copied to Mac** appears,
-   press ⌘Tab to switch to Notes and paste with ⌘V. In a terminal, select the
-   Terminal shortcut profile first so ⌘C copies instead of interrupting a job.
-4. Return to Daylight, go full screen or disconnect. Disconnecting leaves the
-   remote task running where the host permits it.
+2. On a supported host, enable **Shared Clipboard** for this session. Scroll
+   with two fingers, select a line in a Linux editor and press ⌘C. When
+   **Copied to Mac** appears, switch to Notes with ⌘Tab and paste with ⌘V.
+3. Edit the line in Notes and copy it with ⌘C. Return to Daylight, focus the
+   Linux editor and press ⌘V to paste the edit. Select the **Terminal** profile
+   for terminal copy and paste so ⌘C leaves the running job alone.
+4. Go full screen or disconnect. Disconnecting leaves the remote task running
+   where the host permits it.
 
 ## What comes first
 
-The first experiment is [getting text from Linux to the Mac](docs/clipboard.md).
-Stock Sunshine provides the streaming baseline. Cross-device copy needs a
-compatible host capability or an optional helper in the Linux login session.
-Without either, copy and paste stay inside Linux and streaming still works.
+**The first usable desktop release requires plain-text copy and paste in both
+directions.** Test [the shared clipboard](docs/clipboard.md) both ways before
+building the streaming window. Stock Sunshine provides the streaming baseline.
+Without a compatible host capability or an optional Linux user-session helper,
+Daylight offers streaming only. Each desktop keeps its own clipboard.
 
 The first usable client should make one desktop feel responsive all day.
 [Desktop behaviour](docs/desktop.md) defines where keys go, how to release
 input and what happens across displays, Spaces and sleep.
-[Architecture](docs/architecture.md) lays out the native Swift client and its
-Moonlight boundary. The [roadmap and test plan](docs/roadmap.md) define how
-to demonstrate each step before adding richer integrations.
+[Architecture](docs/architecture.md) covers the Swift client and Moonlight core.
+Build in [live statistics and benchmarks](docs/performance.md) from the first
+stream so each change can be checked against earlier Daylight runs. The
+[roadmap](docs/roadmap.md) sets the release criteria.
