@@ -1,0 +1,231 @@
+import Combine
+import DaylightDesktop
+import DaylightPairing
+import Foundation
+
+@MainActor
+final class SessionModel: ObservableObject {
+    enum Phase {
+        case idle, pairing, forgetting, launching, starting, playing, stopping
+    }
+
+    struct Failure: Identifiable {
+        let id = UUID()
+        let title: String
+        let message: String
+    }
+
+    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var host: SavedComputer?
+    @Published private(set) var pin: String?
+    @Published private(set) var pairing: [UUID: Bool] = [:]
+    @Published private(set) var captured = false
+    @Published var mode = DesktopMode.fullHD
+    @Published var failure: Failure?
+    @Published var terminal = false {
+        didSet {
+            if captured { surface?.releaseInput() }
+            surface?.terminalProfile = terminal
+            if captured { captureInput() }
+        }
+    }
+
+    private let client: any HostSessions
+    private let makeSurface: @MainActor () -> any SessionSurface
+    private let worker = DispatchQueue(label: "app.daylight.stream", qos: .userInitiated)
+    private var control: (any StreamControl)?
+    private var statusRequest: UUID?
+    private var attempt: UUID?
+    private(set) var surface: (any SessionSurface)?
+    private(set) var operation: Task<Void, Never>?
+
+    var busy: Bool { phase != .idle }
+    var roundTrip: Int? { phase == .playing ? control?.estimatedRTT : nil }
+
+    init(
+        client: any HostSessions = SunshineSessionClient(),
+        makeSurface: @escaping @MainActor () -> any SessionSurface = { DesktopView(frame: .zero) }
+    ) {
+        self.client = client
+        self.makeSurface = makeSurface
+    }
+
+    func refreshPairing(for computer: SavedComputer) async {
+        guard !busy else { return }
+        let request = UUID()
+        statusRequest = request
+        let paired = await client.isPaired(id: computer.id)
+        guard !Task.isCancelled, statusRequest == request else { return }
+        pairing[computer.id] = paired
+    }
+
+    func pair(_ computer: SavedComputer) {
+        guard !busy else { return }
+        let id = begin(.pairing, computer)
+        operation = Task { [self] in
+            defer { finish() }
+            do {
+                try Task.checkCancellation()
+                try await client.pair(id: computer.id, endpoint: computer.endpoint) { [weak self] pin in
+                    Task { @MainActor in
+                        guard let self, self.attempt == id, self.phase == .pairing else { return }
+                        self.pin = pin
+                    }
+                }
+                try Task.checkCancellation()
+                pairing[computer.id] = true
+            } catch {
+                pin = nil
+                report("Couldn’t pair with \(computer.name)", error)
+                // A cancelled re-pair may still have valid existing credentials.
+                pairing[computer.id] = await client.isPaired(id: computer.id)
+            }
+        }
+    }
+
+    func forget(_ computer: SavedComputer, from library: ComputerLibrary) {
+        guard !busy, library.computers.contains(computer) else { return }
+        _ = begin(.forgetting, computer)
+        operation = Task {
+            defer { finish() }
+            do {
+                // Keep the entry visible if removing its credentials fails, so the user can retry.
+                try await client.forget(id: computer.id)
+                pairing[computer.id] = false
+                try library.forget(computer)
+                pairing.removeValue(forKey: computer.id)
+            } catch {
+                report("Couldn’t forget \(computer.name)", error)
+            }
+        }
+    }
+
+    func connect(_ computer: SavedComputer) {
+        guard !busy, pairing[computer.id] == true else { return }
+        let id = begin(.launching, computer)
+        let requested = mode
+        operation = Task { [self] in
+            do {
+                try Task.checkCancellation()
+                let stream = try await client.prepare(computer, mode: requested)
+                try Task.checkCancellation()
+                let view = makeSurface()
+                view.terminalProfile = terminal
+                view.onReleaseInput = { [weak self] in
+                    guard let self, self.attempt == id else { return }
+                    self.releaseInput()
+                }
+                control = stream.control
+                surface = view
+                phase = .starting
+                try await start(stream, surface: view, id: id)
+            } catch {
+                report("Couldn’t connect to \(computer.name)", error)
+                finish()
+                return
+            }
+
+            // Interruption can race a successful return. Only a successful start needs stop.
+            if Task.isCancelled {
+                await stopStream()
+            } else {
+                phase = .playing
+                operation = nil
+                captureInput()
+            }
+        }
+    }
+
+    private func start(_ stream: PreparedStream, surface: any SessionSurface, id: UUID) async throws {
+        let terminated: PreparedStream.Termination = { [weak self] code in
+            Task { @MainActor in
+                guard let self, self.attempt == id, self.phase == .starting || self.phase == .playing else { return }
+                self.failure = Failure(
+                    title: "Stream ended",
+                    message: "Check that Sunshine is running and the network is available, then reconnect. Connection code \(code)."
+                )
+                self.disconnect()
+            }
+        }
+        try await withCheckedThrowingContinuation { continuation in
+            worker.async {
+                continuation.resume(with: Result {
+                    try stream.start({ surface.submit($0) }, terminated)
+                })
+            }
+        }
+    }
+
+    func captureInput() {
+        guard phase == .playing, let surface else { return }
+        captured = true
+        surface.inputEnabled = true
+        surface.focus()
+    }
+
+    func releaseInput() {
+        guard captured else { return }
+        captured = false
+        surface?.releaseInput()
+        surface?.inputEnabled = false
+    }
+
+    func disconnect() {
+        switch phase {
+        case .pairing, .launching, .starting:
+            let interrupt = phase == .starting
+            phase = .stopping
+            pin = nil
+            operation?.cancel()
+            if interrupt { control?.interrupt() }
+        case .playing:
+            phase = .stopping
+            releaseInput()
+            operation = Task { await stopStream() }
+        case .idle, .stopping, .forgetting:
+            break
+        }
+    }
+
+    private func stopStream() async {
+        if let control {
+            await withCheckedContinuation { done in
+                worker.async {
+                    control.stop()
+                    done.resume()
+                }
+            }
+        }
+        finish()
+    }
+
+    private func begin(_ next: Phase, _ computer: SavedComputer) -> UUID {
+        let id = UUID()
+        statusRequest = nil
+        failure = nil
+        attempt = id
+        host = computer
+        phase = next
+        return id
+    }
+
+    private func finish() {
+        attempt = nil
+        surface?.onReleaseInput = nil
+        surface?.shutdown()
+        surface = nil
+        control = nil
+        pin = nil
+        host = nil
+        operation = nil
+        phase = .idle
+    }
+
+    private func report(_ title: String, _ error: Error) {
+        guard !Task.isCancelled else { return }
+        // Never display raw network errors, request URLs or pairing payloads.
+        let message = (error as? LocalizedError)?.errorDescription
+            ?? "Check the saved address and Sunshine on the Linux computer, then try again."
+        failure = Failure(title: title, message: message)
+    }
+}

@@ -13,15 +13,15 @@
     <key>CFBundleIconFile</key>
     <string>Daylight.icns</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.9.0</string>
+    <string>0.9.1</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Daylight finds Sunshine computers on your network and checks the computer you choose to add.</string>
+    <string>Daylight finds Sunshine computers on your network and connects to the desktop you choose to pair and stream.</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_nvstream._tcp</string>

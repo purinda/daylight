@@ -1,27 +1,135 @@
+import AppKit
+import DaylightDesktop
 import SwiftUI
+
+@MainActor
+final class DaylightDelegate: NSObject, NSApplicationDelegate {
+    let session = SessionModel()
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard session.busy else { return .terminateNow }
+        session.disconnect()
+        Task {
+            await session.operation?.value
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+}
 
 @main
 @MainActor
 struct DaylightApp: App {
+    @NSApplicationDelegateAdaptor(DaylightDelegate.self) private var delegate
     @StateObject private var library = ComputerLibrary()
     @State private var adding = false
 
     var body: some Scene {
         Window("Daylight", id: "computers") {
-            ComputerPicker(library: library, adding: $adding)
-                .sheet(isPresented: $adding) {
-                    AddComputerSheet(library: library)
-                }
+            DaylightWindow(library: library, session: delegate.session, adding: $adding)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 944, height: 650)
         .windowResizability(.contentMinSize)
         .commands {
-            CommandGroup(replacing: .newItem) {
-                Button("Add Computer…") { adding = true }
-                    .keyboardShortcut("n")
-                    .disabled(adding || library.loadError != nil)
+            ComputerCommands(library: library, session: delegate.session, adding: $adding)
+        }
+    }
+}
+
+@MainActor
+private struct ComputerCommands: Commands {
+    @ObservedObject var library: ComputerLibrary
+    @ObservedObject var session: SessionModel
+    @Binding var adding: Bool
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("Add Computer…") { adding = true }
+                .keyboardShortcut("n")
+                .disabled(adding || session.busy || library.loadError != nil)
+        }
+        CommandMenu("Session") {
+            Button("Release Input") { session.releaseInput() }
+                .keyboardShortcut(.escape, modifiers: [.control, .option])
+                .disabled(!session.captured)
+            Button("Disconnect") { session.disconnect() }
+                .disabled(session.phase != .playing)
+        }
+    }
+}
+
+@MainActor
+private struct DaylightWindow: View {
+    @ObservedObject var library: ComputerLibrary
+    @ObservedObject var session: SessionModel
+    @Binding var adding: Bool
+
+    var body: some View {
+        ZStack {
+            if let desktop = session.surface as? DesktopView, let host = session.host {
+                SessionView(session: session, desktop: desktop, host: host)
+            } else {
+                ComputerPicker(library: library, session: session, adding: $adding)
+                    .disabled(session.busy)
+                    .accessibilityHidden(session.busy)
+            }
+            if let host = session.host, session.phase != .playing {
+                Color.black.opacity(0.2).ignoresSafeArea()
+                SessionProgress(session: session, host: host)
             }
         }
+        .sheet(isPresented: $adding) { AddComputerSheet(library: library) }
+        .alert(item: $session.failure) { failure in
+            Alert(title: Text(failure.title), message: Text(failure.message))
+        }
+        .onDisappear { session.disconnect() }
+    }
+}
+
+@MainActor
+struct SessionProgress: View {
+    @ObservedObject var session: SessionModel
+    let host: SavedComputer
+
+    private var title: String {
+        switch session.phase {
+        case .pairing: "Pair with \(host.name)"
+        case .forgetting: "Forgetting \(host.name)…"
+        case .launching: "Opening Desktop on \(host.name)…"
+        case .starting: "Starting the stream…"
+        default: "Closing the session…"
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 15) {
+            if session.phase == .pairing, let pin = session.pin {
+                Image(systemName: "lock.desktopcomputer").font(.system(size: 32)).foregroundStyle(.tint)
+                Text(title).font(.title2.bold()).lineLimit(2)
+                Text(host.endpoint.displayAddress).foregroundStyle(.secondary).lineLimit(2)
+                Text(pin)
+                    .font(.system(size: 42, weight: .medium, design: .rounded).monospacedDigit())
+                    .tracking(7)
+                    .privacySensitive()
+                Text("On the Linux computer, open the PIN page in Sunshine’s web interface. Enter this code, name this Mac and confirm pairing.")
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Waiting for Sunshine…").foregroundStyle(.secondary)
+                }
+            } else {
+                ProgressView().controlSize(.regular)
+                Text(title).font(.headline).lineLimit(2)
+            }
+            if session.phase != .stopping && session.phase != .forgetting {
+                Button("Cancel") { session.disconnect() }.keyboardShortcut(.cancelAction)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .padding(28)
+        .frame(width: 392)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+        .shadow(color: .black.opacity(0.15), radius: 22, y: 9)
     }
 }

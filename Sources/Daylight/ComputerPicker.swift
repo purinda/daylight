@@ -4,9 +4,10 @@ import SwiftUI
 @MainActor
 struct ComputerPicker: View {
     @ObservedObject var library: ComputerLibrary
+    @ObservedObject var session: SessionModel
     @Binding var adding: Bool
     @State private var pendingRemoval: SavedComputer?
-    @State private var removalError: String?
+    @State private var rePair = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -37,18 +38,19 @@ struct ComputerPicker: View {
         .alert("Forget Computer?", isPresented: isRemoving, presenting: pendingRemoval) { computer in
             Button("Cancel", role: .cancel) {}
             Button("Forget", role: .destructive) {
-                do { try library.forget(computer) }
-                catch { removalError = error.localizedDescription }
+                session.forget(computer, from: library)
             }
         } message: { computer in
-            Text("Remove \(computer.name) from this Mac? Nothing will change on the Linux computer.")
+            Text("Remove \(computer.name) and its pairing credentials from this Mac? The device list in Sunshine will stay unchanged.")
         }
-        .alert("Couldn't Forget Computer", isPresented: Binding(
-            get: { removalError != nil }, set: { if !$0 { removalError = nil } }
-        )) {
-            Button("OK") {}
-        } message: {
-            Text(removalError ?? "")
+        .alert("Pair Again?", isPresented: $rePair, presenting: library.selected) { computer in
+            Button("Cancel", role: .cancel) {}
+            Button("Pair Again") { session.pair(computer) }
+        } message: { computer in
+            Text("Verify that \(computer.endpoint.displayAddress) is your Sunshine computer before replacing the saved pairing.")
+        }
+        .task(id: library.selection) {
+            if let computer = library.selected { await session.refreshPairing(for: computer) }
         }
     }
 
@@ -120,15 +122,21 @@ struct ComputerPicker: View {
     }
 
     private func details(for computer: SavedComputer) -> some View {
-        VStack(alignment: .leading, spacing: 20) {
+        let paired = session.pairing[computer.id]
+        return VStack(alignment: .leading, spacing: 16) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(computer.name).font(.system(size: 27, weight: .bold)).lineLimit(1)
                     Text(computer.endpoint.displayAddress).font(.system(size: 14)).foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                        .help("Computer ID \(computer.id.uuidString.lowercased())")
                 }
                 Spacer()
                 Menu {
+                    if paired == true {
+                        Button("Pair Again…") { rePair = true }
+                        Divider()
+                    }
                     Button("Forget Computer…") { pendingRemoval = computer }
                 } label: {
                     Image(systemName: "ellipsis.circle").resizable().frame(width: 20, height: 20)
@@ -141,26 +149,41 @@ struct ComputerPicker: View {
             landscape
 
             HStack {
-                detailLabel("Pairing", icon: "lock.open")
+                detailLabel("Pairing", icon: paired == true ? "lock" : "lock.open")
                 Spacer()
-                Text("Not paired").foregroundStyle(.secondary)
+                if let paired {
+                    Text(paired ? "Paired" : "Not paired").foregroundStyle(.secondary)
+                } else {
+                    ProgressView().controlSize(.small)
+                }
             }
             Divider()
             HStack {
-                detailLabel("Computer ID", icon: "number")
+                detailLabel("Desktop", icon: "display")
                 Spacer()
-                Text(computer.id.uuidString.lowercased())
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+                Picker("Stream quality", selection: $session.mode) {
+                    ForEach(DesktopMode.allCases, id: \.self) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .labelsHidden().fixedSize()
             }
             Spacer(minLength: 0)
             Divider()
             HStack {
-                Text("Pairing and streaming aren't available in this build.")
+                Text(paired == true ? "H.264 · Stereo" : "Pair using a PIN in Sunshine.")
                     .foregroundStyle(.secondary).font(.system(size: 13))
                 Spacer()
-                Button("Connect") {}.controlSize(.large).disabled(true)
+                Button {
+                    if paired == true { session.connect(computer) }
+                    else if paired == false { session.pair(computer) }
+                } label: {
+                    Text(paired == true ? "Connect" : "Pair").frame(minWidth: 95)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .keyboardShortcut(.defaultAction)
+                .disabled(paired == nil)
             }
         }
         .font(.system(size: 15))
