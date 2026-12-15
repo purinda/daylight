@@ -1,0 +1,79 @@
+# Client architecture
+
+[Daylight](../README.md) · [Desktop behaviour](desktop.md) · [Validation](roadmap.md)
+
+## Why Swift and a small C boundary
+
+Use Swift for the macOS client. SwiftUI suits saved hosts, pairing screens and
+settings. An AppKit window gives direct control of keyboard events, pointer
+capture, backing scale and Spaces. Keep window management on the main thread
+and move media work off it. Swift versus C++ or Rust is unbenchmarked here.
+Profile the actual pipeline before moving work across another language boundary.
+
+Use [moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c)
+for GameStream transport, packet recovery, media callbacks and input. Pin a
+tested revision **with its bundled modified ENet submodule**. The core depends
+on incompatible API and ABI changes for IPv6 and retransmission. Keep a thin
+C bridge for callback lifetimes, buffer ownership and mapping errors into Swift.
+[Moonlight Qt](https://github.com/moonlight-stream/moonlight-qt) is a protocol
+and behaviour reference. A Mac-only app can use native views and media APIs
+without taking on Qt, SDL or the full FFmpeg rendering stack.
+
+The core is [GPLv3](https://github.com/moonlight-stream/moonlight-common-c/blob/master/LICENSE.txt).
+Plan for GPL-compatible distribution of a linked client, including notices and
+corresponding source. Review dependencies and distribution terms before shipping.
+No licence has been chosen for Daylight.
+
+## From address to first frame
+
+One session controller serialises lifecycle transitions. It reports pairing,
+starting, streaming, reconnecting and failure states to the UI. See the
+[core API](https://github.com/moonlight-stream/moonlight-common-c/blob/master/src/Limelight.h)
+and Qt's [pairing loop](https://github.com/moonlight-stream/moonlight-qt/blob/master/app/backend/nvpairingmanager.cpp),
+[HTTP client](https://github.com/moonlight-stream/moonlight-qt/blob/master/app/backend/nvhttp.cpp)
+and [stream startup](https://github.com/moonlight-stream/moonlight-qt/blob/master/app/streaming/session.cpp).
+
+1. Query `/serverinfo` at the selected address. Treat discovery data as
+   untrusted. Generate a client identity and store the private key in
+   [Keychain](https://developer.apple.com/documentation/security/keychain-services).
+   Show a one-time pairing PIN for entry in Sunshine.
+2. Allocate the C pairing context. While `LiNextPairingStep` returns
+   `LI_PS_SEND_REQ`, Swift performs the specified HTTP or HTTPS request and
+   passes the response body back. Honour the requested method and timeout.
+   Use the client identity and temporary host certificate pin for pairing TLS.
+   Persist that pin only on `LI_PS_OK`. On cancellation or transport failure,
+   feed the failure back for cleanup. Free requests and context on all paths.
+3. For all paired requests, verify the saved host pin and present the client
+   certificate over HTTPS. Stop on identity change and require deliberate re-pairing.
+   Fetch `/applist` and check what is already running. Never replace a different
+   running app silently. **Forget Host** removes local trust and companion grants.
+4. Select a mutually supported mode and generate fresh input key material.
+   Send `/launch` or `/resume` over authenticated HTTPS. Pass the same stream
+   configuration, server details and returned RTSP session URL when available
+   to `LiStartConnection` with the media and connection callbacks.
+   Exclude PINs, keys, query strings, input and response bodies from diagnostics.
+
+## Streaming paths
+
+| Path | Proposed responsibilities |
+| --- | --- |
+| Input | AppKit resolves [local shortcuts and profiles](desktop.md) first. An ordered sender forwards key transitions, pointer positions and high-resolution scroll events through the core without waiting for a frame. Keep [clipboard requests](clipboard.md) off the media queues. |
+| Decode | Begin with H.264 SDR. Copy borrowed Annex B bytes into pooled storage before returning from the callback. On a video worker, build a format description from SPS/PPS and length-prefixed samples for [VideoToolbox](https://developer.apple.com/documentation/videotoolbox/vtdecompressionsession). Verify hardware decode. |
+| Render | Map decoded Core Video pixel buffers to Metal textures with [CVMetalTextureCache](https://developer.apple.com/documentation/corevideo/cvmetaltexturecache) to avoid copying decoded frames through the CPU. Convert colour and scale on the GPU. Retain surfaces through GPU completion. |
+| Presentation | Drive presentation from the display clock. Hold at most one ready decoded frame, replacing stale output with newer frames. Bound in-flight decode work. Preserve compressed reference dependencies and request a keyframe after loss of decoder state. Prefer a repeated frame over steadily increasing latency. |
+| Audio | Decode negotiated [Opus multistream](https://www.opus-codec.org/docs/opus_api-1.5/group__opus__multistream.html) packets with libopus into a bounded PCM ring. Core Audio pulls samples without waiting, allocating or logging. Start with stereo. Count underruns, watch A/V drift and refill after output changes. |
+
+Compare Qt's [Metal renderer](https://github.com/moonlight-stream/moonlight-qt/blob/master/app/streaming/video/ffmpeg-renderers/vt_metal.mm)
+for texture lifetimes and pacing with Moonlight iOS's
+[VideoDecoderRenderer](https://github.com/moonlight-stream/moonlight-ios/blob/master/Limelight/Stream/VideoDecoderRenderer.m)
+for sample preparation and display-layer handling.
+
+## Ending a session
+
+Run blocking start and stop on a dedicated worker. Allow one connection at a
+time. On cancellation, call `LiInterruptConnection` from another thread and
+wait for `LiStartConnection` to return before retrying.
+For a live session, release input if possible, stop accepting new work and
+call `LiStopConnection` once. Keep callback contexts alive through teardown,
+drain outstanding media work and ignore late events from earlier sessions.
+Disconnect must never issue `/cancel` automatically.
