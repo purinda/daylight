@@ -1,31 +1,55 @@
-# Daylight
+<h1 align="center">
+  <img src="docs/assets/daylight.png" alt="" width="64" height="64" valign="middle"> Daylight
+</h1>
 
-Stream your Linux desktop to your Mac with [Sunshine](https://github.com/SunshineStream/Sunshine).
-Daylight is a native macOS client built for low latency, with stereo audio,
-familiar Mac shortcuts and an optional [two-way text clipboard](#shared-clipboard).
+<p align="center">
+  <a href="https://github.com/purinda/daylight/releases/tag/v1.1.1"><img src="https://img.shields.io/badge/release-v1.1.1-117D87?logo=github&amp;logoColor=white" alt="Release 1.1.1"></a>
+  <img src="https://img.shields.io/badge/macOS-14%2B-176FA4?logo=apple&amp;logoColor=white" alt="macOS 14 or later">
+  <img src="https://img.shields.io/badge/Apple%20silicon-arm64-245B73" alt="Apple silicon, arm64">
+  <a href="https://github.com/SunshineStream/Sunshine"><img src="https://img.shields.io/badge/host-Sunshine%20on%20Linux-CC603C?logo=linux&amp;logoColor=white" alt="Host running Sunshine on Linux"></a>
+</p>
 
-**[Download Daylight 1.0.0](https://github.com/purinda/daylight/releases/tag/v1.0.0)** · Apple silicon · macOS 14+ · [Build 1.1.1 from source](#build-and-open)
+<h2 align="center">Your Linux desktop on your Mac.</h2>
 
-<picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/controls.jpg">
-  <img src="docs/screenshots/daylight.png" alt="Daylight opens a saved computer, displays a Linux editor, reveals the session toolbar and shows two-way clipboard settings." width="100%">
-</picture>
+<p align="center">
+  Daylight is a native macOS client built for low-latency streaming with <a href="https://github.com/SunshineStream/Sunshine">Sunshine</a>.<br>
+  Use familiar Mac shortcuts in Linux apps, stream stereo audio and <a href="#shared-clipboard">copy text both ways</a>.
+</p>
 
-*A 15-second tour of Daylight 1.1.1. The native Mac test screens use fictional
-computers and a simulated Linux desktop.*
+<h3 align="center">
+  <a href="https://github.com/purinda/daylight/releases/download/v1.1.1/Daylight-1.1.1-arm64.zip"><ins>Download Daylight 1.1.1</ins></a>
+  &nbsp;·&nbsp; <a href="#get-started"><ins>Get started →</ins></a>
+</h3>
 
-[Discovery](docs/screenshots/discover.jpg) · [Computers](docs/screenshots/computers.jpg) · [Desktop](docs/screenshots/desktop.jpg) · [Session controls](docs/screenshots/controls.jpg) · [Clipboard](docs/screenshots/clipboard.jpg) · [Settings](docs/screenshots/settings.jpg)
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/controls.jpg">
+    <img src="docs/screenshots/daylight.png" alt="Daylight opens a saved computer, displays a Linux editor, reveals the session toolbar and shows two-way clipboard settings." width="100%">
+  </picture>
+</p>
+
+<p align="center">
+  <sub>15-second tour · Native Daylight screens with sample computers and a simulated Linux desktop</sub><br>
+  <a href="docs/screenshots/discover.jpg">Discovery</a> ·
+  <a href="docs/screenshots/computers.jpg">Computers</a> ·
+  <a href="docs/screenshots/desktop.jpg">Desktop</a> ·
+  <a href="docs/screenshots/controls.jpg">Session controls</a> ·
+  <a href="docs/screenshots/clipboard.jpg">Clipboard</a> ·
+  <a href="docs/screenshots/settings.jpg">Settings</a>
+</p>
 
 ## Get started
 
-To run **Daylight 1.0.0**, quit any earlier copy, unzip the download and
-open Daylight. This build is signed locally and has not been notarized,
-so macOS may show a warning. Existing saved computers carry over.
-[Add your Linux computer](#add-a-computer), then [pair with Sunshine](#pair-and-test-a-desktop).
+1. Start Sunshine on Linux. On an Apple silicon Mac running macOS 14 or later,
+   [download the ZIP](https://github.com/purinda/daylight/releases/download/v1.1.1/Daylight-1.1.1-arm64.zip).
+2. Quit any earlier copy, unzip the download and open **Daylight**. The app
+   is signed locally and has not been notarized, so macOS may show a warning.
+3. [Add your computer](#add-a-computer) and [pair with Sunshine](#pair-and-test-a-desktop).
+   If you're upgrading, select your saved computer and click **Connect**.
 
-The **1.1.1 source build** shown in the tour remembers clipboard settings
-per computer, selects HEVC when available and handles interrupted startup
-and Mac sleep. See the [test results and remaining checks](docs/roadmap.md#validation-results).
+[Release notes](https://github.com/purinda/daylight/releases/tag/v1.1.1) ·
+[SHA-256 checksum](https://github.com/purinda/daylight/releases/download/v1.1.1/Daylight-1.1.1-arm64.zip.sha256) ·
+[Build from source](#build-and-open) · [Test results](docs/roadmap.md#validation-results)
 
 ## Build and open
 
@@ -77,11 +101,11 @@ addresses never silently replace entries.
    action to **Connect**. Pairing keys and the server certificate are stored
    in this Mac’s Keychain.
 3. Choose **1080p** at 60 fps and 20 Mbps, or **720p** at 60 fps and 10 Mbps
-   for slower links. In 1.1.0 and later, leave **Video** on **Automatic** for HEVC
-   when Sunshine advertises it and the Mac supports hardware decoding.
-   Choose **H.264 only** for compatibility. Click **Connect**. Each connection verifies the paired
-   identity and launches or resumes Desktop. If another application is
-   running, finish it in Sunshine first.
+   for slower links. Leave **Video** on **Automatic** to use HEVC when
+   Sunshine advertises it and the Mac supports hardware decoding.
+   Choose **H.264 only** for compatibility. Click **Connect** to verify the
+   paired computer and launch or resume Desktop. If another application
+   is running, finish it in Sunshine first.
 4. Type in a blank Linux editor, move the pointer, scroll and check stereo
    playback. Click the small top handle or hover at the top edge for the
    session controls. Drag the handle to move the window. Resizing follows
@@ -95,9 +119,9 @@ addresses never silently replace entries.
    **Statistics** shows decoded size, presented frame rate and network round
    trip when available.
 6. Click the power button, close the window or quit to disconnect. Daylight
-   leaves Desktop running on Linux. Click **Connect** again to resume.
-   In 1.1.0 and later the same action resumes after Mac sleep or a lost
-   connection. In 1.1.1 a remembered clipboard account reconnects too.
+   leaves Desktop running on Linux. Click **Connect** to resume, including
+   after Mac sleep or a lost connection. A remembered clipboard account
+   reconnects automatically.
 
 Use **… → Pair Again** only after verifying a changed server independently.
 **… → Forget Computer** removes credentials and the saved entry from this
@@ -124,11 +148,10 @@ SSH and turn off **Type Mac text when SSH is unavailable**. Daylight remembers
 this preference.
 
 **Linux → Mac and two-way sharing** require SSH key login, Python 3.8+
-and a supported X11 or Wayland desktop. In 1.1.1, open **Clipboard** during
+and a supported X11 or Wayland desktop. Open **Clipboard** during
 a stream, enter the Linux desktop username and choose **Enable & Remember**.
 Daylight reconnects automatically when you next stream that computer.
-Use **Just Once** for temporary sharing. Earlier builds offer
-**Enable for This Session**.
+Use **Just Once** for temporary sharing.
 
 To configure sharing before connecting, open **Daylight → Settings…** (⌘,),
 choose the computer, enter the Linux username, turn on **Connect automatically**
@@ -178,8 +201,8 @@ host key stay on this Mac. Reconnecting never transfers text by itself.
   the server independently. See [SSH troubleshooting](docs/clipboard.md#ssh-troubleshooting).
 - For a blank picture, check Sunshine’s display and encoder logs. For missing
   input, check Linux input permissions and click the picture to recapture.
-  In 1.1.0 and later, reconnect with **H.264 only** to rule out an incompatible HEVC
-  encoder. Daylight uses SDR video, stereo Opus and one stream per Mac
+  Reconnect with **H.264 only** to rule out an incompatible HEVC encoder.
+  Daylight uses SDR video, stereo Opus and one stream per Mac
   process. Resolution and codec changes require reconnecting.
 
 ## Tests
