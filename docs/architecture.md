@@ -77,7 +77,7 @@ On exit, wait until the native notification returns before refitting the
 latest picture or restoring the picker. Cancel pending work on reentry
 or window close.
 
-**Clipboard routing** in 0.9.6 chooses one path per explicit gesture in a
+**Clipboard routing** chooses one path per explicit gesture in a
 captured stream. When SSH is unavailable, ⌘C follows the Linux profile.
 ⌘V reads eligible Mac text only if typed paste is enabled. Preflight
 the entire [typed paste](clipboard.md#sunshine-text-input) as US keyboard

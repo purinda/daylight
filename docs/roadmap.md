@@ -2,14 +2,21 @@
 
 [Daylight](../README.md) · [Desktop](desktop.md) · [Architecture](architecture.md) · [Clipboard](clipboard.md) · [Performance](performance.md)
 
-The first usable desktop release requires **Linux copy → Mac paste and Mac
-copy → Linux paste**, responsive everyday editing and simple session statistics.
-Streaming alone is an intermediate build and a fallback for unsupported hosts.
-These milestones describe acceptance goals. Automated tests cover the
-client and helper. Validation on the intended desktop and performance
-measurements are separate steps.
+Daylight 1.0.0 includes pairing, streaming, optional two-way text sharing
+and simple session statistics. The checks below describe what to verify
+on a real desktop. Automated tests cover the client and helper.
 
-## Delivery order
+## Remaining validation
+
+- Check the first connection after an update on macOS, including a saved
+  Bonjour hostname and a fresh Add Computer flow. If a lookup fails,
+  record the error code and attempt number.
+- Exercise both clipboard directions in real X11 and Wayland apps, then
+  check keyboard layouts, display changes, sleep and reconnect.
+- Collect a repeatable performance baseline with developer-only tools.
+  See the [performance targets](#performance-targets) for the measurements to collect.
+
+## Milestone checks
 
 | Step | Acceptance test |
 | --- | --- |

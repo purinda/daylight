@@ -1,14 +1,15 @@
 # Daylight
 
 Daylight is a native Mac client for Linux desktops running
-[Sunshine](https://github.com/SunshineStream/Sunshine). **0.9.7** streams
+[Sunshine](https://github.com/SunshineStream/Sunshine). **1.0.0** streams
 your desktop with stereo sound, keyboard and pointer input, and
 [Mac paste through Sunshine](#shared-clipboard). Two-way sharing is optional.
 
-The [0.9.0 download](https://github.com/purinda/daylight/releases/tag/v0.9.0)
-supports discovery and saving computers only. Build 0.9.7 locally. When
-ready to switch, disconnect and quit the older copy before opening 0.9.7.
-Saved computers carry over.
+[Download Daylight 1.0.0](https://github.com/purinda/daylight/releases/tag/v1.0.0)
+for Apple silicon on macOS 14 or newer. Quit any earlier copy, unzip
+the download and open Daylight. This build is signed locally and has
+not been notarized, so macOS may show a warning. Existing saved
+computers carry over.
 
 ## Build and open
 
@@ -18,7 +19,7 @@ Run from the project root with the Xcode toolchain selected for this shell.
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 ./Scripts/build-app.sh
-open build/0.9.7/Daylight.app
+open build/1.0.0/Daylight.app
 ```
 
 The first build uses [the dependency script](Scripts/prepare-dependencies.sh)
@@ -134,8 +135,10 @@ while the saved key remains for future checks.
 - For an expired PIN, cancel the pending request in Sunshine and start a
   fresh pairing. If macOS asks for Keychain access after a rebuild, verify
   that the prompt names the Daylight copy you built.
-- If **Connect** fails, note the step, code and explanation in the alert
-  before dismissing it. A `LOOKUP` error occurs while checking Sunshine,
+- If **Connect** fails, note the step, code and attempt number before
+  dismissing the alert. Daylight retries the initial status check once
+  for transient network failures. It never automatically repeats a launch
+  or resume request. A `LOOKUP` error occurs while checking Sunshine,
   before Daylight attempts to launch or resume Desktop. Check that the Mac
   can reach the saved address and port. For a `.local` name, make sure the
   network allows Bonjour. If a launch or resume was unconfirmed, check
