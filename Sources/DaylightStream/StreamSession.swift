@@ -8,6 +8,8 @@ struct StreamDriver {
     var interrupt = LiInterruptConnection
     var stop = LiStopConnection
     var rtt = LiGetEstimatedRttInfo
+    var microseconds = LiGetMicroseconds
+    var traffic = StreamTraffic.read
     var sendText: DLTextSender = LiSendUtf8TextEvent
 }
 
@@ -35,6 +37,7 @@ public final class StreamSession: @unchecked Sendable {
     private var offersHEVC = false
     private var terminationHandler: (@Sendable (Int32) -> Void)?
     private var terminationCode: Int32?
+    private var bitrateEvidence: BitrateEvidence?
 
     public convenience init() { self.init(driver: StreamDriver()) }
     init(driver: StreamDriver) { self.driver = driver }
@@ -45,6 +48,12 @@ public final class StreamSession: @unchecked Sendable {
             var milliseconds: UInt32 = 0
             return driver.rtt(&milliseconds, nil) ? Int(milliseconds) : nil
         }
+    }
+
+    /// Signed percentage points to apply once when saving the next connection's
+    /// automatic rate. Zero means hold. The result remains readable after stop.
+    public var bitrateAdjustmentPercent: Int {
+        Self.lock.withLock { bitrateEvidence?.adjustment ?? 0 }
     }
 
     public func start(
@@ -67,12 +76,14 @@ public final class StreamSession: @unchecked Sendable {
         var listener = CONNECTION_LISTENER_CALLBACKS()
         LiInitializeConnectionCallbacks(&listener)
         listener.stageStarting = { StreamSession.startingStage($0) }
+        listener.connectionStatusUpdate = { StreamSession.updateStatus($0) }
         try Self.lock.withLock {
             guard !cancelled else { throw StreamError.cancelled }
             guard phase == .idle, Self.active == nil else { throw StreamError.busy }
             Self.active = self
             phase = .starting
             offersHEVC = hevc
+            bitrateEvidence = BitrateEvidence(bitrateKbps: bitrateKbps)
             videoHandler = video
             terminationHandler = terminated
             Self.alternateTermination.toggle()
@@ -186,16 +197,32 @@ public final class StreamSession: @unchecked Sendable {
         }
     }
 
+    private static func updateStatus(_ status: Int32) {
+        lock.withLock {
+            guard let session = active, session.terminationCode == nil,
+                  session.phase == .starting || session.phase == .running else { return }
+            session.bitrateEvidence?.updateStatus(status)
+        }
+    }
+
     private static func submit(_ unit: PDECODE_UNIT?) -> Int32 {
-        let destination = lock.withLock { () -> (VideoHandler, CMVideoCodecType)? in
+        let destination = lock.withLock { () -> (StreamSession, VideoHandler, CMVideoCodecType)? in
             guard let session = active, !session.cancelled,
                   session.phase == .starting || session.phase == .running,
                   let handler = session.videoHandler, let codec = session.negotiatedCodec else { return nil }
-            return (handler, codec)
+            return (session, handler, codec)
         }
-        guard let (handler, codec) = destination else { return DR_OK }
-        guard let unit, let data = copyAccessUnit(unit.pointee) else { return DR_NEED_IDR }
-        return handler(data, codec) ? DR_OK : DR_NEED_IDR
+        guard let (session, handler, codec) = destination else { return DR_OK }
+        let data = unit.flatMap { copyAccessUnit($0.pointee) }
+        let accepted = data.map { handler($0, codec) } ?? false
+        lock.withLock {
+            guard session.phase == .running, session.terminationCode == nil else { return }
+            session.bitrateEvidence?.submitted(
+                accepted: accepted, enqueuedUs: unit?.pointee.enqueueTimeUs ?? 0,
+                nowUs: session.driver.microseconds(), traffic: session.driver.traffic
+            )
+        }
+        return accepted ? DR_OK : DR_NEED_IDR
     }
 
     private static func didTerminate(_ code: Int32, alternate: Bool) {
