@@ -172,7 +172,7 @@ final class Fixture {
     var sent = [Bool]()
 
     init(now: @escaping () -> ContinuousClock.Instant = { .now }) {
-        link = SharedClipboard(board: board, now: now) { [channel] _, _, _ in channel }
+        link = SharedClipboard(board: board, now: now) { [channel] _, _, _, _ in channel }
     }
 
     func connect() async throws {

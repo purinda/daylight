@@ -7,7 +7,7 @@ enum ClipboardOperation: String, Codable, Sendable {
 enum ClipboardFailure: String, Error, Sendable {
     case unavailable, session, timeout, unchanged, not_text, too_large, invalid, failed
     case host, user, resource, trust, auth, connection, protocolError, expired, changed, protected, pasteboard
-    case hostKeyChanged, connectionRefused, connectionTimedOut, unreachable, python
+    case hostKeyChanged, missingTrust, connectionRefused, connectionTimedOut, unreachable, python
 
     var endsSession: Bool {
         switch self {
@@ -22,6 +22,7 @@ enum ClipboardFailure: String, Error, Sendable {
         case .user: return "Enter the Linux desktop username only, without a host or spaces."
         case .resource: return "Clipboard helper missing. Rebuild the Daylight app."
         case .trust: return "Couldn’t verify or save the SSH key. Check Daylight’s Application Support permissions and retry."
+        case .missingTrust: return "No trusted SSH key found. Verify the address on a trusted network, then choose Retry to remember the first key."
         case .hostKeyChanged: return "SSH host key changed or revoked. Stop and verify the computer independently."
         case .auth: return "SSH key login failed. Check the username and the default keys or SSH agent on this Mac."
         case .connectionRefused: return "SSH refused the connection. Check that Linux accepts SSH on port 22."

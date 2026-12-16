@@ -73,8 +73,9 @@ Linux-only shortcuts and uninterrupted input, video and audio.
   remain local. No key or button stays down. Repeat typing with a second layout.
 - Switch speakers to headphones, mute and unmute. Run ten sleep/wake and
   network-drop cycles. Recover the same session or give a clear retry action.
-  Check for duplicate audio, stuck input, resumed clipboard grants and leaked
-  decoder sessions. A cancelled retry must stay cancelled.
+  Check for duplicate audio, stuck input and leaked decoder sessions.
+  Only a remembered clipboard account should reconnect. Check that no
+  text transfers without a gesture. A cancelled retry must stay cancelled.
 
 ## Performance targets
 

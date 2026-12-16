@@ -81,7 +81,11 @@ Click the picture to recapture. Sleep or disconnect ends clipboard sharing.
 - **Network loss** ends the stream when the streaming core reports a
   disconnect. Once the network returns, choose **Connect**. If a launch
   response was lost, Daylight checks what is running before sending
-  another request. Re-enable two-way sharing for the new stream.
+  another request.
+
+In 1.1.1 [remembered clipboard accounts](clipboard.md#remembering-a-computer)
+reconnect when the new stream starts, or when you click to recapture after
+display sleep. A temporary account ends with the SSH connection.
 
 Further audio checks include output-device changes during playback,
 volume and mute controls, and recovery without duplicate sound.

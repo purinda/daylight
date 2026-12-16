@@ -41,7 +41,7 @@ struct ComputerPicker: View {
                 session.forget(computer, from: library)
             }
         } message: { computer in
-            Text("Remove \(computer.name) and its pairing credentials from this Mac? The device list in Sunshine will stay unchanged.")
+            Text("Remove \(computer.name), its pairing credentials and its clipboard settings from this Mac? The device list in Sunshine will stay unchanged.")
         }
         .alert("Pair Again?", isPresented: $rePair, presenting: library.selected) { computer in
             Button("Cancel", role: .cancel) {}

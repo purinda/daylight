@@ -8,7 +8,7 @@ public final class SharedClipboard: ObservableObject {
     @Published public private(set) var busy = false
     @Published public private(set) var status = "Sharing off"
 
-    typealias Factory = (String, String, @escaping @Sendable (ClipboardFailure) -> Void) throws -> any ClipboardChannel
+    typealias Factory = (String, String, Bool, @escaping @Sendable (ClipboardFailure) -> Void) throws -> any ClipboardChannel
     private let board: any MacClipboard
     private let now: () -> ContinuousClock.Instant
     private let factory: Factory
@@ -20,16 +20,21 @@ public final class SharedClipboard: ObservableObject {
     private var sendingText = false
 
     public convenience init() {
-        self.init(board: SystemClipboard()) { host, user, closed in
-            try SSHChannel(host: host, user: user, closed: closed)
+        self.init(board: SystemClipboard()) { host, user, allowFirstUse, closed in
+            try SSHChannel(host: host, user: user, allowFirstUse: allowFirstUse, closed: closed)
         }
+    }
+
+    /// Validate saved accounts with the same rules used for actual connections.
+    public static func acceptsAccount(host: String, user: String) -> Bool {
+        (try? SSHCommand(host: host, user: user)) != nil
     }
 
     /// For display in setup help only. The user must compare the host
     /// fingerprint independently before accepting a new key in Terminal.
     public static func setupCommand(host: String, user: String) -> String? {
         // Require the same bare, shell-safe address and account used by SSH.
-        guard (try? SSHCommand(host: host, user: user)) != nil else { return nil }
+        guard acceptsAccount(host: host, user: user) else { return nil }
         return "ssh -F /dev/null -o StrictHostKeyChecking=ask -o PreferredAuthentications=publickey -l \(user) -- \(host) true"
     }
 
@@ -45,14 +50,14 @@ public final class SharedClipboard: ObservableObject {
         channel?.close()
     }
 
-    public func connect(host: String, user: String) {
+    public func connect(host: String, user: String, allowFirstUse: Bool = true) {
         disconnect()
         enabled = true
         busy = true
         status = "Connecting over SSH…"
         let session = self.session
         do {
-            let channel = try factory(host, user) { [weak self] failure in
+            let channel = try factory(host, user, allowFirstUse) { [weak self] failure in
                 Task { @MainActor in
                     guard let self, self.session == session else { return }
                     self.fail(failure)

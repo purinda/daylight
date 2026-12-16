@@ -28,6 +28,8 @@ final class SessionModel: ObservableObject {
     @Published private(set) var pairing: [UUID: Bool] = [:]
     @Published private(set) var captured = false
     @Published private(set) var pasteNotice: PasteNotice?
+    @Published private(set) var clipboardAccounts: ClipboardPreferences
+    @Published private(set) var clipboardUser: String?
     @Published var sunshinePaste: Bool {
         didSet {
             guard oldValue != sunshinePaste else { return }
@@ -76,6 +78,7 @@ final class SessionModel: ObservableObject {
         self.client = client
         self.clipboard = clipboard
         self.preferences = preferences
+        clipboardAccounts = ClipboardPreferences(preferences)
         sunshinePaste = preferences?.object(forKey: Self.pasteKey) as? Bool ?? true
         self.makeSurface = makeSurface
         // Observe before a desktop surface exists. Sleep can race pairing,
@@ -95,7 +98,7 @@ final class SessionModel: ObservableObject {
                     self.disconnect()
                 } else if self.phase == .playing {
                     self.releaseInput()
-                    self.disableClipboard()
+                    self.stopClipboard()
                 }
             }
         }
@@ -123,6 +126,8 @@ final class SessionModel: ObservableObject {
                         self.pin = pin
                     }
                 }
+                // A replacement pairing must not inherit the old SSH account.
+                if pairing[computer.id] == true { clipboardAccounts[computer] = nil }
                 try Task.checkCancellation()
                 pairing[computer.id] = true
             } catch {
@@ -142,6 +147,7 @@ final class SessionModel: ObservableObject {
             do {
                 // Keep the entry visible if removing its credentials fails, so the user can retry.
                 try await client.forget(id: computer.id)
+                clipboardAccounts[computer] = nil
                 pairing[computer.id] = false
                 try library.forget(computer)
                 pairing.removeValue(forKey: computer.id)
@@ -224,6 +230,13 @@ final class SessionModel: ObservableObject {
         captured = true
         surface.inputEnabled = true
         surface.focus()
+        if let host, clipboard?.enabled == false, let saved = clipboardAccounts[host], saved.autoConnect {
+            // Saving from Settings before a stream authorizes first use once.
+            // Normal reconnects require a previously trusted host key.
+            let firstUse = saved.startup == .firstUse
+            if firstUse { clipboardAccounts[host]?.startup = .automatic }
+            startClipboard(user: saved.user, allowFirstUse: firstUse)
+        }
     }
 
     func releaseInput() {
@@ -234,13 +247,49 @@ final class SessionModel: ObservableObject {
         surface?.inputEnabled = false
     }
 
-    func enableClipboard(user: String) {
+    func enableClipboard(user: String, remember: Bool = false) {
+        guard phase == .playing, let host,
+              let user = ClipboardAccount.validUser(user, host: host.endpoint.host) else { return }
+        if remember {
+            clipboardAccounts[host] = ClipboardAccount(endpoint: host.endpoint, user: user, startup: .automatic)
+        }
+        startClipboard(user: user, allowFirstUse: true)
+    }
+
+    func saveClipboardAccount(for computer: SavedComputer, user: String, autoConnect: Bool) {
+        guard let user = ClipboardAccount.validUser(user, host: computer.endpoint.host) else { return }
+        let active = phase == .playing && host == computer
+        let prior = clipboardAccounts[computer]
+        let firstUse = !active && prior?.startup != .automatic
+        let startup: ClipboardAccount.Startup = autoConnect ? (firstUse ? .firstUse : .automatic) : .manual
+        clipboardAccounts[computer] = ClipboardAccount(endpoint: computer.endpoint, user: user, startup: startup)
+        guard active else { return }
+        if !autoConnect {
+            stopClipboard()
+        } else if clipboardUser != user || clipboard?.ready != true {
+            startClipboard(user: user, allowFirstUse: true)
+        }
+    }
+
+    func forgetClipboardAccount(for computer: SavedComputer) {
+        clipboardAccounts[computer] = nil
+        if host == computer { stopClipboard() }
+    }
+
+    private func startClipboard(user: String, allowFirstUse: Bool) {
         guard phase == .playing, let host else { return }
         cancelClipboard()
-        clipboard?.connect(host: host.endpoint.host, user: user.trimmingCharacters(in: .whitespacesAndNewlines))
+        clipboardUser = user
+        clipboard?.connect(host: host.endpoint.host, user: user, allowFirstUse: allowFirstUse)
     }
 
     func disableClipboard() {
+        if let host { clipboardAccounts[host]?.startup = .manual }
+        stopClipboard()
+    }
+
+    private func stopClipboard() {
+        clipboardUser = nil
         inputGeneration = UUID()
         pendingTextGeneration = nil
         pasteNotice = nil
@@ -312,7 +361,7 @@ final class SessionModel: ObservableObject {
         case .playing:
             phase = .stopping
             releaseInput()
-            disableClipboard()
+            stopClipboard()
             operation = Task { await stopStream() }
         case .idle, .stopping, .forgetting:
             break

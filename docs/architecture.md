@@ -86,7 +86,11 @@ and tabs without retaining text. Send paced, balanced key events while
 the same session has focus. Stop on user input, loss of capture or a
 failed send. Only local acceptance is observable.
 
-Only explicit session enablement can enroll a new SSH host key. Respect
+Store the clipboard username and startup choice per Sunshine UUID, scoped
+to the saved endpoint. Reconnect only after authenticated stream startup.
+An explicit enable action can enroll a new SSH host key. Enabling in
+Settings before streaming allows first use on the next attempt only.
+Subsequent automatic connections require existing trust. Respect
 OpenSSH trust records and save new keys in Daylight’s own local storage.
 Fail closed on changed or revoked keys or a storage error. See
 [SSH trust and first contact](clipboard.md#first-use-ssh).

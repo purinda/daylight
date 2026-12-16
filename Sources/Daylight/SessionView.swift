@@ -12,8 +12,6 @@ struct SessionView: View {
     @StateObject private var controls = StreamControls()
     @State private var showStats = false
     @State private var waitingForPicture = false
-    @State private var username = NSUserName()
-    @State private var attemptedSSHUser: String?
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -168,8 +166,7 @@ struct SessionView: View {
             Spacer(minLength: 0)
             if !compact { profileMenu(compact: false) }
             if let link = session.clipboard as? SharedClipboard {
-                ClipboardControls(link: link, session: session, host: host, controls: controls,
-                                  username: $username, attemptedUser: $attemptedSSHUser)
+                ClipboardControls(link: link, session: session, host: host, controls: controls)
             }
             if narrow {
                 Menu {

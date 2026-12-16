@@ -84,12 +84,26 @@ final class SSHHostKeyTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: fixture.other), fixture.record)
     }
 
+    func testAutomaticReconnectDoesNotEnrollAnUnknownKey() async throws {
+        let fixture = try HostFixture([.unknown])
+        let channel = try fixture.channel(allowFirstUse: false)
+        defer { channel.close() }
+        do {
+            _ = try await channel.request(.hello, text: nil)
+            XCTFail("Unexpected automatic enrollment")
+        } catch {
+            XCTAssertEqual(error as? ClipboardFailure, .missingTrust)
+        }
+        XCTAssertEqual(fixture.modes, [false])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.directory.path))
+    }
+
     func testNewHostEnrolledOnceStrictRetryAndReconnectWithoutPrompt() async throws {
         let fixture = try HostFixture([.unknown, .add, .ready, .ready])
         try fixture.record.replacingOccurrences(of: "studio.local", with: "other.invalid")
             .write(to: fixture.other, atomically: true, encoding: .utf8)
-        for _ in 0..<2 {
-            let channel = try fixture.channel()
+        for attempt in 0..<2 {
+            let channel = try fixture.channel(allowFirstUse: attempt == 0)
             defer { channel.close() }
             let result = try await channel.request(.hello, text: nil)
             XCTAssertEqual(result, "x11")
@@ -270,9 +284,10 @@ private final class HostFixture: @unchecked Sendable {
         } catch { XCTAssertEqual(error as? ClipboardFailure, reason) }
     }
 
-    func channel(using selection: SSHHostKeyStore? = nil) throws -> SSHChannel {
+    func channel(using selection: SSHHostKeyStore? = nil, allowFirstUse: Bool = true) throws -> SSHChannel {
         let selected = selection ?? store
-        return try SSHChannel(host: "studio.local", user: "fixture", store: selected, script: root.appending(path: "helper.py"),
+        return try SSHChannel(host: "studio.local", user: "fixture", allowFirstUse: allowFirstUse,
+                              store: selected, script: root.appending(path: "helper.py"),
                               configure: { [self] in configure($0, directory: selected.directory) })
     }
 

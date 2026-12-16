@@ -66,16 +66,17 @@ struct ClipboardControls: View {
     @ObservedObject var session: SessionModel
     let host: SavedComputer
     let controls: StreamControls
-    @Binding var username: String
-    @Binding var attemptedUser: String?
+    @State private var username = ""
     @State private var showing = false
 
     var body: some View {
         let state = ClipboardAvailability(enabled: link.enabled, ready: link.ready, busy: link.busy,
                                           status: link.status, sunshinePaste: session.sunshinePaste)
+        let saved = session.clipboardAccounts[host]
         Button {
             session.releaseInput()
             controls.hold(.popover, true)
+            username = session.clipboardUser ?? saved?.user ?? NSUserName()
             showing = true
         } label: {
             ClipboardGlyph(state: state)
@@ -85,12 +86,11 @@ struct ClipboardControls: View {
         .accessibilityLabel("Clipboard")
         .accessibilityValue(state.help)
         .popover(isPresented: $showing, arrowEdge: .bottom) {
-            ClipboardPanel(state: state, host: host.endpoint.host, attemptedUser: attemptedUser, username: $username,
+            ClipboardPanel(state: state, host: host.endpoint.host, attemptedUser: session.clipboardUser,
+                           automatic: saved?.autoConnect == true, username: $username,
                            sunshinePaste: $session.sunshinePaste, close: { showing = false },
-                           connect: {
-                               attemptedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
-                               session.enableClipboard(user: username)
-                           },
+                           connect: { session.enableClipboard(user: username, remember: $0) },
+                           remember: { session.saveClipboardAccount(for: host, user: username, autoConnect: true) },
                            disable: session.disableClipboard, fetch: link.fetch)
                 .presentationBackground(PanelStyle.background)
         }
@@ -107,10 +107,12 @@ struct ClipboardPanel: View {
     let state: ClipboardAvailability
     let host: String
     let attemptedUser: String?
+    let automatic: Bool
     @Binding var username: String
     @Binding var sunshinePaste: Bool
     let close: () -> Void
-    let connect: () -> Void
+    let connect: (Bool) -> Void
+    let remember: () -> Void
     let disable: () -> Void
     let fetch: () -> Void
 
@@ -162,7 +164,18 @@ struct ClipboardPanel: View {
                 Text(verbatim: host).foregroundStyle(PanelStyle.detail)
                     .multilineTextAlignment(.trailing).textSelection(.enabled)
             }
-            if !state.ready {
+            if state.ready {
+                LabeledContent("Linux username", value: attemptedUser ?? username)
+                HStack {
+                    Text(automatic ? "Connects automatically." : "Only this session.")
+                        .foregroundStyle(PanelStyle.detail)
+                    Spacer()
+                    if !automatic {
+                        Button("Remember", action: remember)
+                            .help("Use this account whenever you stream this computer.")
+                    }
+                }
+            } else {
                 LabeledContent("Linux username") {
                     if state.busy {
                         Text(verbatim: username).lineLimit(1).truncationMode(.middle)
@@ -171,9 +184,13 @@ struct ClipboardPanel: View {
                             .labelsHidden().textFieldStyle(.roundedBorder)
                     }
                 }
-                Text("Use your Linux desktop account with SSH key login and Python 3.8 or later.")
+                if !state.busy && !username.isEmpty && !validAccount {
+                    Text("Enter just the Linux username, without spaces or a host.")
+                        .foregroundStyle(PanelStyle.detail)
+                }
+                Text("Use the Linux desktop account with SSH key login and Python 3.8 or later.")
                     .foregroundStyle(PanelStyle.detail)
-                Text("Daylight remembers this computer’s first SSH host key on this Mac and blocks SSH if the key changes.")
+                Text("Use a trusted network. Daylight remembers the first SSH host key and blocks changes.")
                     .foregroundStyle(PanelStyle.detail)
                     .help("Use a trusted network the first time. Sunshine pairing doesn’t verify the SSH host key.")
             }
@@ -192,17 +209,32 @@ struct ClipboardPanel: View {
         }
     }
 
+    private var validAccount: Bool {
+        ClipboardAccount.validUser(username, host: host) != nil
+    }
+
     private var actions: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if !state.enabled && !automatic {
+                Text("Remember the username to connect automatically next time you stream this computer.")
+                    .foregroundStyle(PanelStyle.detail)
+            }
             HStack {
-                if state.enabled { Button("Disable SSH", action: disable) }
+                if state.enabled || automatic {
+                    Button("Disable SSH", action: disable)
+                        .help("Disconnect and turn off automatic connections for this computer.")
+                } else {
+                    Button("Just Once") { connect(false) }.disabled(!validAccount)
+                }
                 Spacer()
                 if state.ready {
                     Button("Get Linux Clipboard", action: fetch).disabled(state.busy)
                 } else if !state.busy {
-                    Button(state.enabled ? "Retry" : "Enable for This Session", action: connect)
+                    Button(state.enabled ? "Retry" : (automatic ? "Connect Now" : "Enable & Remember")) {
+                        connect(!state.enabled || automatic)
+                    }
                         .buttonStyle(.borderedProminent)
-                        .disabled(username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(!validAccount)
                         .accessibilityHint("A new SSH host key is remembered on this Mac for future connections.")
                 }
             }

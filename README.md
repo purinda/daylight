@@ -11,8 +11,9 @@ the download and open Daylight. This build is signed locally and has
 not been notarized, so macOS may show a warning. Existing saved
 computers carry over.
 
-The **1.1.0 source build** adds automatic HEVC selection, handles a dropped
-first status check and disconnects cleanly when the Mac sleeps. See the
+The **1.1.1 source build** remembers two-way clipboard settings per computer.
+It also includes automatic HEVC selection, recovery from an interrupted
+first status check and clean disconnection when the Mac sleeps. See the
 [validation results and remaining checks](docs/roadmap.md#validation-results).
 
 ## Build and open
@@ -23,7 +24,7 @@ Run from the project root with the Xcode toolchain selected for this shell.
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 ./Scripts/build-app.sh
-open build/1.1.0/Daylight.app
+open build/1.1.1/Daylight.app
 ```
 
 The first build uses [the dependency script](Scripts/prepare-dependencies.sh)
@@ -65,7 +66,7 @@ addresses never silently replace entries.
    action to **Connect**. Pairing keys and the server certificate are stored
    in this Mac’s Keychain.
 3. Choose **1080p** at 60 fps and 20 Mbps, or **720p** at 60 fps and 10 Mbps
-   for slower links. In 1.1.0, leave **Video** on **Automatic** for HEVC
+   for slower links. In 1.1.0 and later, leave **Video** on **Automatic** for HEVC
    when Sunshine advertises it and the Mac supports hardware decoding.
    Choose **H.264 only** for compatibility. Click **Connect**. Each connection verifies the paired
    identity and launches or resumes Desktop. If another application is
@@ -84,8 +85,8 @@ addresses never silently replace entries.
    trip when available.
 6. Click the power button, close the window or quit to disconnect. Daylight
    leaves Desktop running on Linux. Click **Connect** again to resume.
-   In 1.1.0 the same action resumes after Mac sleep or a lost connection.
-   Enable two-way clipboard sharing again if needed.
+   In 1.1.0 and later the same action resumes after Mac sleep or a lost
+   connection. In 1.1.1 a remembered clipboard account reconnects too.
 
 Use **… → Pair Again** only after verifying a changed server independently.
 **… → Forget Computer** removes credentials and the saved entry from this
@@ -112,10 +113,18 @@ SSH and turn off **Type Mac text when SSH is unavailable**. Daylight remembers
 this preference.
 
 **Linux → Mac and two-way sharing** require SSH key login, Python 3.8+
-and a supported X11 or Wayland desktop. During a stream, open **Clipboard**,
-enter the account logged in to the Linux desktop and choose **Enable for
-This Session**. No Terminal approval step or Linux helper installation is
-needed. Once ready, close the panel and click the desktop. Press ⌘C on
+and a supported X11 or Wayland desktop. In 1.1.1, open **Clipboard** during
+a stream, enter the Linux desktop username and choose **Enable & Remember**.
+Daylight reconnects automatically when you next stream that computer.
+Use **Just Once** for temporary sharing. Earlier builds offer
+**Enable for This Session**.
+
+To configure sharing before connecting, open **Daylight → Settings…** (⌘,),
+choose the computer, enter the Linux username, turn on **Connect automatically**
+and click **Save**. **Disable SSH** in the stream stops sharing and turns off
+automatic connections. **Forget Account** in Settings also clears the username.
+
+Once ready, close the panel and click the desktop. Press ⌘C on
 selected Linux text and wait for **Copied to Mac**. ⌘V now uses the Linux
 clipboard and the selected keyboard profile. Each direction supports up to
 32 KiB of UTF-8 plain text.
@@ -124,8 +133,9 @@ Daylight honors existing SSH host keys. For a new address, enabling sharing
 uses [trust on first use](docs/clipboard.md#first-use-ssh). Daylight remembers
 the first key it receives in its own protected storage on this Mac. There
 is no independent identity check on that first connection, so use a trusted
-network. Changed or revoked keys block SSH. Sharing resets at disconnect,
-while the saved key remains for future checks.
+network. Changed or revoked keys block SSH. Disconnecting closes the SSH
+channel. The [saved account](docs/clipboard.md#remembering-a-computer) and
+host key stay on this Mac. Reconnecting never transfers text by itself.
 
 ## Troubleshooting
 
@@ -157,7 +167,7 @@ while the saved key remains for future checks.
   the server independently. See [SSH troubleshooting](docs/clipboard.md#ssh-troubleshooting).
 - For a blank picture, check Sunshine’s display and encoder logs. For missing
   input, check Linux input permissions and click the picture to recapture.
-  In 1.1.0, reconnect with **H.264 only** to rule out an incompatible HEVC
+  In 1.1.0 and later, reconnect with **H.264 only** to rule out an incompatible HEVC
   encoder. Daylight uses SDR video, stereo Opus and one stream per Mac
   process. Resolution and codec changes require reconnecting.
 

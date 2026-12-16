@@ -198,7 +198,7 @@ final class SSHChannelTests: XCTestCase {
     @MainActor
     func testStrictHostFailureStaysVisibleAfterOneWayPaste() async throws {
         let board = MemoryBoard()
-        let link = SharedClipboard(board: board) { _, _, closed in
+        let link = SharedClipboard(board: board) { _, _, _, closed in
             self.fixture(#"""
             import os
             os.write(2, b"No ED25519 host key is known for example.invalid and you have requested strict checking.\n")

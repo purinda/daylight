@@ -36,6 +36,9 @@ struct DaylightApp: App {
         .commands {
             ComputerCommands(library: library, session: delegate.session, adding: $adding)
         }
+        Settings {
+            ClipboardSettings(library: library, session: delegate.session)
+        }
     }
 }
 

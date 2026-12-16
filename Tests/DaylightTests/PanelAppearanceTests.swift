@@ -12,8 +12,8 @@ final class PanelAppearanceTests: XCTestCase {
         let state = ClipboardAvailability(enabled: true, ready: false, busy: false,
                                           status: "SSH key login failed.", sunshinePaste: true)
         let panel = ClipboardPanel(state: state, host: "studio.example", attemptedUser: "alex",
-                                   username: .constant("alex"), sunshinePaste: .constant(true),
-                                   close: {}, connect: {}, disable: {}, fetch: {})
+                                   automatic: true, username: .constant("alex"), sunshinePaste: .constant(true),
+                                   close: {}, connect: { _ in }, remember: {}, disable: {}, fetch: {})
             .frame(width: compact ? 312 : 354, height: compact ? 285 : nil)
             .environment(\.colorScheme, dark ? .dark : .light)
         let host = NSHostingView(rootView: panel)

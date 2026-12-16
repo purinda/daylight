@@ -105,7 +105,9 @@ private final class TestClipboard: ClipboardLink {
     }
     var pending: (@MainActor (Bool) -> Bool)?
 
-    func connect(host: String, user: String) {
+    private(set) var attempts: [Bool] = []
+    func connect(host: String, user: String, allowFirstUse: Bool) {
+        attempts.append(allowFirstUse)
         enabled = true
         ready = false
         self.host = host
@@ -265,6 +267,8 @@ final class SessionTests: XCTestCase {
         let host = try studio()
         let hosts = TestHosts()
         let model = SessionModel(client: hosts)
+        await model.refreshPairing(for: host)
+        model.saveClipboardAccount(for: host, user: "alex", autoConnect: true)
         model.pair(host)
         try await wait { model.pin != nil }
         await hosts.finishPairing(success: false)
@@ -272,6 +276,12 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(model.pairing[host.id], true)
         XCTAssertNil(model.pin)
         XCTAssertEqual(model.failure?.message, "Check the fixture host.")
+        XCTAssertEqual(model.clipboardAccounts[host]?.user, "alex")
+        model.pair(host)
+        try await wait { model.pin != nil }
+        await hosts.finishPairing(success: true)
+        await model.operation?.value
+        XCTAssertNil(model.clipboardAccounts[host])
     }
 
     func testLaunchFailureDoesNotAllocateADesktop() async throws {
@@ -566,18 +576,183 @@ final class SessionTests: XCTestCase {
         let file = dir.appending(path: "hosts.json")
         let library = ComputerLibrary(file: file)
         try library.add(ServerInfo(id: host.id.uuidString, name: host.name), at: host.endpoint)
-        let denied = SessionModel(client: TestHosts(failForget: true))
+        let preferences = try isolatedPreferences()
+        let denied = SessionModel(client: TestHosts(failForget: true), preferences: preferences)
+        denied.saveClipboardAccount(for: host, user: "alex", autoConnect: true)
         denied.forget(host, from: library)
         await denied.operation?.value
         XCTAssertNotNil(denied.failure)
+        XCTAssertEqual(ClipboardPreferences(preferences)[host]?.user, "alex")
         XCTAssertEqual(ComputerLibrary(file: file).selected, host)
         let hosts = TestHosts()
-        let model = SessionModel(client: hosts)
+        let model = SessionModel(client: hosts, preferences: preferences)
         model.forget(host, from: library)
         await model.operation?.value
         let stillPaired = await hosts.paired
         XCTAssertFalse(stillPaired)
+        XCTAssertNil(ClipboardPreferences(preferences)[host])
         XCTAssertTrue(ComputerLibrary(file: file).computers.isEmpty)
+    }
+
+    private func isolatedPreferences() throws -> UserDefaults {
+        let domain = "DaylightClipboardTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        addTeardownBlock { defaults.removePersistentDomain(forName: domain) }
+        return defaults
+    }
+
+    func testRememberedAccountRestartsOnceOnlyAfterStreamStarts() async throws {
+        let preferences = try isolatedPreferences()
+        let host = try studio()
+        let first = TestStream()
+        let link = TestClipboard()
+        let original = SessionModel(client: TestHosts(requests: [first.prepare(.success)]),
+                                    clipboard: link, preferences: preferences) { TestSurface(first) }
+        await original.refreshPairing(for: host)
+        original.connect(host)
+        await original.operation?.value
+        XCTAssertTrue(link.attempts.isEmpty)
+        original.enableClipboard(user: "  alex  ", remember: true)
+        XCTAssertEqual(link.attempts, [true])
+        original.disconnect()
+        await original.operation?.value
+        XCTAssertFalse(link.enabled)
+
+        let failed = TestStream(), second = TestStream()
+        let surface = TestSurface(second)
+        let afterRestart = TestClipboard()
+        let client = TestHosts(requests: [failed.prepare(.failure), second.prepare(.success)])
+        let model = SessionModel(client: client, clipboard: afterRestart, preferences: preferences) {
+            TestSurface(failed)
+        }
+        await model.refreshPairing(for: host)
+        XCTAssertTrue(afterRestart.attempts.isEmpty)
+        model.connect(host)
+        await model.operation?.value
+        XCTAssertEqual(model.phase, .idle)
+        XCTAssertTrue(afterRestart.attempts.isEmpty)
+        let retry = SessionModel(client: client, clipboard: afterRestart, preferences: preferences) { surface }
+        await retry.refreshPairing(for: host)
+        retry.connect(host)
+        await retry.operation?.value
+        XCTAssertEqual(retry.phase, .playing)
+        XCTAssertEqual(afterRestart.user, "alex")
+        XCTAssertEqual(afterRestart.host, host.endpoint.host)
+        retry.releaseInput()
+        retry.captureInput()
+        retry.terminal = true
+        XCTAssertEqual(afterRestart.attempts, [false], "No reenrollment or retry on focus changes")
+        XCTAssertNil(afterRestart.pending)
+        XCTAssertTrue(surface.sent.isEmpty, "Opening the clipboard channel must not transfer text")
+        afterRestart.ready = true
+        XCTAssertTrue(surface.onClipboardShortcut?(false) == true)
+        XCTAssertTrue(afterRestart.pending?(false) == true)
+        XCTAssertTrue(surface.onClipboardShortcut?(true) == true)
+        XCTAssertTrue(afterRestart.pending?(true) == true)
+        XCTAssertEqual(surface.sent, ["terminal-copy", "terminal-paste"])
+        retry.disconnect()
+        await retry.operation?.value
+    }
+
+    func testSettingsScopeAccountToComputerAndEndpointAndDisableKeepsUsername() async throws {
+        let preferences = try isolatedPreferences()
+        let host = try studio()
+        let other = try studio() // Same name and address, different Sunshine ID.
+        let moved = try SavedComputer(info: ServerInfo(id: host.id.uuidString, name: "Studio"),
+                                      endpoint: HostEndpoint(parsing: "studio.example:48000"))
+        let link = TestClipboard()
+        let first = TestStream(), second = TestStream()
+        let client = TestHosts(requests: [first.prepare(.success), second.prepare(.success)])
+        let model = SessionModel(client: client, clipboard: link, preferences: preferences) { TestSurface(first) }
+        model.saveClipboardAccount(for: host, user: "alex", autoConnect: true)
+        model.saveClipboardAccount(for: host, user: "bad account", autoConnect: true)
+        XCTAssertNil(model.clipboardAccounts[moved])
+        XCTAssertNil(model.clipboardAccounts[other])
+        XCTAssertTrue(link.attempts.isEmpty)
+        await model.refreshPairing(for: host)
+        model.connect(host)
+        await model.operation?.value
+        XCTAssertEqual(link.attempts, [true])
+        XCTAssertEqual(link.user, "alex")
+        XCTAssertEqual(ClipboardPreferences(preferences)[host]?.startup, .automatic)
+        model.saveClipboardAccount(for: other, user: "sam", autoConnect: true)
+        XCTAssertEqual(link.attempts.count, 1)
+        model.disableClipboard()
+        XCTAssertFalse(link.enabled)
+        XCTAssertEqual(ClipboardPreferences(preferences)[host]?.user, "alex")
+        XCTAssertEqual(ClipboardPreferences(preferences)[host]?.autoConnect, false)
+        XCTAssertEqual(ClipboardPreferences(preferences)[other]?.user, "sam")
+        model.disconnect()
+        await model.operation?.value
+        let reopened = SessionModel(client: client, clipboard: link, preferences: preferences) { TestSurface(second) }
+        await reopened.refreshPairing(for: host)
+        reopened.connect(host)
+        await reopened.operation?.value
+        XCTAssertEqual(link.attempts.count, 1)
+        reopened.enableClipboard(user: "temporary", remember: false)
+        XCTAssertEqual(link.user, "temporary")
+        reopened.disconnect()
+        await reopened.operation?.value
+        XCTAssertEqual(ClipboardPreferences(preferences)[host]?.user, "alex")
+        XCTAssertEqual(ClipboardPreferences(preferences)[host]?.autoConnect, false)
+    }
+
+    func testChangeAccountCancelsOldPasteAndForgetStopsSharing() async throws {
+        let preferences = try isolatedPreferences()
+        let host = try studio()
+        let link = TestClipboard()
+        let stream = TestStream()
+        let surface = TestSurface(stream)
+        let session = SessionModel(client: TestHosts(requests: [stream.prepare(.success)]),
+                                   clipboard: link, preferences: preferences) { surface }
+        await session.refreshPairing(for: host)
+        session.connect(host)
+        await session.operation?.value
+        session.enableClipboard(user: "alex", remember: false)
+        link.ready = true
+        session.saveClipboardAccount(for: host, user: "alex", autoConnect: true)
+        XCTAssertEqual(link.attempts.count, 1, "Remembering the current login keeps its link")
+        XCTAssertTrue(surface.onClipboardShortcut?(true) == true)
+        let old = try XCTUnwrap(link.pending)
+        session.saveClipboardAccount(for: host, user: "sam", autoConnect: true)
+        XCTAssertEqual(link.user, "sam")
+        link.ready = true
+        XCTAssertFalse(old(true))
+        XCTAssertTrue(surface.sent.isEmpty)
+        session.forgetClipboardAccount(for: host)
+        XCTAssertFalse(link.enabled)
+        XCTAssertNil(ClipboardPreferences(preferences)[host])
+        XCTAssertEqual(session.phase, .playing)
+        session.disconnect()
+        await session.operation?.value
+    }
+
+    func testRememberedSharingReturnsAfterWakeOnlyOnRecaptureOrNewStream() async throws {
+        let host = try studio()
+        let center = NotificationCenter()
+        let link = TestClipboard()
+        let streams = [TestStream(), TestStream()]
+        let client = TestHosts(requests: streams.map { $0.prepare(.success) })
+        var views = streams.map(TestSurface.init)
+        let session = SessionModel(client: client, clipboard: link, workspace: center) { views.removeFirst() }
+        await session.refreshPairing(for: host)
+        session.connect(host)
+        await session.operation?.value
+        session.enableClipboard(user: "alex", remember: true)
+        center.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+        center.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+        XCTAssertFalse(link.enabled)
+        session.captureInput()
+        XCTAssertEqual(link.attempts, [true, false])
+        center.post(name: NSWorkspace.willSleepNotification, object: nil)
+        await session.operation?.value
+        center.post(name: NSWorkspace.didWakeNotification, object: nil)
+        XCTAssertFalse(link.enabled)
+        session.connect(host)
+        await session.operation?.value
+        XCTAssertEqual(link.attempts, [true, false, false])
+        session.disconnect()
+        await session.operation?.value
     }
 
     func testSharingRequiresOptInAndSendsOnlyOneAcknowledgedChord() async throws {

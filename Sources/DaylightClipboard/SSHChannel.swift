@@ -8,6 +8,7 @@ final class SSHChannel: ClipboardChannel, @unchecked Sendable {
     private struct Setup: Sendable {
         let command: SSHCommand
         let store: SSHHostKeyStore
+        let allowFirstUse: Bool
         let script: URL?
         let configure: @Sendable (Process) -> Void
 
@@ -26,11 +27,11 @@ final class SSHChannel: ClipboardChannel, @unchecked Sendable {
     private var child: Child?
     private var sequence = 0
 
-    init(host: String, user: String, store: SSHHostKeyStore = .application,
+    init(host: String, user: String, allowFirstUse: Bool = true, store: SSHHostKeyStore = .application,
          script: URL? = Bundle.main.url(forResource: "daylight_clipboard", withExtension: "py"),
          configure: @escaping @Sendable (Process) -> Void = { _ in },
          closed: @escaping @Sendable (ClipboardFailure) -> Void = { _ in }) throws {
-        setup = try Setup(command: SSHCommand(host: host, user: user), store: store,
+        setup = try Setup(command: SSHCommand(host: host, user: user), store: store, allowFirstUse: allowFirstUse,
                           script: script, configure: configure)
         launch = nil
         timeout = .seconds(4)
@@ -112,6 +113,8 @@ final class SSHChannel: ClipboardChannel, @unchecked Sendable {
         do { return try connect(until: deadline) }
         catch ClipboardFailure.trust {
             guard let setup, child?.unknownHost == true else { throw ClipboardFailure.trust }
+            // An automatic reconnect must never silently replace missing trust.
+            guard setup.allowFirstUse else { throw ClipboardFailure.missingTrust }
             child?.stop()
             child = nil
             let pin = try setup.store.enroll(host: setup.command.host, interrupted: interrupted) { options in

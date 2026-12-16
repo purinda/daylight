@@ -3,7 +3,7 @@
 [Daylight](../README.md) · [Shortcut profiles](desktop.md) · [Roadmap](roadmap.md)
 
 Daylight supports Mac text input through Sunshine by default.
-For two-way clipboard access, enable an optional SSH connection per stream.
+For two-way clipboard access, enable SSH once per computer or just for the current stream.
 Click the top handle or hover at the top edge to reveal the session bar.
 Hover over the clipboard icon for status or click to change settings.
 
@@ -66,8 +66,8 @@ host and client support and a way to negotiate it before use.
    that the address is the Linux computer you intend to use. For a new
    address, start on a trusted network. See [first-use SSH](#first-use-ssh).
 2. Enter the username of the account logged in to the Linux desktop.
-   Choose **Enable for This Session**. No Terminal command or fingerprint
-   prompt is needed. SSH public-key login and Python 3.8 or later must
+   Choose **Enable & Remember** for automatic sharing or **Just Once** for
+   temporary access. SSH public-key login and Python 3.8 or later must
    already work for that account. Daylight never asks for an SSH password.
 3. Wait for **Ready · X11** or **Ready · Wayland**. Close the popover and
    click the picture to control Linux. Pick **Editor** for Ctrl+C/V or
@@ -84,6 +84,28 @@ host and client support and a way to negotiate it before use.
 Choose **Retry** after fixing an SSH issue. SSH failure leaves streaming
 available and the typed paste preference in effect for new gestures.
 
+## Remembering a computer
+
+In 1.1.1, use **Daylight → Settings…** (⌘,) to select a saved computer,
+enter the Linux desktop username, turn on **Connect automatically** and
+click **Save**. Changes apply to that computer’s active stream or the next
+time you connect. Earlier versions kept the username only in the open
+window, so enter it once after upgrading.
+
+Daylight stores the username, Sunshine address and port, and startup
+choice in this Mac user’s app preferences under the saved Sunshine ID.
+It saves no password, private key or clipboard data there. The SSH channel
+opens only after the paired computer starts streaming. Connecting does
+not read either clipboard. Automatic sharing uses the same gestures and
+transfer limits as manual sharing.
+
+- **Disable SSH** stops sharing and turns off automatic connections. The
+  username stays available. **Forget Account** in Settings clears it too.
+- **Just Once** leaves saved settings unchanged. Use **Remember** while
+  connected to keep using that account on later streams.
+- Forgetting the computer or replacing its pairing clears the clipboard
+  account. SSH host keys stay in their existing trust stores.
+
 ## First-use SSH
 
 Sunshine pairing and SSH host verification are independent. The Linux
@@ -94,8 +116,10 @@ you log in to your Linux account.
   If you previously connected in Terminal using this exact address, you
   don’t need to approve it again. A hostname and its IP address can have
   separate trust records.
-- For a new address, choosing **Enable for This Session** lets Daylight
-  remember the first SSH host key it sees. Daylight stores one key per
+- For a new address, explicitly enabling SSH lets Daylight remember the
+  first host key it sees. When configured in Settings before connecting,
+  this permission applies to the first attempt. Later automatic attempts
+  require a trusted key. Daylight stores one key per
   address in `~/Library/Application Support/Daylight/SSH/` for the current
   Mac user. It leaves `~/.ssh/known_hosts` and system files unchanged.
 - The key stays on the Mac across sessions, even if account login then
@@ -114,6 +138,7 @@ the correct OpenSSH trust record on this Mac first.
 | Message or symptom | What to check |
 | --- | --- |
 | Host key changed or revoked | Stop. Verify the computer and its current host key with the administrator over a separate trusted channel. Daylight won’t replace the key automatically. Keep host checks enabled and leave existing trust records intact while investigating. |
+| No trusted SSH key found | Automatic login stopped. Verify the computer and address on a trusted network before choosing **Retry** to allow first use. |
 | Couldn’t verify or save the key | Check that your Mac account can access Daylight’s Application Support folder. SSH sharing stays unavailable until the key can be verified and stored. |
 | SSH key login failed | Check the Linux username, its authorized public key, and the default identity or SSH agent on this Mac. A working password login alone is insufficient. |
 | Connection refused or timed out | Check the exact saved address and that Linux accepts SSH on port 22. |
@@ -176,7 +201,9 @@ desktop. A successful SSH login alone cannot establish clipboard support.
 - Change the Mac clipboard mid-transfer. Verify a newer Mac copy survives.
   Exercise Linux owner changes and a clipboard manager during a read.
 - Blur, release and recapture, switch profiles, or reconnect while waiting.
-  A stale acknowledgement must not cause a paste. Reconnect with sharing off.
+  A stale acknowledgement must not cause a paste. Check both remembered
+  and temporary sharing after restarting the app. Only the remembered
+  account should connect, with no automatic transfer of text.
 - With isolated test keys, verify that a known host connects without a
   prompt and a new host is remembered only after enabling SSH. Reconnect
   and confirm that changed and revoked keys, an unwritable trust file and

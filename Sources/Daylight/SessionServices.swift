@@ -84,7 +84,7 @@ extension DesktopView: SessionSurface {
 protocol ClipboardLink: AnyObject {
     var enabled: Bool { get }
     var ready: Bool { get }
-    func connect(host: String, user: String)
+    func connect(host: String, user: String, allowFirstUse: Bool)
     func disconnect()
     func cancelPending()
     func handleShortcut(paste: Bool, send: @escaping @MainActor (Bool) -> Bool) -> Bool
