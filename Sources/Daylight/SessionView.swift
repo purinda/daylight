@@ -177,7 +177,7 @@ struct SessionView: View {
                     profileMenu(compact: false)
                     Button(session.captured ? "Release Input" : "Capture Input", action: toggleInput)
                     Toggle("Session Statistics", isOn: $showStats)
-                    Button(controls.fullScreen ? "Exit Full Screen" : "Full Screen") { desktop.window?.toggleFullScreen(nil) }
+                    Button(controls.fullScreen ? "Exit Full Screen" : "Full Screen") { sizing.toggleFullScreen(in: desktop.window) }
                     Divider()
                     Button("Disconnect") { session.disconnect() }
                 } label: {
@@ -191,7 +191,7 @@ struct SessionView: View {
                 tool("Session statistics", icon: "chart.bar", active: showStats) { showStats.toggle() }
                 tool(controls.fullScreen ? "Exit full screen" : "Full screen",
                      icon: controls.fullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
-                    desktop.window?.toggleFullScreen(nil)
+                    sizing.toggleFullScreen(in: desktop.window)
                 }
                 divider
                 tool("Disconnect and leave Linux running", icon: "power") { session.disconnect() }

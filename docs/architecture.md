@@ -70,7 +70,14 @@ for sample preparation.
 
 ## Session services
 
-**Clipboard routing** in 0.9.4 chooses one path per explicit gesture in a
+**Fullscreen transitions** leave the exit frame to AppKit. Clear the
+video aspect lock with 1 × 1 content resize increments on entry. Setting
+a zero aspect ratio can leave AppKit in ratio mode with a zero denominator.
+On exit, wait until the native notification returns before refitting the
+latest picture or restoring the picker. Cancel pending work on reentry
+or window close.
+
+**Clipboard routing** in 0.9.5 chooses one path per explicit gesture in a
 captured stream. When SSH is unavailable, ⌘C follows the Linux profile.
 ⌘V reads eligible Mac text only if typed paste is enabled. Preflight
 the entire [typed paste](clipboard.md#sunshine-text-input) as US keyboard
@@ -78,6 +85,11 @@ input, at most 1,024 bytes. Keep confirmation metadata for line breaks
 and tabs without retaining text. Send paced, balanced key events while
 the same session has focus. Stop on user input, loss of capture or a
 failed send. Only local acceptance is observable.
+
+Only explicit session enablement can enroll a new SSH host key. Respect
+OpenSSH trust records and save new keys in Daylight’s own local storage.
+Fail closed on changed or revoked keys or a storage error. See
+[SSH trust and first contact](clipboard.md#first-use-ssh).
 
 With SSH ready, route ⌘C through the temporary helper to NSPasteboard.
 Route ⌘V from NSPasteboard to the Linux clipboard and wait for acknowledgement

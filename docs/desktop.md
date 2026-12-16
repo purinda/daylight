@@ -58,15 +58,15 @@ send both the composing keystrokes and the committed text.
 
 ## Leaving and returning
 
-In 0.9.4, windowed resizing locks to the decoded picture once known.
+Windowed resizing locks to the decoded picture once known.
 The window adjusts to changes in aspect ratio and available display space.
 Click the handle to reveal controls or drag it to move the window.
 Fullscreen uses the available screen and fits the entire picture with
 bars as needed. Hover over the handle or approach the top of the picture
 to show controls. The overlay leaves video geometry unchanged and hides
 after the pointer leaves and menus and panels close. The macOS menu bar
-may also appear. Disconnecting restores the picker’s window geometry
-once back in windowed mode.
+may also appear. After fullscreen exit, Daylight reapplies the current
+video aspect ratio or restores the picker’s geometry if the session ended.
 Focus loss or a Space switch releases input and cancels pending transfers.
 Click the picture to recapture. Sleep or disconnect ends clipboard sharing.
 

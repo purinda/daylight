@@ -1,13 +1,13 @@
 # Daylight
 
 Daylight is a native Mac client for Linux desktops running
-[Sunshine](https://github.com/SunshineStream/Sunshine). **0.9.4** streams
+[Sunshine](https://github.com/SunshineStream/Sunshine). **0.9.5** streams
 your desktop with stereo sound, keyboard and pointer input, and
 [Mac paste through Sunshine](#shared-clipboard). Two-way sharing is optional.
 
 The [0.9.0 download](https://github.com/purinda/daylight/releases/tag/v0.9.0)
-supports discovery and saving computers only. Build 0.9.4 locally. When
-ready to switch, disconnect and quit the older copy before opening 0.9.4.
+supports discovery and saving computers only. Build 0.9.5 locally. When
+ready to switch, disconnect and quit the older copy before opening 0.9.5.
 Saved computers carry over.
 
 ## Build and open
@@ -18,7 +18,7 @@ Run from the project root with the Xcode toolchain selected for this shell.
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 ./Scripts/build-app.sh
-open build/0.9.4/Daylight.app
+open build/0.9.5/Daylight.app
 ```
 
 The first build uses [the dependency script](Scripts/prepare-dependencies.sh)
@@ -102,14 +102,21 @@ explains an SSH issue on hover or click. To keep shortcuts on Linux, disable
 SSH and turn off **Type Mac text when SSH is unavailable**. Daylight remembers
 this preference.
 
-**Linux → Mac and two-way sharing** require an existing trusted SSH key login,
-Python 3.8+ and a supported X11 or Wayland session. No Linux installation is
-needed. Follow [first-use SSH setup](docs/clipboard.md#first-use-ssh), then
-open **Clipboard**, enter the Linux desktop username and choose **Enable for
-This Session**. Once ready, close the panel and click the desktop. Press ⌘C
-on selected Linux text and wait for **Copied to Mac**. ⌘V now uses the
-Linux clipboard and the selected keyboard profile. SSH sharing supports
-up to 32 KiB of UTF-8 plain text each way.
+**Linux → Mac and two-way sharing** require SSH key login, Python 3.8+
+and a supported X11 or Wayland desktop. During a stream, open **Clipboard**,
+enter the account logged in to the Linux desktop and choose **Enable for
+This Session**. No Terminal approval step or Linux helper installation is
+needed. Once ready, close the panel and click the desktop. Press ⌘C on
+selected Linux text and wait for **Copied to Mac**. ⌘V now uses the Linux
+clipboard and the selected keyboard profile. Each direction supports up to
+32 KiB of UTF-8 plain text.
+
+Daylight honors existing SSH host keys. For a new address, enabling sharing
+uses [trust on first use](docs/clipboard.md#first-use-ssh). Daylight remembers
+the first key it receives in its own protected storage on this Mac. There
+is no independent identity check on that first connection, so use a trusted
+network. Changed or revoked keys block SSH. Sharing resets at disconnect,
+while the saved key remains for future checks.
 
 ## Troubleshooting
 
@@ -127,10 +134,10 @@ up to 32 KiB of UTF-8 plain text each way.
   retries a transient initial lookup once. Check network access and the
   saved address before reconnecting. A failed or uncertain launch should
   be checked in Sunshine before trying again.
-- An unverified SSH host key stops the connection before account login.
-  Open **Clipboard → Check SSH in Mac Terminal** and follow the
-  [fingerprint check](docs/clipboard.md#first-use-ssh). Enter the user
-  logged in to the Linux desktop, then choose **Retry**.
+- If clipboard sharing fails, check the error beside the attempted username.
+  For a key login failure, confirm the Linux desktop account and its
+  authorized Mac key. For a changed or revoked host key, stop and verify
+  the server independently. See [SSH troubleshooting](docs/clipboard.md#ssh-troubleshooting).
 - For a blank picture, check Sunshine’s display and encoder logs. For missing
   input, check Linux input permissions and click the picture to recapture.
   The current data path uses H.264 SDR, stereo Opus and one stream per Mac
