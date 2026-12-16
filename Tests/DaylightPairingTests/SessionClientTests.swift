@@ -106,12 +106,35 @@ final class SessionClientTests: XCTestCase {
 
     func testNoConnectionWithIncompatibleStreamMode() async throws {
         let fixture = try SunshineFixture()
-        do {
-            _ = try await fixture.client.launchDesktop(id: fixture.id, endpoint: fixture.endpoint,
-                                                        width: 1919, height: 1080, fps: 60, bitrateKbps: 20_000)
-            XCTFail("Accepted odd H.264 width")
-        } catch { XCTAssertEqual(error as? SessionError, .unsupportedMode) }
+        for (width, height) in [(1919, 1080), (1920, 1079), (4098, 2160), (2160, 4098), (0, 1080), (1920, 0)] {
+            do {
+                _ = try await fixture.client.launchDesktop(id: fixture.id, endpoint: fixture.endpoint,
+                                                            width: width, height: height, fps: 60, bitrateKbps: 20_000)
+                XCTFail("Accepted invalid stream dimensions")
+            } catch { XCTAssertEqual(error as? SessionError, .unsupportedMode) }
+        }
         XCTAssertTrue(fixture.history.isEmpty)
+    }
+
+    func testLaunchAndResumeSendExactHighResolutionAndCustomModes() async throws {
+        let fixture = try SunshineFixture()
+        try await fixture.pair()
+        for resuming in [false, true] {
+            fixture.set(resuming ? .desktopRunning : .normal)
+            for (width, height, kbps) in [(2560, 1440, 40_000), (3840, 2160, 80_000),
+                                         (3024, 1964, 60_000), (4096, 1152, 45_000), (1440, 2560, 40_000)] {
+                let stream = try await fixture.client.launchDesktop(
+                    id: fixture.id, endpoint: fixture.endpoint, width: width, height: height,
+                    fps: 60, bitrateKbps: kbps
+                )
+                XCTAssertEqual(fixture.history.last, resuming ? "TLS /resume" : "TLS /launch")
+                XCTAssertEqual(fixture.lastLaunch["mode"], "\(width)x\(height)x60")
+                XCTAssertEqual(stream.width, width)
+                XCTAssertEqual(stream.height, height)
+                XCTAssertEqual(stream.fps, 60)
+                XCTAssertEqual(stream.bitrateKbps, kbps)
+            }
+        }
     }
 
     // Rebuild the client for every first attempt. Only the saved pairing
