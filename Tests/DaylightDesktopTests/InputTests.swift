@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import CMoonlight
 import XCTest
 @testable import DaylightDesktop
 
@@ -143,6 +144,7 @@ final class InputTests: XCTestCase {
             XCTFail("An unfocused view must not intercept input")
             return true
         }
+        view.onClipboardTextInterrupted = { XCTFail("No paste to interrupt") }
         view.inputEnabled = true
         XCTAssertTrue(view.acceptsFirstResponder)
         // An enabled but unattached view has no focused session.
@@ -164,6 +166,7 @@ final class InputTests: XCTestCase {
         XCTAssertFalse(view.inputEnabled)
         XCTAssertNil(view.onReleaseInput)
         XCTAssertNil(view.onClipboardShortcut)
+        XCTAssertNil(view.onClipboardTextInterrupted)
         XCTAssertFalse(view.sendClipboardShortcut(paste: false))
         XCTAssertFalse(view.sendClipboardText("unfocused"))
         XCTAssertFalse(view.submit(Data()))
@@ -328,54 +331,106 @@ extension InputTests {
 }
 
 extension InputTests {
-    func testSunshineTextUsesOneEntryInBothProfilesEvenAtScalarBoundary() async throws {
-        let text = String(repeating: "a", count: 31) + "🧩e\u{301}文字\t\r\n"
-        let down = try key(kVK_ANSI_V, .keyDown, .command)
-        let repeated = try key(kVK_ANSI_V, .keyDown, .command, repeating: true)
-        let up = try key(kVK_ANSI_V, .keyUp)
-        for terminal in [false, true] {
-            for rejected in [false, true] {
-                let input = recordingInput(reject: rejected ? 0 : nil)
-                input.beginCapture(session: 101)
-                var requests = 0
-                let handler: (Bool) -> Bool = { paste in
-                    requests += 1
-                    XCTAssertTrue(paste)
-                    let accepted = input.sendClipboardText(text)
-                    XCTAssertEqual(accepted, !rejected)
-                    // Even if the sender rejected the bytes, don't replay or
-                    // paste stale Linux clipboard contents as a fallback.
-                    XCTAssertFalse(input.sendClipboardText(text))
-                    XCTAssertFalse(input.sendClipboardShortcut(paste: true, terminal: terminal))
-                    return accepted
-                }
-                XCTAssertEqual(input.keyboard(down, terminal: terminal, onClipboardShortcut: handler), .remote)
-                XCTAssertEqual(input.keyboard(repeated, terminal: terminal, onClipboardShortcut: handler), .remote)
-                XCTAssertEqual(input.keyboard(up, terminal: terminal), .remote)
-                input.releaseAll()
-                XCTAssertEqual(requests, 1)
-                XCTAssertEqual(events, [.text(session: 101, utf8: Data(text.utf8))])
+    private func capture(_ input: RemoteInput) {
+        DLSetTextSender { _, _ in
+            XCTFail("The Linux fallback must never use Unicode input packets")
+            return -1
+        }
+        addTeardownBlock { DLSetTextSender(nil) }
+        input.beginCapture()
+    }
+
+    /// Decode the actual key packets with an independent US keyboard map,
+    /// requiring one matching release for every press. Shift is per packet.
+    private func typed(_ events: [RemoteEvent]) throws -> String {
+        let symbols: [Int16: String] = [
+            0x09: "\t", 0x0D: "\n", 0x20: " ", 0xBA: ";:", 0xBB: "=+", 0xBC: ",<",
+            0xBD: "-_", 0xBE: ".>", 0xBF: "/?", 0xC0: "`~", 0xDB: "[{", 0xDC: "\\|",
+            0xDD: "]}", 0xDE: "'\""
+        ]
+        var output = ""
+        var packets = events.makeIterator()
+        while let event = packets.next() {
+            guard case let .key(key, true, flags) = event else {
+                XCTFail("Expected key down")
+                break
             }
+            XCTAssertFalse(key.extended)
+            XCTAssertTrue(flags == 0 || flags == 1, "Only Shift may be requested")
+            XCTAssertEqual(packets.next(), .key(key, down: false, modifiers: 0))
+            switch key.vk {
+            case 0x41...0x5A:
+                let letter = String(UnicodeScalar(UInt8(key.vk)))
+                output += flags == 0 ? letter.lowercased() : letter
+            case 0x30...0x39:
+                output.append(Array(flags == 0 ? "0123456789" : ")!@#$%^&*(")[Int(key.vk - 0x30)])
+            default:
+                let pair = try XCTUnwrap(symbols[key.vk])
+                if pair.count == 1 { XCTAssertEqual(flags, 0) }
+                output.append(flags == 0 ? pair.first! : pair.last!)
+            }
+        }
+        return output
+    }
+
+    func testActualUsesOnlyLiteralKeysWhileCommandHeldInBothProfiles() async throws {
+        for terminal in [false, true] {
+            let input = recordingInput()
+            capture(input)
+            input.onClipboardTextInterrupted = { XCTFail("Finished paste must stay silent") }
+            _ = input.keyboard(try key(kVK_Command, .flagsChanged, .command), terminal: terminal)
+            var requests = 0
+            let handler: (Bool) -> Bool = { paste in
+                requests += 1
+                XCTAssertTrue(paste)
+                XCTAssertTrue(input.sendClipboardText("actual"))
+                XCTAssertFalse(input.sendClipboardText("duplicate"))
+                XCTAssertFalse(input.sendClipboardShortcut(paste: true, terminal: terminal))
+                return false // Attempted delivery still consumes the gesture.
+            }
+            let down = try key(kVK_ANSI_V, .keyDown, .command)
+            let repeated = try key(kVK_ANSI_V, .keyDown, .command, repeating: true)
+            XCTAssertEqual(input.keyboard(down, terminal: terminal, onClipboardShortcut: handler), .remote)
+            XCTAssertEqual(input.keyboard(repeated, terminal: terminal, onClipboardShortcut: handler), .remote)
+            XCTAssertEqual(input.keyboard(try key(kVK_ANSI_V, .keyUp, .command), terminal: terminal), .remote)
+            if terminal { _ = input.keyboard(try key(kVK_Command, .flagsChanged), terminal: terminal) }
+            await input.pasteTask?.value
+            input.releaseAll()
+            XCTAssertEqual(requests, 1)
+            XCTAssertEqual(events.count, 12)
+            XCTAssertEqual(try typed(events), "actual")
         }
     }
 
-    func testTextSizeIsInBytesAndOnlyConfirmedWhitespaceControlsAreAllowed() {
+    func testAllPrintableASCIIAndConfirmedTabsAndLineBreaks() async throws {
         let input = recordingInput()
-        input.beginCapture(session: 202)
-        let limit = String(repeating: "🧩", count: 8192)
-        for invalid in ["", limit + "a", "a\0b", "\u{1b}", "\u{1f}", "\u{7f}", "\u{80}", "\u{9f}"] {
+        capture(input)
+        let printable = String(decoding: UInt8(32)...126, as: UTF8.self)
+        XCTAssertTrue(input.sendClipboardText(printable + "\t\r\n\n\r\r\nAaAa!!"))
+        await input.pasteTask?.value
+        XCTAssertNil(input.pasteTask)
+        XCTAssertEqual(try typed(events), printable + "\t\n\n\n\nAaAa!!")
+    }
+
+    func testLiteralPastePreflightsWholeStringAndBounds() async throws {
+        let input = recordingInput()
+        capture(input)
+        input.onClipboardTextInterrupted = { XCTFail("Immediate rejection is reported by return value") }
+        let limit = String(repeating: "A", count: 1024)
+        for invalid in ["", limit + "a", "valid\n💻", "x\tü", "µ", "a\0b", "a\u{1b}", "\u{1f}", "\u{7f}", "\u{80}"] {
             XCTAssertFalse(input.sendClipboardText(invalid))
         }
         XCTAssertTrue(events.isEmpty)
         XCTAssertTrue(input.sendClipboardText(limit))
-        XCTAssertTrue(input.sendClipboardText("\r\n\t"))
-        XCTAssertEqual(events, [.text(session: 202, utf8: Data(limit.utf8)),
-                                .text(session: 202, utf8: Data([13, 10, 9]))])
+        XCTAssertEqual(events.count, 2, "Only the first key may be sent synchronously")
+        await input.pasteTask?.value
+        XCTAssertNil(input.pasteTask)
+        XCTAssertEqual(try typed(events), limit)
     }
 
-    func testTextRejectsConflictingKeysWithoutChangingTheirState() async throws {
+    func testLiteralPasteRejectsConflictingHeldKeysWithoutChangingTheirState() async throws {
         let input = recordingInput()
-        input.beginCapture(session: 303)
+        capture(input)
         for (code, flag) in [(kVK_Shift, NSEvent.ModifierFlags.shift),
                              (kVK_RightControl, .control), (kVK_Option, .option)] {
             _ = input.keyboard(try key(code, .flagsChanged, flag), terminal: true)
@@ -390,28 +445,128 @@ extension InputTests {
         XCTAssertFalse(input.sendClipboardText("fixture"))
         _ = input.keyboard(try key(kVK_ANSI_C, .keyUp), terminal: true)
         XCTAssertEqual(events, expectedShortcut(paste: false, terminal: true))
-        XCTAssertTrue(input.sendClipboardText("fixture"))
+        XCTAssertTrue(input.sendClipboardText("!"))
     }
 
-    func testTextRequiresCaptureOfTheSameLiveSession() async throws {
+    func testQueueRejectionStopsWithoutAnotherPressOrShortcut() async throws {
+        for failed in 0..<6 {
+            let input = recordingInput(reject: failed)
+            capture(input)
+            var notices = 0
+            input.onClipboardTextInterrupted = { notices += 1 }
+            let down = try key(kVK_ANSI_V, .keyDown, .command)
+            _ = input.keyboard(down, terminal: false) { _ in
+                let accepted = input.sendClipboardText("A!b\n")
+                XCTAssertEqual(accepted, failed >= 2)
+                return accepted
+            }
+            await input.pasteTask?.value
+            input.releaseAll()
+            XCTAssertEqual(notices, failed >= 2 ? 1 : 0)
+            events.remove(at: failed)
+            XCTAssertEqual(try typed(events), String("A!b".prefix((failed + 1) / 2)))
+        }
+    }
+
+    func testBackpressureRetriesOnlyReleaseEvenAfterBlur() async throws {
+        let input = RemoteInput { event in
+            self.events.append(event)
+            return self.events.count == 1 || self.events.count > 4
+        }
+        capture(input)
+        XCTAssertFalse(input.sendClipboardText("A\n"))
+        input.releaseAll()
+        await input.releaseTask?.value
+        XCTAssertNil(input.releaseTask)
+        XCTAssertEqual(events.first, .key(RemoteKey(0x41), down: true, modifiers: 1))
+        XCTAssertEqual(events.count, 5)
+        XCTAssertTrue(events.dropFirst().allSatisfy { $0 == .key(RemoteKey(0x41), down: false, modifiers: 0) })
+    }
+
+    func testQueuedReleaseCannotLandOnAReplacementStream() async throws {
+        let input = RemoteInput { event in
+            self.events.append(event)
+            return self.events.count == 1
+        }
+        capture(input)
+        input.onClipboardTextInterrupted = { XCTFail("Immediate rejection") }
+        XCTAssertFalse(input.sendClipboardText("A\n"))
+        XCTAssertNotNil(input.releaseTask)
+        let attempts = events.count
+        DLSetTextSender(nil)
+        DLSetTextSender { _, _ in XCTFail("Unexpected Unicode packet"); return -1 }
+        await input.releaseTask?.value
+        XCTAssertNil(input.releaseTask)
+        input.releaseAll()
+        XCTAssertEqual(events.count, attempts)
+    }
+
+    func testFocusClickAndNewKeyboardInputCancelRemainingKeysOnce() async throws {
+        for reason in ["lostFocus", "click", "modifier", "key", "profile"] {
+            let input = recordingInput()
+            capture(input)
+            var notices = 0
+            input.onClipboardTextInterrupted = { notices += 1 }
+            var focused = true
+            XCTAssertTrue(input.sendClipboardText("Q\n") { focused })
+            let task = input.pasteTask
+            switch reason {
+            case "lostFocus":
+                focused = false
+            case "click":
+                let click = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: .zero,
+                    modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 1,
+                    clickCount: 1, pressure: 1))
+                let viewport = Viewport(bounds: CGRect(x: 0, y: 0, width: 100, height: 100),
+                                        frameSize: CGSize(width: 100, height: 100))
+                input.pointer(click, at: .zero, in: viewport)
+            case "modifier":
+                _ = input.keyboard(try key(kVK_Control, .flagsChanged, .control), terminal: true)
+            case "key":
+                _ = input.keyboard(try key(kVK_ANSI_X), terminal: true)
+                _ = input.keyboard(try key(kVK_ANSI_X, .keyUp), terminal: true)
+            default:
+                input.cancelPaste()
+            }
+            await task?.value
+            input.cancelPaste()
+            input.releaseAll()
+            XCTAssertEqual(notices, 1, reason)
+            XCTAssertEqual(try typed(Array(events.prefix(2))), "Q")
+            XCTAssertFalse(events.contains(.key(RemoteKey(0x0D), down: true, modifiers: 0)))
+            if reason == "key" { XCTAssertEqual(try typed(events), "Qx") }
+        }
+    }
+
+    func testLiteralPasteIsBoundToCaptureAndOriginalStream() async throws {
         let input = recordingInput()
-        XCTAssertFalse(input.sendClipboardText("fixture"))
+        input.onClipboardTextInterrupted = { XCTFail("No notice after session closure") }
+        XCTAssertFalse(input.sendClipboardText("x"))
         input.beginCapture(session: 0)
-        XCTAssertFalse(input.sendClipboardText("fixture"))
-        input.beginCapture(session: 404)
+        XCTAssertFalse(input.sendClipboardText("x"))
+        capture(input)
         let down = try key(kVK_ANSI_V, .keyDown, .command)
         _ = input.keyboard(down, terminal: false) { _ in
             input.releaseAll()
-            input.beginCapture(session: 404)
+            input.beginCapture()
             XCTAssertFalse(input.sendClipboardText("interrupted"))
             return false
         }
         XCTAssertTrue(events.isEmpty)
-        XCTAssertTrue(input.sendClipboardText("fixture"))
+        XCTAssertTrue(input.sendClipboardText("A\n"))
+        let pending = input.pasteTask
         input.releaseAll()
         XCTAssertFalse(input.sendClipboardText("released"))
-        input.beginCapture(session: 405)
-        XCTAssertFalse(input.sendClipboardText("different connection"))
-        XCTAssertEqual(events, [.text(session: 404, utf8: Data("fixture".utf8))])
+        input.beginCapture()
+        XCTAssertTrue(input.sendClipboardText("B\n"))
+        let second = input.pasteTask
+        DLSetTextSender(nil)
+        DLSetTextSender { _, _ in XCTFail("Unexpected Unicode packet"); return -1 }
+        await pending?.value
+        await second?.value
+        XCTAssertFalse(input.sendClipboardText("stale"))
+        input.beginCapture()
+        XCTAssertFalse(input.sendClipboardText("new session"))
+        XCTAssertEqual(try typed(events), "AB")
     }
 }

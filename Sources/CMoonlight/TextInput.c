@@ -22,6 +22,14 @@ uint64_t DLCurrentTextSession(void) {
     return current;
 }
 
+bool DLWithTextSession(uint64_t session, void (^ __attribute__((noescape)) enqueueKeys)(void)) {
+    pthread_mutex_lock(&lock);
+    bool active = enqueue && generation == session && enqueueKeys;
+    if (active) enqueueKeys();
+    pthread_mutex_unlock(&lock);
+    return active;
+}
+
 bool DLQueueText(uint64_t session, const char *bytes, unsigned int length) {
     if (!session || !bytes || !length || length > 32768) return false;
     pthread_mutex_lock(&lock);

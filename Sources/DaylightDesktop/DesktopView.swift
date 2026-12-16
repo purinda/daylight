@@ -21,11 +21,18 @@ public final class DesktopView: NSView, Sendable {
 
     public override var isFlipped: Bool { true }
     public override var acceptsFirstResponder: Bool { inputEnabled }
-    public var terminalProfile = false
+    public var terminalProfile = false {
+        didSet { if oldValue != terminalProfile { remote.cancelPaste() } }
+    }
     public var onReleaseInput: (() -> Void)?
     /// Called on plain Command-C (false) or Command-V (true). Return true to
     /// consume the gesture, or false to keep the normal Linux-only shortcut.
     public var onClipboardShortcut: ((Bool) -> Bool)?
+    /// A previously accepted paste stopped partway through this session.
+    public var onClipboardTextInterrupted: (() -> Void)? {
+        get { remote.onClipboardTextInterrupted }
+        set { remote.onClipboardTextInterrupted = newValue }
+    }
     public var frameSize: CGSize { decoder.latest?.size ?? .zero }
     public var presentedFPS: Int { stopped ? 0 : presenter?.fps ?? 0 }
 
@@ -122,6 +129,7 @@ public final class DesktopView: NSView, Sendable {
         stopped = true
         onReleaseInput = nil
         onClipboardShortcut = nil
+        onClipboardTextInterrupted = nil
         stopObserving()
         presenter?.layer.removeFromSuperlayer()
         decoder.shutdown()
@@ -136,8 +144,14 @@ public final class DesktopView: NSView, Sendable {
                 remote.beginCapture()
                 // Intercept before performKeyEquivalent and menu dispatch. A consumed
                 // event must never also trigger a local copy or paste.
-                monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) {
+                let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+                monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged, clicks]) {
                     [weak self] event in
+                    // Clicking the overlay can change focus without reaching pointer(_:).
+                    if event.type == .leftMouseDown || event.type == .rightMouseDown || event.type == .otherMouseDown {
+                        self?.remote.cancelPaste()
+                        return event
+                    }
                     guard let self, self.captures(event) else { return event }
                     switch self.remote.keyboard(event, terminal: self.terminalProfile,
                                                 onClipboardShortcut: self.onClipboardShortcut) {
@@ -167,11 +181,11 @@ public final class DesktopView: NSView, Sendable {
         return remote.sendClipboardShortcut(paste: paste, terminal: terminalProfile)
     }
 
-    /// Queue the confirmed text once on the captured stream. Success means
-    /// Moonlight accepted the bytes, not that the Linux app inserted them.
+    /// Start typing confirmed ASCII on a US host layout. A true result
+    /// means the first key was accepted. Remaining keys are paced.
     public func sendClipboardText(_ text: String) -> Bool {
         guard hasInputFocus else { return false }
-        return remote.sendClipboardText(text)
+        return remote.sendClipboardText(text) { [weak self] in self?.hasInputFocus == true }
     }
 
     private func relinquish() {

@@ -4,7 +4,6 @@ import CMoonlight
 
 enum RemoteEvent: Equatable {
     case key(RemoteKey, down: Bool, modifiers: CChar)
-    case text(session: UInt64, utf8: Data)
     case move(PointerPosition)
     case button(Int32, down: Bool)
     case vertical(Int16)
@@ -17,10 +16,6 @@ enum RemoteEvent: Equatable {
             // The high bit marks a normalized Win32 key in the GameStream protocol.
             return LiSendKeyboardEvent(key.vk | Int16.min, CChar(down ? KEY_ACTION_DOWN : KEY_ACTION_UP),
                                        modifiers | (key.extended ? CChar(MODIFIER_EXTENDED) : 0)) == 0
-        case let .text(session, utf8):
-            return utf8.withUnsafeBytes { bytes in
-                DLQueueText(session, bytes.bindMemory(to: CChar.self).baseAddress, UInt32(bytes.count))
-            }
         case let .move(p):
             return LiSendMousePositionEvent(p.x, p.y, p.width, p.height) == 0
         case let .button(button, down):
@@ -42,6 +37,10 @@ final class RemoteInput {
     private var consumedShortcuts: Set<Int> = []
     private var textSession: UInt64?
     private var textCaptured = false
+    private(set) var pasteTask: Task<Void, Never>?
+    var onClipboardTextInterrupted: (() -> Void)?
+    private var pendingKeyUp: RemoteEvent?
+    private(set) var releaseTask: Task<Void, Never>?
     private let enqueue: @MainActor (RemoteEvent) -> Bool
     private var bindings: [Int: [RemoteKey]] = [:]
     private var keys: [RemoteKey] = []
@@ -58,6 +57,7 @@ final class RemoteInput {
 
     func beginCapture(session: UInt64 = DLCurrentTextSession()) {
         // Each view belongs to one connection attempt, even across focus changes.
+        cancelPaste(notify: false)
         if textSession == nil, session != 0 { textSession = session }
         textCaptured = textSession == session
     }
@@ -67,6 +67,11 @@ final class RemoteInput {
         let flags = event.modifierFlags
         switch event.type {
         case .flagsChanged:
+            // Releasing the Command used for ⌘V must let the paste finish.
+            if (code != kVK_Command && code != kVK_RightCommand) || flags.contains(.command) {
+                cancelPaste()
+            }
+            guard finishKeyUp() else { return .local }
             if code == kVK_Command || code == kVK_RightCommand {
                 // AppKit may suppress key-up while Command is held.
                 if !flags.contains(.command) {
@@ -92,14 +97,16 @@ final class RemoteInput {
             release(code)
             return .remote
         case .keyDown:
+            if event.isARepeat, consumedShortcuts.contains(code) { return .remote }
+            cancelPaste()
             if code == kVK_Escape, flags.contains([.control, .option]), !flags.contains(.command) {
                 return .release
             }
-            if event.isARepeat, consumedShortcuts.contains(code) { return .remote }
             // AppKit can omit a Command key equivalent's key-up. A fresh
             // physical down always starts a new gesture.
             if !event.isARepeat, clipboardDecision == .idle { consumedShortcuts.remove(code) }
             guard let chord = RemoteKey.chord(code, flags: flags, terminal: terminal) else { return .local }
+            guard finishKeyUp() else { return .remote }
             // Sunshine handles repeat. Don't resurrect a key held through a focus change.
             guard !event.isARepeat, bindings[code] == nil else { return .remote }
             if (code == kVK_ANSI_C || code == kVK_ANSI_V),
@@ -137,27 +144,77 @@ final class RemoteInput {
         return perform()
     }
 
-    func sendClipboardText(_ text: String) -> Bool {
-        deliverClipboard {
-            // Linux may synthesize Ctrl+Shift+U for each scalar. Do not race
-            // physically held keys, and never synthesize a second shortcut.
-            guard textCaptured, let textSession, keys.isEmpty, bindings.isEmpty,
-                  !text.isEmpty, text.utf8.count <= 32 * 1024 else { return false }
-            for scalar in text.unicodeScalars {
-                switch scalar.value {
-                case 9, 10, 13: continue
-                case 0...31, 127...159: return false
-                default: continue
-                }
-            }
-            // One queue entry. The pinned core copies these bytes and splits
-            // them into scalar-aligned packets on its own input worker.
-            return send(.text(session: textSession, utf8: Data(text.utf8)))
+    func cancelPaste(notify: Bool = true) {
+        guard let task = pasteTask else { return }
+        pasteTask = nil
+        task.cancel()
+        if notify, textCaptured, textSession == DLCurrentTextSession() {
+            onClipboardTextInterrupted?()
         }
     }
 
+    func sendClipboardText(_ text: String, focused: @escaping @MainActor () -> Bool = { true }) -> Bool {
+        deliverClipboard {
+            guard textCaptured, let textSession, pasteTask == nil, pendingKeyUp == nil,
+                  keys.isEmpty, bindings.isEmpty, buttons.isEmpty,
+                  let strokes = PasteKey.sequence(text), let first = strokes.first,
+                  focused(), typeKey(first, session: textSession) else { return false }
+            guard strokes.count > 1 else { return true }
+
+            // Moonlight queues at most 150 packets. Pace complete pairs on
+            // the input actor and leave no key held across a suspension.
+            pasteTask = Task { [weak self] in
+                for stroke in strokes.dropFirst() {
+                    do { try await Task.sleep(for: .milliseconds(2)) } catch { return }
+                    guard !Task.isCancelled, let self else { return }
+                    guard self.textCaptured, focused(), self.typeKey(stroke, session: textSession) else {
+                        self.cancelPaste()
+                        return
+                    }
+                }
+                self?.pasteTask = nil
+            }
+            return true
+        }
+    }
+
+    private func typeKey(_ stroke: PasteKey, session: UInt64) -> Bool {
+        let up = RemoteEvent.key(stroke.key, down: false, modifiers: 0)
+        var accepted = false
+        _ = DLWithTextSession(session) {
+            guard self.send(.key(stroke.key, down: true, modifiers: stroke.modifiers)) else { return }
+            accepted = self.send(up)
+            if !accepted { self.pendingKeyUp = up }
+        }
+        // A rejected release stops this paste. Only retry that release, even
+        // after blur, and only for the original connection.
+        if !finishKeyUp(), releaseTask == nil {
+            releaseTask = Task { [weak self] in
+                var delay = 2
+                repeat {
+                    do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                    delay = min(delay * 2, 64)
+                } while self?.finishKeyUp() == false
+                self?.releaseTask = nil
+            }
+        }
+        return accepted
+    }
+
+    private func finishKeyUp() -> Bool {
+        guard let up = pendingKeyUp, let textSession else { return true }
+        let active = DLWithTextSession(textSession) {
+            if self.send(up) { self.pendingKeyUp = nil }
+        }
+        if !active { pendingKeyUp = nil }
+        return pendingKeyUp == nil
+    }
+
     func sendClipboardShortcut(paste: Bool, terminal: Bool) -> Bool {
-        deliverClipboard { sendChord(paste: paste, terminal: terminal) }
+        deliverClipboard {
+            cancelPaste()
+            return finishKeyUp() && sendChord(paste: paste, terminal: terminal)
+        }
     }
 
     private func sendChord(paste: Bool, terminal: Bool) -> Bool {
@@ -234,6 +291,7 @@ final class RemoteInput {
             }
             switch event.type {
             case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+                cancelPaste()
                 guard let position = viewport.position(point), buttons.insert(button).inserted else { return }
                 send(.move(position))
                 send(.button(button, down: true))
@@ -268,6 +326,8 @@ final class RemoteInput {
     }
 
     func releaseAll() {
+        cancelPaste(notify: false)
+        _ = finishKeyUp()
         textCaptured = false
         if clipboardDecision == .deciding { clipboardDecision = .handled }
         consumedShortcuts.removeAll()

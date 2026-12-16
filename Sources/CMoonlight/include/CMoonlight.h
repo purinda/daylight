@@ -18,6 +18,10 @@ void DLSetTextSender(DLTextSender sender);
 uint64_t DLCurrentTextSession(void);
 bool DLQueueText(uint64_t session, const char *bytes, unsigned int length);
 
+// Hold the active session through one synchronous key press/release pair.
+// The block may only enqueue input. Never wait or call into stream lifecycle.
+bool DLWithTextSession(uint64_t session, void (^ __attribute__((noescape)) enqueueKeys)(void));
+
 // Single-producer Opus decoder and single-consumer 48 kHz stereo PCM queue.
 // Independent of the output device so the media path can be tested offline.
 typedef struct DLPlayback DLPlayback;
