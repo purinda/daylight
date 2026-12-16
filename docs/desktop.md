@@ -100,12 +100,23 @@ already lost to scaling or compression. Click the picture to recapture input.
 
 Windowed resizing locks to the decoded picture once known.
 The window adjusts to changes in aspect ratio and available display space.
-Click the handle to reveal controls or drag it to move the window.
-Fullscreen uses the available screen and fits the entire picture with
-bars as needed. Hover over the handle or approach the top of the picture
-to show controls. The overlay leaves video geometry unchanged and hides
-after the pointer leaves and menus and panels close. The macOS menu bar
-may also appear. After fullscreen exit, Daylight reapplies the current
+Fullscreen fits the entire picture with black bars as needed.
+
+**Session controls in unreleased builds.** Click the light tab at the top
+centre or rest the pointer on it for half a second. The tab pulls down and
+buttons appear on either side. Moving away early cancels the reveal.
+You can resize a remote window along the rest of the top edge and drag
+across the tab without opening the controls. Drag the tab itself to move
+the Daylight window when outside fullscreen.
+
+On narrow windows, use **…** for the keyboard profile, input, statistics,
+fullscreen and disconnect. Menus and panels keep the controls open.
+After you leave the controls and close any panels, they hide after 450 ms.
+Reduce Motion skips the animation. Video size and position stay the same.
+Daylight **1.2.0** still shows a full-width bar when you approach the top
+edge. The macOS menu bar may also appear.
+
+After fullscreen exit, Daylight reapplies the current
 video aspect ratio or restores the picker’s geometry if the session ended.
 Focus loss or a Space switch releases input and cancels pending transfers.
 Click the picture to recapture. Sleep or disconnect ends clipboard sharing.

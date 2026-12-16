@@ -24,7 +24,7 @@ struct ClipboardGlyph: View {
     let state: ClipboardAvailability
 
     var body: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 2) {
             Image(systemName: "clipboard").font(.system(size: 14, weight: .medium))
             VStack(spacing: 0) {
                 arrow(active: state.canSend)
@@ -37,7 +37,7 @@ struct ClipboardGlyph: View {
                 Image(systemName: "clock").font(.system(size: 10))
             }
         }
-        .padding(.horizontal, 5).frame(height: 24)
+        .frame(width: 46, height: 24)
     }
 
     private func arrow(active: Bool) -> some View {

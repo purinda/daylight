@@ -112,9 +112,12 @@ addresses never silently replace entries.
    paired computer and launch or resume Desktop. If another application
    is running, finish it in Sunshine first.
 4. Type in a blank document on the remote desktop, move the pointer,
-   scroll and check stereo playback. Click the handle or hover near the
-   top edge to reveal controls without resizing the stream. Drag the handle
-   to move the window. Resizing follows the shape of the received video.
+   scroll and check stereo playback. Click the handle at the top centre to
+   show session controls. Drag it to move the window. In **1.2.0**, hovering
+   near the top edge also opens the bar. In **unreleased builds**, rest the
+   pointer on the handle for half a second to open the compact controls.
+   The rest of the edge stays available for resizing remote windows.
+   Resizing follows the shape of the received video.
    Fullscreen fits the whole picture, adding black bars if needed.
 5. The keyboard menu selects **Editor** for Ctrl shortcuts or
    **Terminal** for Ctrl+Shift+C/V. Physical Ctrl+C can interrupt a process.
@@ -254,7 +257,7 @@ through Add, server lookup, saving, reopening and forgetting.
 
 ## Mockups and plans
 
-Try the [session controls mockup](docs/mockups/session-controls/index.html)
+Try the [earlier session controls mockup](docs/mockups/session-controls/index.html)
 to explore the handle, keyboard menu and clipboard directions offline.
 
 The [original prototype](docs/mockups/index.html) illustrates the design

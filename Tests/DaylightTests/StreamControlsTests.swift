@@ -102,6 +102,32 @@ final class StreamControlsTests: XCTestCase {
         XCTAssertFalse(fixture.window.isVisible)
     }
 
+    func testWindowDragUsesOriginalPressAndSuppressesHoverAndClick() async throws {
+        let fixture = await PointerFixture.make()
+        try fixture.send()
+        let press = try fixture.event(.leftMouseDown)
+        fixture.grip.mouseDown(with: press)
+        fixture.grip.mouseDragged(with: try fixture.event(.leftMouseDragged, x: 401))
+        XCTAssertNil(fixture.dragPress)
+        fixture.grip.mouseDragged(with: try fixture.event(.leftMouseDragged, x: 405))
+        XCTAssertTrue(fixture.dragPress === press)
+        fixture.grip.mouseUp(with: try fixture.event(.leftMouseUp))
+        try await Task.sleep(for: .milliseconds(110))
+        XCTAssertEqual(fixture.controls.phase, .hidden)
+        XCTAssertFalse(fixture.window.isVisible)
+    }
+
+    func testFocusKeepsKeyboardActionsAvailableUntilFocusLeaves() async throws {
+        let controls = StreamControls(grace: .milliseconds(15))
+        controls.hold(.focus, true)
+        controls.reveal()
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertTrue(controls.revealed)
+        controls.hold(.focus, false)
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertFalse(controls.revealed)
+    }
+
     func testClickIsDistinctFromDraggingAcrossDisplaysOrInFullScreen() {
         var gesture = HandleGesture()
         gesture.begin(at: .zero)
@@ -204,8 +230,8 @@ final class StreamControlsTests: XCTestCase {
     func testCameraInsetUsesRealGripAndRouteToToolbar() async throws {
         let fixture = await PointerFixture.make()
         let controls = fixture.controls
-        controls.update(fullScreen: true, inset: 60, handleInset: 38)
-        XCTAssertEqual(controls.handleInset, 38)
+        controls.update(fullScreen: true, inset: 38)
+        XCTAssertEqual(controls.topInset, 38)
         fixture.grip.frame.origin.y -= 38
         for y: CGFloat in [1, 37, 59, 68] {
             try fixture.send(y: y)
@@ -216,18 +242,18 @@ final class StreamControlsTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(110))
         XCTAssertTrue(controls.revealed)
         let bar = ControlBackdrop.Backdrop(controls: controls, handle: false)
-        bar.frame = CGRect(x: 0, y: 408, width: 800, height: 32)
+        bar.frame = CGRect(x: 242, y: 430, width: 316, height: 32)
         fixture.window.contentView?.addSubview(bar)
-        for y: CGFloat in [59, 73, 90] {
-            try fixture.send(y: y)
+        for point in [CGPoint(x: 400, y: 59), CGPoint(x: 248, y: 54), CGPoint(x: 551, y: 64)] {
+            try fixture.send(x: point.x, y: point.y)
             try await Task.sleep(for: .milliseconds(75))
             XCTAssertTrue(controls.revealed)
         }
         try fixture.send(y: 126)
         try await Task.sleep(for: .milliseconds(75))
         XCTAssertFalse(controls.revealed)
-        controls.update(fullScreen: true, inset: 34)
-        XCTAssertEqual(controls.handleInset, 0)
+        controls.update(fullScreen: true, inset: 0)
+        XCTAssertEqual(controls.topInset, 0)
     }
 }
 
@@ -237,8 +263,11 @@ final class StreamControlsTests: XCTestCase {
 private final class PointerFixture {
     private final class Window: NSWindow {
         override var isKeyWindow: Bool { true }
+        var dragPress: NSEvent?
+        override func performDrag(with event: NSEvent) { dragPress = event }
     }
 
+    var dragPress: NSEvent? { (window as? Window)?.dragPress }
     let controls: StreamControls
     let observer: StreamWindowObserver.Observer
     let window: NSWindow

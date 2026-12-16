@@ -1082,3 +1082,15 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(ready.inbound, ready.outbound)
     }
 }
+
+/// Use the in-memory host, input surface and stream for native control tests.
+@MainActor
+func playingSession(for computer: SavedComputer, clipboard: any ClipboardLink) async -> SessionModel {
+    let stream = TestStream()
+    let client = TestHosts(requests: [stream.prepare(.success)])
+    let session = SessionModel(client: client, clipboard: clipboard) { TestSurface(stream) }
+    await session.refreshPairing(for: computer)
+    session.connect(computer)
+    await session.operation?.value
+    return session
+}

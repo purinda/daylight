@@ -4,20 +4,17 @@ import SwiftUI
 /// Windowed and fullscreen sessions share the same overlay. It reserves no video space.
 @MainActor
 final class StreamControls: ObservableObject {
-    enum Hold: Hashable { case menu, sheet, popover, sharpening, handle }
+    enum Hold: Hashable { case menu, sheet, popover, sharpening, handle, focus }
     enum Phase { case hidden, hovering, revealed }
     enum Target { case outside, handle, controls }
     static let height: CGFloat = 32
     static let handleHeight: CGFloat = 20
     static let handleWidth: CGFloat = 64
     nonisolated static let minimumWidth: CGFloat = 490
-    // Leave the centre grip clear even with the Terminal label and SSH warning.
-    static let compactBelow: CGFloat = 800
     @Published private(set) var fullScreen = false
     @Published private(set) var phase = Phase.hidden
     var revealed: Bool { phase == .revealed }
     @Published private(set) var topInset: CGFloat = 0
-    @Published private(set) var handleInset: CGFloat = 0
     private var holds: Set<Hold> = []
     fileprivate let targets = StreamControlTargets()
     private var active = true
@@ -36,14 +33,12 @@ final class StreamControls: ObservableObject {
         if !active { reset() }
     }
 
-    func update(fullScreen: Bool, inset: CGFloat, handleInset: CGFloat = 0) {
+    func update(fullScreen: Bool, inset: CGFloat) {
         let offset = fullScreen ? inset : 0
-        let handle = fullScreen ? handleInset : 0
-        guard self.fullScreen != fullScreen || topInset != offset || self.handleInset != handle else { return }
+        guard self.fullScreen != fullScreen || topInset != offset else { return }
         reset()
         self.fullScreen = fullScreen
         topInset = offset
-        self.handleInset = handle
     }
 
     func reset() {
@@ -65,7 +60,7 @@ final class StreamControls: ObservableObject {
         target = next
         if revealed {
             scheduleHide()
-        } else if next == .handle && holds.isEmpty {
+        } else if next == .handle && holds.isSubset(of: [.focus]) {
             phase = .hovering
             pending = Task { [weak self, dwell] in
                 do { try await Task.sleep(for: dwell) } catch { return }
@@ -81,7 +76,7 @@ final class StreamControls: ObservableObject {
     func hold(_ reason: Hold, _ active: Bool) {
         if active { holds.insert(reason) } else { holds.remove(reason) }
         if revealed { scheduleHide() }
-        else if active { pointer(.outside) }
+        else if active && reason != .focus { pointer(.outside) }
     }
 
     fileprivate var handlePressed: Bool { holds.contains(.handle) }
@@ -109,8 +104,7 @@ private final class StreamControlTargets {
         let grip = handle.convert(handle.bounds, to: nil)
         if NSMouseInRect(point, grip, false) { return .handle }
         guard revealed, let toolbar, toolbar.window === window else { return .outside }
-        // The existing fullscreen bar can be below the grip. Keep that route
-        // and the native window buttons available only after activation.
+        // Keep the path to the native window buttons open only after activation.
         let bar = toolbar.convert(toolbar.bounds, to: nil)
         var route = grip.union(bar)
         if route.contains(point) { return .controls }
@@ -207,9 +201,7 @@ struct StreamWindowObserver: NSViewRepresentable {
             let safe = screen?.safeAreaInsets.top ?? 0
             // Some Spaces already place the window below the camera housing.
             let gap = max(0, (screen?.frame.maxY ?? window.frame.maxY) - window.frame.maxY)
-            let handle = max(0, safe - gap)
-            controls.update(fullScreen: window.styleMask.contains(.fullScreen),
-                            inset: max(34, handle + 22), handleInset: handle)
+            controls.update(fullScreen: window.styleMask.contains(.fullScreen), inset: max(0, safe - gap))
             syncButtons()
         }
 
@@ -300,13 +292,15 @@ struct HandleGesture {
 struct ControlBackdrop: NSViewRepresentable {
     let controls: StreamControls
     var handle = false
+    var interactive = true
 
     func makeNSView(context: Context) -> Backdrop { Backdrop(controls: controls, handle: handle) }
-    func updateNSView(_ nsView: Backdrop, context: Context) {}
+    func updateNSView(_ nsView: Backdrop, context: Context) { nsView.interactive = interactive }
 
     final class Backdrop: NSView {
         private let controls: StreamControls
         private let handle: Bool
+        var interactive = true
         private var gesture = HandleGesture()
         private var press: NSEvent?
 
@@ -330,6 +324,10 @@ struct ControlBackdrop: NSViewRepresentable {
         @available(*, unavailable)
         required init?(coder: NSCoder) { fatalError() }
 
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            interactive ? super.hitTest(point) : nil
+        }
+
         override func accessibilityPerformPress() -> Bool {
             guard handle else { return false }
             controls.reveal()
@@ -337,11 +335,14 @@ struct ControlBackdrop: NSViewRepresentable {
         }
 
         private var cursor: NSCursor { handle && !controls.fullScreen ? .openHand : .arrow }
-        override func resetCursorRects() { addCursorRect(bounds, cursor: cursor) }
-        override func cursorUpdate(with event: NSEvent) { cursor.set() }
-        override func mouseEntered(with event: NSEvent) { cursor.set() }
+        override func resetCursorRects() {
+            if interactive { addCursorRect(bounds, cursor: cursor) }
+        }
+        override func cursorUpdate(with event: NSEvent) { if interactive { cursor.set() } }
+        override func mouseEntered(with event: NSEvent) { if interactive { cursor.set() } }
         override var mouseDownCanMoveWindow: Bool { false }
         override func mouseDown(with event: NSEvent) {
+            guard handle else { return }
             press = event
             gesture.begin(at: event.locationInWindow)
             controls.hold(.handle, true)
@@ -363,7 +364,7 @@ struct ControlBackdrop: NSViewRepresentable {
             guard controls.handlePressed else { return }
             controls.hold(.handle, false)
             _ = gesture.drag(to: event.locationInWindow, fullScreen: controls.fullScreen)
-            if gesture.end() == .expand && handle {
+            if gesture.end() == .expand {
                 controls.reveal()
                 if bounds.contains(convert(event.locationInWindow, from: nil)) { controls.pointer(.handle) }
             }
