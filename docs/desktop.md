@@ -38,6 +38,44 @@ with local composition and one committed string sent through host text input.
 Check accented text, emoji and an IME in real apps before offering it. Never
 send both the composing keystrokes and the committed text.
 
+## Picture settings
+
+In 1.2.0 select a saved computer and click the size next to **Picture**.
+The summary shows the requested pixels, frame rate and video budget.
+Daylight remembers the resolution, bitrate choice, codec preference and
+sharpening for that computer. **Forget Computer** clears them.
+
+| Stream at 60 fps | Starting automatic bitrate |
+| --- | ---: |
+| 720p · 1280 × 720 | 10 Mbps |
+| 1080p · 1920 × 1080 (default) | 20 Mbps |
+| 1440p · 2560 × 1440 | 40 Mbps |
+| 4K · 3840 × 2160 | 80 Mbps |
+
+For crisp text, start with the pixel dimensions of the desktop Sunshine
+captures. If the host uses 3440 × 1440, select **Custom** and enter those
+numbers. Each dimension must be even and between 2 and 4096 pixels. The
+host encoder may have tighter limits. **Match Mac Display** follows the
+picker’s screen in backing pixels, fitting larger screens proportionally
+within 4096 pixels per axis. Check the requested size before connecting.
+Daylight does not change the host display. **Statistics** shows the
+received size, which can differ from the request.
+
+**Automatic** estimates the initial bitrate from the pixel count. Sustained
+delivery problems can lower the next request by 20 percentage points of
+the starting budget. A healthy, busy stream can raise it by 5 points.
+Short or idle sessions with insufficient evidence leave it alone. Daylight
+keeps adjustments between 40% and 125%, with an automatic range of
+1–100 Mbps. It remembers up to 12 recent sizes per computer and ignores
+adjustments after 14 days. **Manual** accepts whole numbers from 5 to
+150 Mbps and leaves automatic history alone. Neither setting changes
+the network request during a stream.
+
+**Sharpening** adjusts edges on the Mac after scaling. Use the toolbar’s
+sliders button to compare 25% with Off on a stationary page. Reduce the
+amount if thin strokes look harsh. Sharpening cannot recover details
+already lost to scaling or compression. Click the picture to recapture input.
+
 ## Pointer and picture
 
 - Default to an absolute pointer. Map AppKit points through the visible video

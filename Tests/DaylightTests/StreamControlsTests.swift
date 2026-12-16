@@ -113,6 +113,20 @@ final class StreamControlsTests: XCTestCase {
         XCTAssertFalse(strip.acceptsFirstResponder)
     }
 
+    func testClipboardAndSharpeningHoldToolbarIndependently() async throws {
+        let controls = StreamControls(grace: .milliseconds(12))
+        controls.pointer(distance: 1)
+        controls.hold(.popover, true)
+        controls.hold(.sharpening, true)
+        controls.pointer(distance: nil)
+        controls.hold(.popover, false)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(controls.revealed)
+        controls.hold(.sharpening, false)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(controls.revealed)
+    }
+
     func testFullScreenTriggerCoversCameraInsetAndPathToControls() async throws {
         let controls = StreamControls(grace: .milliseconds(20))
         controls.update(fullScreen: true, inset: 60, handleInset: 38)

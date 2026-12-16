@@ -37,8 +37,7 @@ final class SessionModel: ObservableObject {
             preferences?.set(sunshinePaste, forKey: Self.pasteKey)
         }
     }
-    @Published var mode = DesktopMode.fullHD
-    @Published var preferHEVC = true
+    @Published private(set) var video: VideoPreferences
     @Published var failure: Failure?
     @Published var terminal = false {
         didSet {
@@ -59,6 +58,7 @@ final class SessionModel: ObservableObject {
     private let makeSurface: @MainActor () -> any SessionSurface
     private let worker = DispatchQueue(label: "app.daylight.stream", qos: .userInitiated)
     private var control: (any StreamControl)?
+    private var playingMode: DesktopMode?
     private var powerEvents: AnyCancellable?
     private var statusRequest: UUID?
     private var attempt: UUID?
@@ -79,6 +79,7 @@ final class SessionModel: ObservableObject {
         self.clipboard = clipboard
         self.preferences = preferences
         clipboardAccounts = ClipboardPreferences(preferences)
+        video = VideoPreferences(preferences)
         sunshinePaste = preferences?.object(forKey: Self.pasteKey) as? Bool ?? true
         self.makeSurface = makeSurface
         // Observe before a desktop surface exists. Sleep can race pairing,
@@ -150,6 +151,7 @@ final class SessionModel: ObservableObject {
                 clipboardAccounts[computer] = nil
                 pairing[computer.id] = false
                 try library.forget(computer)
+                video.remove(computer)
                 pairing.removeValue(forKey: computer.id)
             } catch {
                 report("Couldn’t forget \(computer.name)", error)
@@ -157,17 +159,34 @@ final class SessionModel: ObservableObject {
         }
     }
 
-    func connect(_ computer: SavedComputer) {
+    func saveVideo(_ settings: VideoSettings, for computer: SavedComputer) {
+        guard !busy else { return }
+        video[computer] = settings
+    }
+
+    func setSharpening(_ percent: Int, for computer: SavedComputer) {
+        guard phase == .playing, host == computer, (0...100).contains(percent),
+              video[computer].sharpeningPercent != percent else { return }
+        surface?.sharpening = Double(percent) / 100
+        video[computer].sharpeningPercent = percent
+    }
+
+    func connect(_ computer: SavedComputer, displayPixels: CGSize = .zero) {
         guard !busy, pairing[computer.id] == true else { return }
+        guard let requested = video.mode(for: computer, displayPixels: displayPixels) else {
+            failure = Failure(title: "Choose a resolution",
+                              message: "The display size is unavailable. Choose another resolution in Picture settings.")
+            return
+        }
+        let settings = video[computer]
         let id = begin(.launching, computer)
-        let requested = mode
-        let automaticCodec = preferHEVC
         operation = Task { [self] in
             do {
                 try Task.checkCancellation()
-                let stream = try await client.prepare(computer, mode: requested, preferHEVC: automaticCodec)
+                let stream = try await client.prepare(computer, mode: requested, preferHEVC: settings.preferHEVC)
                 try Task.checkCancellation()
                 let view = makeSurface()
+                view.sharpening = Double(settings.sharpeningPercent) / 100
                 view.terminalProfile = terminal
                 view.onReleaseInput = { [weak self] in
                     guard let self, self.attempt == id else { return }
@@ -198,6 +217,7 @@ final class SessionModel: ObservableObject {
             if Task.isCancelled {
                 await stopStream()
             } else {
+                playingMode = requested
                 phase = .playing
                 operation = nil
                 captureInput()
@@ -376,6 +396,11 @@ final class SessionModel: ObservableObject {
                     done.resume()
                 }
             }
+            // The transport retains its final evidence once all callbacks have
+            // stopped. Cancelled starts and manual sessions never train Auto.
+            if let host, let mode = playingMode, mode.automaticPercent != nil {
+                video.record(control.bitrateAdjustmentPercent, for: host, mode: mode)
+            }
         }
         finish()
     }
@@ -392,6 +417,7 @@ final class SessionModel: ObservableObject {
 
     private func finish() {
         attempt = nil
+        playingMode = nil
         surface?.onReleaseInput = nil
         surface?.onClipboardShortcut = nil
         surface?.onClipboardTextInterrupted = nil

@@ -17,6 +17,12 @@ private final class TestStream: StreamControl, @unchecked Sendable {
     private let interrupted = DispatchSemaphore(value: 0)
     var events: [String] { lock.withLock { history } }
     var estimatedRTT: Int? { 12 }
+    let delta: Int
+    init(delta: Int = 0) { self.delta = delta }
+    var bitrateAdjustmentPercent: Int {
+        XCTAssertEqual(events.last, "stop")
+        return delta
+    }
 
     func record(_ event: String) { lock.withLock { history.append(event) } }
 
@@ -61,6 +67,7 @@ private final class TestSurface: SessionSurface {
         }
     }
     var terminalProfile = false
+    var sharpening = 0.0
     var onReleaseInput: (() -> Void)?
     var onClipboardShortcut: ((Bool) -> Bool)?
     var onClipboardTextInterrupted: (() -> Void)?
@@ -219,7 +226,7 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(model.host, saved)
         XCTAssertNil(model.failure)
         let modes = await client.modes
-        XCTAssertEqual(modes, [.fullHD])
+        XCTAssertEqual(modes, [DesktopMode(width: 1920, height: 1080, bitrateKbps: 20_000, automaticPercent: 100)])
         model.disconnect()
         await model.operation?.value
         XCTAssertEqual(try Data(contentsOf: file), bytes)
@@ -311,7 +318,7 @@ final class SessionTests: XCTestCase {
         let deadline = ContinuousClock.now + .seconds(2)
         while await hosts.modes.isEmpty, ContinuousClock.now < deadline { await Task.yield() }
         let modes = await hosts.modes
-        XCTAssertEqual(modes, [.fullHD])
+        XCTAssertEqual(modes, [DesktopMode(width: 1920, height: 1080, bitrateKbps: 20_000, automaticPercent: 100)])
         model.disconnect()
         await hosts.finishLaunch()
         await model.operation?.value
@@ -327,12 +334,12 @@ final class SessionTests: XCTestCase {
         let surface = TestSurface(stream)
         let model = SessionModel(client: hosts) { surface }
         await model.refreshPairing(for: host)
-        model.mode = .hd
+        model.saveVideo(VideoSettings(resolution: .hd), for: host)
         model.connect(host)
         model.connect(host)
         await model.operation?.value
         let modes = await hosts.modes
-        XCTAssertEqual(modes, [.hd])
+        XCTAssertEqual(modes, [DesktopMode(width: 1280, height: 720, bitrateKbps: 10_000, automaticPercent: 100)])
         XCTAssertEqual(model.phase, .playing)
         XCTAssertEqual(model.roundTrip, 12)
         XCTAssertTrue(surface.inputEnabled)
@@ -440,7 +447,7 @@ final class SessionTests: XCTestCase {
         XCTAssertFalse(session.captured)
         XCTAssertEqual(session.phase, .idle)
         center.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
-        session.preferHEVC = false
+        session.saveVideo(VideoSettings(preferHEVC: false), for: host)
         session.connect(host)
         let retryDeadline = ContinuousClock.now + .seconds(3)
         while await hosts.modes.count < 2, ContinuousClock.now < retryDeadline { await Task.yield() }
@@ -579,9 +586,11 @@ final class SessionTests: XCTestCase {
         let preferences = try isolatedPreferences()
         let denied = SessionModel(client: TestHosts(failForget: true), preferences: preferences)
         denied.saveClipboardAccount(for: host, user: "alex", autoConnect: true)
+        denied.saveVideo(VideoSettings(resolution: .qhd), for: host)
         denied.forget(host, from: library)
         await denied.operation?.value
         XCTAssertNotNil(denied.failure)
+        XCTAssertEqual(VideoPreferences(preferences)[host].resolution, .qhd)
         XCTAssertEqual(ClipboardPreferences(preferences)[host]?.user, "alex")
         XCTAssertEqual(ComputerLibrary(file: file).selected, host)
         let hosts = TestHosts()
@@ -592,6 +601,83 @@ final class SessionTests: XCTestCase {
         XCTAssertFalse(stillPaired)
         XCTAssertNil(ClipboardPreferences(preferences)[host])
         XCTAssertTrue(ComputerLibrary(file: file).computers.isEmpty)
+        XCTAssertEqual(VideoPreferences(preferences)[host], VideoSettings())
+    }
+
+    func testLiveSharpeningAndAutomaticRateUseOnlyTheActiveStream() async throws {
+        let host = try studio(), other = try studio()
+        let preferences = try isolatedPreferences()
+        let first = TestStream(delta: -20), second = TestStream(delta: 5)
+        let hosts = TestHosts(requests: [first.prepare(.success), second.prepare(.success)])
+        let original = TestSurface(first), next = TestSurface(second)
+        var screens = [original, next]
+        let model = SessionModel(client: hosts, preferences: preferences) { screens.removeFirst() }
+        model.saveVideo(VideoSettings(resolution: .matchDisplay, preferHEVC: false), for: host)
+        await model.refreshPairing(for: host)
+        model.connect(host) // Missing display must fail before launching the host.
+        XCTAssertNil(model.operation)
+        XCTAssertNotNil(model.failure)
+        let pixels = CGSize(width: 3840, height: 2160)
+        model.connect(host, displayPixels: pixels)
+        await model.operation?.value
+        XCTAssertEqual(original.sharpening, 0.25)
+        model.setSharpening(85, for: other)
+        model.setSharpening(-1, for: host)
+        XCTAssertEqual(original.sharpening, 0.25)
+        model.setSharpening(100, for: host)
+        XCTAssertEqual(original.sharpening, 1)
+        model.setSharpening(0, for: host)
+        XCTAssertEqual(original.sharpening, 0)
+        XCTAssertTrue(model.captured)
+        model.saveVideo(VideoSettings(), for: host)
+        XCTAssertEqual(model.video[host].resolution, .matchDisplay)
+        first.end()
+        try await wait { model.phase == .idle }
+        model.disconnect()
+        model.setSharpening(50, for: host)
+        let saved = VideoPreferences(preferences)
+        XCTAssertEqual(saved[host].sharpeningPercent, 0)
+        XCTAssertEqual(saved[other], VideoSettings())
+        XCTAssertEqual(saved.mode(for: host, displayPixels: pixels)?.bitrateKbps, 64_000)
+        model.connect(host, displayPixels: pixels)
+        await model.operation?.value
+        XCTAssertEqual(next.sharpening, 0)
+        let modes = await hosts.modes
+        XCTAssertEqual(modes.map(\.bitrateKbps), [80_000, 64_000])
+        XCTAssertEqual(modes.map(\.dimensions), ["3840 × 2160", "3840 × 2160"])
+        let codecs = await hosts.codecPreferences
+        XCTAssertEqual(codecs, [false, false])
+        model.disconnect()
+        model.disconnect()
+        await model.operation?.value
+        XCTAssertEqual(model.video.mode(for: host, displayPixels: pixels)?.automaticPercent, 85)
+    }
+
+    func testManualRateCustomSizeAndCancelledStartNeverTrainAutomaticRate() async throws {
+        let host = try studio()
+        let manual = TestStream(delta: -20), cancelled = TestStream(delta: 5)
+        let hosts = TestHosts(requests: [manual.prepare(.success), cancelled.prepare(.waitForInterrupt)])
+        var screens = [TestSurface(manual), TestSurface(cancelled)]
+        let model = SessionModel(client: hosts) { screens.removeFirst() }
+        await model.refreshPairing(for: host)
+        var settings = VideoSettings(resolution: .custom, customWidth: 3440, customHeight: 1440,
+                                     manualMbps: 125, sharpeningPercent: 65)
+        model.saveVideo(settings, for: host)
+        model.connect(host)
+        await model.operation?.value
+        XCTAssertEqual(model.surface?.sharpening, 0.65)
+        model.disconnect()
+        await model.operation?.value
+        settings.manualMbps = nil
+        model.saveVideo(settings, for: host)
+        model.connect(host)
+        try await wait { cancelled.events.contains("start") }
+        model.disconnect()
+        await model.operation?.value
+        let modes = await hosts.modes
+        XCTAssertEqual(modes.first, DesktopMode(width: 3440, height: 1440, bitrateKbps: 125_000, automaticPercent: nil))
+        XCTAssertEqual(modes.last?.automaticPercent, 100)
+        XCTAssertEqual(model.video.mode(for: host, displayPixels: .zero)?.automaticPercent, 100)
     }
 
     private func isolatedPreferences() throws -> UserDefaults {

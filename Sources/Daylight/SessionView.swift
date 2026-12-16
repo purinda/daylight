@@ -11,6 +11,7 @@ struct SessionView: View {
     @ObservedObject var sizing: StreamSizing
     @StateObject private var controls = StreamControls()
     @State private var showStats = false
+    @State private var showSharpening = false
     @State private var waitingForPicture = false
 
     var body: some View {
@@ -32,7 +33,7 @@ struct SessionView: View {
                     .buttonStyle(.plain)
                 }
                 if waitingForPicture {
-                    Text("Waiting for video. Check the Linux display and Sunshine’s encoder, or reconnect with H.264 only.")
+                    Text("Waiting for video. Check the remote display and Sunshine’s encoder, or reconnect with H.264 only.")
                         .padding().frame(maxWidth: 380)
                         .panelBackground(in: RoundedRectangle(cornerRadius: 12))
                         .allowsHitTesting(false)
@@ -72,6 +73,12 @@ struct SessionView: View {
         .background(StreamWindowObserver(controls: controls))
         .ignoresSafeArea(.container, edges: .top)
         .onDisappear { sizing.end() }
+        .onChange(of: showSharpening) { _, showing in
+            if !showing { controls.hold(.sharpening, false) }
+        }
+        .onChange(of: controls.revealed) { _, revealed in
+            if !revealed { showSharpening = false }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { event in
             if let window = event.object as? NSWindow, window === desktop.window {
                 session.disconnect()
@@ -147,27 +154,47 @@ struct SessionView: View {
         .padding(.horizontal, 5)
         .accessibilityLabel("Keyboard profile")
         .accessibilityValue(session.terminal ? "Terminal" : "Editor")
-        .help("Linux shortcuts use Ctrl+C/V in Editor and Ctrl+Shift+C/V in Terminal. Physical Ctrl+C still interrupts.")
+        .help("Shortcuts use Ctrl+C/V in Editor and Ctrl+Shift+C/V in Terminal. Physical Ctrl+C still interrupts.")
+    }
+
+    private var sharpeningControl: some View {
+        tool("Adjust sharpening", icon: "slider.horizontal.3", active: showSharpening) {
+            session.releaseInput()
+            controls.hold(.sharpening, true)
+            showSharpening = true
+        }
+        .popover(isPresented: $showSharpening, arrowEdge: .bottom) {
+            SharpeningSlider(percent: Binding(
+                get: { session.video[host].sharpeningPercent },
+                set: { session.setSharpening($0, for: host) }
+            ))
+            .padding(16).frame(width: 268)
+            .presentationBackground(PanelStyle.background)
+        }
     }
 
     private func toolbar(width: CGFloat) -> some View {
         let compact = width < StreamControls.compactBelow
-        let narrow = width < 470
+        let narrow = width < 480
         return HStack(spacing: 3) {
             if !narrow || width >= 360 {
                 Text(host.name)
                     .foregroundStyle(.white)
                     .font(.system(size: 12, weight: .semibold))
                     .lineLimit(1).truncationMode(.middle)
-                    .frame(maxWidth: width / 2 - (controls.fullScreen ? 52 : 124) - (compact && !narrow ? 50 : 0), alignment: .leading)
+                    .frame(maxWidth: width / 2 - (controls.fullScreen ? 52 : 124) - (compact && !narrow ? 80 : 0), alignment: .leading)
                     .allowsHitTesting(false)
             }
-            if compact && !narrow { profileMenu(compact: true) }
+            if compact && !narrow {
+                profileMenu(compact: true)
+                sharpeningControl
+            }
             Spacer(minLength: 0)
             if !compact { profileMenu(compact: false) }
             if let link = session.clipboard as? SharedClipboard {
                 ClipboardControls(link: link, session: session, host: host, controls: controls)
             }
+            if !compact || narrow { sharpeningControl }
             if narrow {
                 Menu {
                     profileMenu(compact: false)
@@ -192,7 +219,7 @@ struct SessionView: View {
                     sizing.toggleFullScreen(in: desktop.window)
                 }
                 divider
-                tool("Disconnect and leave Linux running", icon: "power") { session.disconnect() }
+                tool("Disconnect and leave the desktop running", icon: "power") { session.disconnect() }
             }
         }
         .font(.system(size: 12, weight: .medium))

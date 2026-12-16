@@ -64,7 +64,7 @@ Run from the project root with the Xcode toolchain selected for this shell.
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 ./Scripts/build-app.sh
-open build/1.1.1/Daylight.app
+open build/1.2.0/Daylight.app
 ```
 
 The first build uses [the dependency script](Scripts/prepare-dependencies.sh)
@@ -104,8 +104,8 @@ addresses never silently replace entries.
    Mac and confirm the device name. A successful pairing changes the Mac
    action to **Connect**. Pairing keys and the server certificate are stored
    in this Mac’s Keychain.
-3. Choose **1080p** at 60 fps and 20 Mbps, or **720p** at 60 fps and 10 Mbps
-   for slower links. Leave **Video** on **Automatic** to use HEVC when
+3. Start at **1080p** and 60 fps, or choose **720p** for slower links.
+   Leave **Video** on **Automatic** to use HEVC when
    Sunshine advertises it and the Mac supports hardware decoding.
    Choose **H.264 only** for compatibility. Click **Connect** to verify the
    paired computer and launch or resume Desktop. If another application
@@ -129,6 +129,25 @@ addresses never silently replace entries.
 Use **… → Pair Again** only after verifying a changed server independently.
 **… → Forget Computer** removes credentials and the saved entry from this
 Mac. To revoke access, remove the Mac from Sunshine’s paired devices.
+
+## Sharper desktop text
+
+The **1.2.0 source build** adds per-computer picture settings. The
+1.1.1 download still offers the original 720p and 1080p modes.
+
+- Click the size beside **Picture** on the saved computer. Choose the
+  same resolution as the remote desktop, up to **4K** or an exact
+  **Custom** size. **Match Mac Display** uses the Mac screen containing
+  the picker. Set the host’s display resolution separately.
+- **Automatic** shows the suggested bitrate for the next connection.
+  Choose **Manual** to enter 5–150 Mbps. Save and connect to use the new
+  size and bitrate. Check **Statistics** for the actual received size.
+- During a stream, use the sliders button in the toolbar to adjust
+  **Sharpening** live. Start at 25% and move left to turn it off. Click
+  the desktop to resume control.
+
+See [picture settings](docs/desktop.md#picture-settings) for the starting
+bitrates and how Daylight adjusts them between sessions.
 
 ## Shared Clipboard
 

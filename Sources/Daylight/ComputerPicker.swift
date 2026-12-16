@@ -8,6 +8,8 @@ struct ComputerPicker: View {
     @Binding var adding: Bool
     @State private var pendingRemoval: SavedComputer?
     @State private var rePair = false
+    @State private var editingPicture: SavedComputer?
+    @State private var displayPixels: CGSize = .zero
 
     var body: some View {
         HStack(spacing: 0) {
@@ -35,13 +37,19 @@ struct ComputerPicker: View {
         }
         .frame(minHeight: 550)
         .ignoresSafeArea(.container, edges: .top)
+        .background(PickerDisplay(pixels: $displayPixels).allowsHitTesting(false))
+        .sheet(item: $editingPicture) { computer in
+            PictureSettings(computer: computer, displayPixels: displayPixels, video: session.video) {
+                session.saveVideo($0, for: computer)
+            }
+        }
         .alert("Forget Computer?", isPresented: isRemoving, presenting: pendingRemoval) { computer in
             Button("Cancel", role: .cancel) {}
             Button("Forget", role: .destructive) {
                 session.forget(computer, from: library)
             }
         } message: { computer in
-            Text("Remove \(computer.name), its pairing credentials and its clipboard settings from this Mac? The device list in Sunshine will stay unchanged.")
+            Text("Remove \(computer.name), its pairing credentials, picture and clipboard settings from this Mac? The device list in Sunshine will stay unchanged.")
         }
         .alert("Pair Again?", isPresented: $rePair, presenting: library.selected) { computer in
             Button("Cancel", role: .cancel) {}
@@ -123,6 +131,7 @@ struct ComputerPicker: View {
 
     private func details(for computer: SavedComputer) -> some View {
         let paired = session.pairing[computer.id]
+        let mode = session.video.mode(for: computer, displayPixels: displayPixels)
         return VStack(alignment: .leading, spacing: 16) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
@@ -159,20 +168,34 @@ struct ComputerPicker: View {
             }
             Divider()
             HStack {
-                detailLabel("Desktop", icon: "display")
+                detailLabel("Picture", icon: "display")
                 Spacer()
-                Picker("Stream quality", selection: $session.mode) {
-                    ForEach(DesktopMode.allCases, id: \.self) { mode in
-                        Text(mode.label).tag(mode)
+                Button { editingPicture = computer } label: {
+                    HStack(spacing: 9) {
+                        if let mode {
+                            let rate = mode.automaticPercent == nil ? mode.rate : "Auto \(mode.rate)"
+                            Text("\(mode.dimensions) · \(mode.fps) fps · \(rate)").monospacedDigit()
+                        } else {
+                            Text("Choose a resolution")
+                        }
+                        Image(systemName: "slider.horizontal.3")
                     }
                 }
-                .labelsHidden().fixedSize()
+                .help("Edit resolution, bitrate and sharpening for this computer")
+                .accessibilityHint("Open picture settings")
             }
             Spacer(minLength: 0)
             Divider()
             HStack {
                 if paired == true {
-                    Picker("Video", selection: $session.preferHEVC) {
+                    Picker("Video", selection: Binding(
+                        get: { session.video[computer].preferHEVC },
+                        set: {
+                            var settings = session.video[computer]
+                            settings.preferHEVC = $0
+                            session.saveVideo(settings, for: computer)
+                        }
+                    )) {
                         Text("Automatic").tag(true)
                         Text("H.264 only").tag(false)
                     }
@@ -183,7 +206,7 @@ struct ComputerPicker: View {
                 }
                 Spacer()
                 Button {
-                    if paired == true { session.connect(computer) }
+                    if paired == true { session.connect(computer, displayPixels: displayPixels) }
                     else if paired == false { session.pair(computer) }
                 } label: {
                     Text(paired == true ? "Connect" : "Pair").frame(minWidth: 95)
@@ -191,7 +214,7 @@ struct ComputerPicker: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .keyboardShortcut(.defaultAction)
-                .disabled(paired == nil)
+                .disabled(paired == nil || (paired == true && mode == nil))
             }
         }
         .font(.system(size: 15))

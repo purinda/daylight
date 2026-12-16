@@ -4,13 +4,13 @@ import SwiftUI
 /// Windowed and fullscreen sessions share the same overlay. It reserves no video space.
 @MainActor
 final class StreamControls: ObservableObject {
-    enum Hold: Hashable { case menu, sheet, popover, handle }
+    enum Hold: Hashable { case menu, sheet, popover, sharpening, handle }
     static let height: CGFloat = 32
     static let edge: CGFloat = 4
     static let handleWidth: CGFloat = 64
     nonisolated static let minimumWidth: CGFloat = 490
     // Leave the centre grip clear even with the Terminal label and SSH warning.
-    static let compactBelow: CGFloat = 720
+    static let compactBelow: CGFloat = 800
     @Published private(set) var fullScreen = false
     @Published private(set) var revealed = false
     @Published private(set) var topInset: CGFloat = 0

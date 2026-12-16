@@ -6,16 +6,6 @@ import DaylightHosts
 import DaylightPairing
 import DaylightStream
 
-enum DesktopMode: CaseIterable {
-    case fullHD, hd
-
-    var width: Int { self == .fullHD ? 1920 : 1280 }
-    var height: Int { self == .fullHD ? 1080 : 720 }
-    var bitrateKbps: Int { self == .fullHD ? 20_000 : 10_000 }
-    var fps: Int { 60 }
-    var label: String { "\(height)p · \(fps) fps · \(bitrateKbps / 1000) Mbps" }
-}
-
 protocol HostSessions: Sendable {
     func isPaired(id: UUID) async -> Bool
     func pair(id: UUID, endpoint: HostEndpoint, onPIN: @escaping @Sendable (String) -> Void) async throws
@@ -27,6 +17,7 @@ protocol StreamControl: AnyObject, Sendable {
     func interrupt()
     func stop()
     var estimatedRTT: Int? { get }
+    var bitrateAdjustmentPercent: Int { get }
 }
 
 extension StreamSession: StreamControl {}
@@ -64,6 +55,7 @@ protocol SessionSurface: AnyObject, Sendable {
     nonisolated func submit(_ annexB: Data, codec: CMVideoCodecType) -> Bool
     var inputEnabled: Bool { get set }
     var terminalProfile: Bool { get set }
+    var sharpening: Double { get set }
     var onReleaseInput: (() -> Void)? { get set }
     var onClipboardShortcut: ((Bool) -> Bool)? { get set }
     var onClipboardTextInterrupted: (() -> Void)? { get set }
