@@ -5,68 +5,121 @@ import SwiftUI
 @MainActor
 final class StreamControls: ObservableObject {
     enum Hold: Hashable { case menu, sheet, popover, sharpening, handle }
+    enum Phase { case hidden, hovering, revealed }
+    enum Target { case outside, handle, controls }
     static let height: CGFloat = 32
-    static let edge: CGFloat = 4
+    static let handleHeight: CGFloat = 20
     static let handleWidth: CGFloat = 64
     nonisolated static let minimumWidth: CGFloat = 490
     // Leave the centre grip clear even with the Terminal label and SSH warning.
     static let compactBelow: CGFloat = 800
     @Published private(set) var fullScreen = false
-    @Published private(set) var revealed = false
+    @Published private(set) var phase = Phase.hidden
+    var revealed: Bool { phase == .revealed }
     @Published private(set) var topInset: CGFloat = 0
     @Published private(set) var handleInset: CGFloat = 0
     private var holds: Set<Hold> = []
-    private var nearTop = false
-    private var hideTask: Task<Void, Never>?
+    fileprivate let targets = StreamControlTargets()
+    private var active = true
+    private var target = Target.outside
+    private var pending: Task<Void, Never>?
+    private let dwell: Duration
     private let grace: Duration
 
-    init(grace: Duration = .milliseconds(450)) {
+    init(dwell: Duration = .milliseconds(500), grace: Duration = .milliseconds(450)) {
+        self.dwell = dwell
         self.grace = grace
     }
 
-    func update(fullScreen: Bool, inset: CGFloat, handleInset: CGFloat = 0) {
-        if self.fullScreen != fullScreen {
-            hideTask?.cancel()
-            hideTask = nil
-            nearTop = false
-            holds.removeAll()
-            revealed = false
-            self.fullScreen = fullScreen
-        }
-        let offset = fullScreen ? inset : 0
-        if topInset != offset { topInset = offset }
-        let handle = fullScreen ? handleInset : 0
-        if self.handleInset != handle { self.handleInset = handle }
+    func setActive(_ active: Bool) {
+        self.active = active
+        if !active { reset() }
     }
 
+    func update(fullScreen: Bool, inset: CGFloat, handleInset: CGFloat = 0) {
+        let offset = fullScreen ? inset : 0
+        let handle = fullScreen ? handleInset : 0
+        guard self.fullScreen != fullScreen || topInset != offset || self.handleInset != handle else { return }
+        reset()
+        self.fullScreen = fullScreen
+        topInset = offset
+        self.handleInset = handle
+    }
+
+    func reset() {
+        pending?.cancel()
+        target = .outside
+        holds.removeAll()
+        if phase != .hidden { phase = .hidden }
+    }
+
+    /// Explicit activation (click or accessibility press) bypasses dwell.
     func reveal() {
-        if !revealed { revealed = true }
+        guard active else { return }
+        if !revealed { phase = .revealed }
         scheduleHide()
     }
 
-    func pointer(distance: CGFloat?) {
-        // Keep the entire route from the handle to the offset bar active.
-        // The fullscreen trigger must also reach below the native menu bar.
-        let edge = fullScreen ? max(38, topInset + 10) : Self.edge
-        let threshold = revealed ? topInset + Self.height + 14 : edge
-        let inside = distance.map { $0 >= 0 && $0 <= threshold } ?? false
-        guard nearTop != inside else { return }
-        nearTop = inside
-        if inside { reveal() } else { scheduleHide() }
+    func pointer(_ next: Target) {
+        guard active, target != next else { return }
+        target = next
+        if revealed {
+            scheduleHide()
+        } else if next == .handle && holds.isEmpty {
+            phase = .hovering
+            pending = Task { [weak self, dwell] in
+                do { try await Task.sleep(for: dwell) } catch { return }
+                guard !Task.isCancelled else { return }
+                self?.reveal()
+            }
+        } else if phase == .hovering {
+            pending?.cancel()
+            phase = .hidden
+        }
     }
 
     func hold(_ reason: Hold, _ active: Bool) {
         if active { holds.insert(reason) } else { holds.remove(reason) }
-        scheduleHide()
+        if revealed { scheduleHide() }
+        else if active { pointer(.outside) }
     }
 
+    fileprivate var handlePressed: Bool { holds.contains(.handle) }
+
     private func scheduleHide() {
-        hideTask?.cancel()
-        guard revealed && !nearTop && holds.isEmpty else { return }
-        hideTask = Task { [weak self, grace] in
+        pending?.cancel()
+        guard target == .outside && holds.isEmpty else { return }
+        pending = Task { [weak self, grace] in
             do { try await Task.sleep(for: grace) } catch { return }
-            self?.revealed = false
+            guard !Task.isCancelled else { return }
+            self?.phase = .hidden
         }
+    }
+}
+
+/// AppKit owns the final positions, including safe-area offsets and pixel rounding.
+/// Register the real backdrops weakly so a detached view cannot activate the overlay.
+@MainActor
+private final class StreamControlTargets {
+    weak var handle: NSView?
+    weak var toolbar: NSView?
+
+    func target(at point: NSPoint, in window: NSWindow, revealed: Bool) -> StreamControls.Target {
+        guard let handle, handle.window === window, !handle.isHiddenOrHasHiddenAncestor else { return .outside }
+        let grip = handle.convert(handle.bounds, to: nil)
+        if NSMouseInRect(point, grip, false) { return .handle }
+        guard revealed, let toolbar, toolbar.window === window else { return .outside }
+        // The existing fullscreen bar can be below the grip. Keep that route
+        // and the native window buttons available only after activation.
+        let bar = toolbar.convert(toolbar.bounds, to: nil)
+        var route = grip.union(bar)
+        if route.contains(point) { return .controls }
+        for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            if let button = window.standardWindowButton(kind), !button.isHidden {
+                route = route.union(button.convert(button.bounds, to: nil))
+            }
+        }
+        return route.contains(point) ? .controls : .outside
     }
 }
 
@@ -82,13 +135,14 @@ struct StreamWindowObserver: NSViewRepresentable {
         private var hiddenButtons: [NSButton] = []
         private var menuDepth = 0
         private var mouseMonitor: Any?
+        private var transitioning = false
         private var restoreMouseMoves = false
 
         init(controls: StreamControls) {
             self.controls = controls
             super.init(frame: .zero)
             addTrackingArea(NSTrackingArea(rect: .zero, options: [
-                .activeInKeyWindow, .inVisibleRect, .mouseMoved, .mouseEnteredAndExited
+                .activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited
             ], owner: self, userInfo: nil))
         }
 
@@ -100,6 +154,9 @@ struct StreamWindowObserver: NSViewRepresentable {
         override func viewWillMove(toWindow newWindow: NSWindow?) {
             if window !== newWindow {
                 NotificationCenter.default.removeObserver(self)
+                NSWorkspace.shared.notificationCenter.removeObserver(self)
+                if window != nil { controls.reset() }
+                transitioning = false
                 if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
                 mouseMonitor = nil
                 if restoreMouseMoves { window?.acceptsMouseMovedEvents = false }
@@ -117,20 +174,28 @@ struct StreamWindowObserver: NSViewRepresentable {
             window.acceptsMouseMovedEvents = true
             // The video and its tracking area can own mouse movement. Observe
             // this window before dispatch and always return the original event.
-            mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] event in
-                if let self, let window = self.window, event.window === window, window.isKeyWindow {
-                    self.mouseMoved(with: event)
-                }
+            let events: NSEvent.EventTypeMask = [
+                .mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown,
+                .leftMouseDragged, .rightMouseDragged, .otherMouseDragged
+            ]
+            mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: events) { [weak self] event in
+                self?.observe(event, buttons: NSEvent.pressedMouseButtons)
                 return event
             }
             let center = NotificationCenter.default
-            for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification,
+            for name in [NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification,
+                         NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification,
                          NSWindow.didChangeScreenNotification, NSWindow.didChangeBackingPropertiesNotification,
+                         NSWindow.willCloseNotification, NSWindow.didResizeNotification,
                          NSWindow.willBeginSheetNotification, NSWindow.didEndSheetNotification,
                          NSWindow.didResignKeyNotification] {
                 center.addObserver(self, selector: #selector(changed), name: name, object: window)
             }
-            for name in [NSMenu.didBeginTrackingNotification, NSMenu.didEndTrackingNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(
+                self, selector: #selector(changed), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil
+            )
+            for name in [NSApplication.didResignActiveNotification, NSMenu.didBeginTrackingNotification,
+                         NSMenu.didEndTrackingNotification] {
                 center.addObserver(self, selector: #selector(changed), name: name, object: nil)
             }
             DispatchQueue.main.async { [weak self] in self?.synchronize() }
@@ -179,19 +244,37 @@ struct StreamWindowObserver: NSViewRepresentable {
             case NSMenu.didEndTrackingNotification:
                 menuDepth = max(0, menuDepth - 1)
                 if menuDepth == 0 { controls.hold(.menu, false) }
-            case NSWindow.didResignKeyNotification:
-                controls.pointer(distance: nil)
+            case NSWindow.didResignKeyNotification, NSApplication.didResignActiveNotification:
+                controls.pointer(.outside)
+                controls.hold(.handle, false)
+            case NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification,
+                 NSWindow.willCloseNotification:
+                transitioning = true
+                controls.reset()
+            case NSWindow.didResizeNotification:
+                controls.pointer(.outside)
+            case NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification:
+                transitioning = false
+                synchronize()
             default:
-                controls.pointer(distance: nil)
+                controls.pointer(.outside)
                 synchronize()
             }
         }
 
-        override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
-        override func mouseMoved(with event: NSEvent) {
-            controls.pointer(distance: convert(event.locationInWindow, from: nil).y)
+        func observe(_ event: NSEvent, buttons: Int) {
+            guard let window, event.window === window else { return }
+            // A press can keep an existing toolbar open, but only unpressed
+            // motion can start a dwell. Drag events still go to the desktop.
+            let hovering = event.type == .mouseMoved && buttons == 0
+            guard window.isKeyWindow, !transitioning, hovering || controls.revealed else {
+                controls.pointer(.outside)
+                return
+            }
+            controls.pointer(controls.targets.target(at: event.locationInWindow, in: window, revealed: controls.revealed))
         }
-        override func mouseExited(with event: NSEvent) { controls.pointer(distance: nil) }
+
+        override func mouseExited(with event: NSEvent) { controls.pointer(.outside) }
     }
 }
 
@@ -235,9 +318,12 @@ struct ControlBackdrop: NSViewRepresentable {
                 .activeInKeyWindow, .inVisibleRect, .cursorUpdate, .mouseEnteredAndExited
             ], owner: self, userInfo: nil))
             if handle {
+                controls.targets.handle = self
                 setAccessibilityElement(true)
                 setAccessibilityRole(.button)
                 setAccessibilityLabel("Show session controls")
+            } else {
+                controls.targets.toolbar = self
             }
         }
 
@@ -253,33 +339,33 @@ struct ControlBackdrop: NSViewRepresentable {
         private var cursor: NSCursor { handle && !controls.fullScreen ? .openHand : .arrow }
         override func resetCursorRects() { addCursorRect(bounds, cursor: cursor) }
         override func cursorUpdate(with event: NSEvent) { cursor.set() }
-        override func mouseEntered(with event: NSEvent) {
-            cursor.set()
-            if handle && controls.fullScreen { controls.pointer(distance: controls.handleInset + 8) }
-        }
+        override func mouseEntered(with event: NSEvent) { cursor.set() }
         override var mouseDownCanMoveWindow: Bool { false }
         override func mouseDown(with event: NSEvent) {
             press = event
             gesture.begin(at: event.locationInWindow)
             controls.hold(.handle, true)
-            if handle && controls.fullScreen { controls.reveal() }
         }
 
         override func mouseDragged(with event: NSEvent) {
-            guard let press, gesture.drag(to: event.locationInWindow, fullScreen: controls.fullScreen) == .move else { return }
+            guard let press, controls.handlePressed,
+                  gesture.drag(to: event.locationInWindow, fullScreen: controls.fullScreen) == .move else { return }
             self.press = nil
             // AppKit can consume the mouse-up while performing the native drag.
             controls.hold(.handle, false)
             window?.performDrag(with: press)
-            controls.pointer(distance: nil)
+            controls.pointer(.outside)
         }
 
         override func mouseUp(with event: NSEvent) {
+            guard press != nil else { return }
             press = nil
+            guard controls.handlePressed else { return }
             controls.hold(.handle, false)
+            _ = gesture.drag(to: event.locationInWindow, fullScreen: controls.fullScreen)
             if gesture.end() == .expand && handle {
                 controls.reveal()
-                controls.pointer(distance: convert(event.locationInWindow, from: nil).y)
+                if bounds.contains(convert(event.locationInWindow, from: nil)) { controls.pointer(.handle) }
             }
         }
 

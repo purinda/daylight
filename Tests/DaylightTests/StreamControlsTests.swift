@@ -4,27 +4,102 @@ import XCTest
 
 @MainActor
 final class StreamControlsTests: XCTestCase {
-    func testOnlyTopEdgeRevealsAndBothLayoutsHide() async throws {
-        let controls = StreamControls(grace: .milliseconds(15))
+    func testRemoteEdgeDoesNotRevealControls() async throws {
+        let fixture = await PointerFixture.make()
+        for full in [false, true] {
+            fixture.controls.update(fullScreen: full, inset: 34)
+            try fixture.send(x: 80, y: full ? 40 : 2)
+            XCTAssertEqual(fixture.controls.phase, .hidden)
+            for point in [CGPoint(x: 0, y: 1), CGPoint(x: 367, y: 3), CGPoint(x: 433, y: 6),
+                          CGPoint(x: 400, y: 21), CGPoint(x: 400, y: 40)] {
+                try fixture.send(x: point.x, y: point.y)
+                XCTAssertEqual(fixture.controls.phase, .hidden)
+            }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertFalse(fixture.controls.revealed)
+        }
+    }
+
+    func testContinuousHalfSecondDwellAndGraceInBothModes() async throws {
+        let controls = StreamControls()
         for full in [false, true] {
             controls.update(fullScreen: full, inset: 36)
             XCTAssertEqual(controls.topInset, full ? 36 : 0)
-            controls.pointer(distance: full ? 52 : 22)
-            XCTAssertFalse(controls.revealed)
-            controls.pointer(distance: 2)
+            controls.pointer(.handle)
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertEqual(controls.phase, .hovering)
+            controls.pointer(.outside)
+            XCTAssertEqual(controls.phase, .hidden)
+            controls.pointer(.handle)
+            try await Task.sleep(for: .milliseconds(320))
+            XCTAssertEqual(controls.phase, .hovering, "A second visit needs a fresh dwell")
+            controls.pointer(.handle)
+            try await Task.sleep(for: .milliseconds(260))
+            XCTAssertTrue(controls.revealed, "Motion within the grip must not restart dwell")
+            controls.pointer(.outside)
+            try await Task.sleep(for: .milliseconds(300))
             XCTAssertTrue(controls.revealed)
-            controls.pointer(distance: controls.topInset + StreamControls.height)
-            try await Task.sleep(for: .milliseconds(50))
-            XCTAssertTrue(controls.revealed)
-            controls.pointer(distance: controls.topInset + 60)
-            try await Task.sleep(for: .milliseconds(50))
+            try await Task.sleep(for: .milliseconds(230))
             XCTAssertFalse(controls.revealed)
         }
-        controls.update(fullScreen: true, inset: 43)
-        XCTAssertEqual(controls.topInset, 43)
-        controls.update(fullScreen: false, inset: 43)
-        XCTAssertEqual(controls.topInset, 0)
-        XCTAssertFalse(controls.revealed)
+    }
+
+    func testPointerDownAndRemoteDragCannotArmOrCompleteHover() async throws {
+        let fixture = await PointerFixture.make()
+        for type in [NSEvent.EventType.leftMouseDown, .rightMouseDown, .otherMouseDown,
+                     .leftMouseDragged, .rightMouseDragged, .otherMouseDragged] {
+            try fixture.send()
+            XCTAssertEqual(fixture.controls.phase, .hovering)
+            try fixture.send(type)
+            XCTAssertEqual(fixture.controls.phase, .hidden)
+        }
+        try fixture.send(.leftMouseDragged)
+        try fixture.send(buttons: 1)
+        try await Task.sleep(for: .milliseconds(110))
+        XCTAssertEqual(fixture.controls.phase, .hidden)
+    }
+
+    func testFocusGeometryAndTeardownCancelPendingHover() async throws {
+        let fixture = await PointerFixture.make()
+        let controls = fixture.controls
+        for name in [NSWindow.didResignKeyNotification, NSWindow.didChangeScreenNotification,
+                     NSWindow.didResizeNotification, NSWindow.willEnterFullScreenNotification] {
+            try fixture.send()
+            XCTAssertEqual(controls.phase, .hovering)
+            NotificationCenter.default.post(name: name, object: fixture.window)
+            XCTAssertEqual(controls.phase, .hidden)
+        }
+        try fixture.send()
+        XCTAssertEqual(controls.phase, .hidden)
+        NotificationCenter.default.post(name: NSWindow.didEnterFullScreenNotification, object: fixture.window)
+        try fixture.send()
+        XCTAssertEqual(controls.phase, .hovering)
+        controls.setActive(false)
+        try fixture.send()
+        try await Task.sleep(for: .milliseconds(110))
+        XCTAssertEqual(controls.phase, .hidden)
+        controls.setActive(true)
+        try fixture.send()
+        XCTAssertEqual(controls.phase, .hovering)
+        fixture.observer.removeFromSuperview()
+        try await Task.sleep(for: .milliseconds(110))
+        XCTAssertEqual(controls.phase, .hidden)
+    }
+
+    func testHandleClickRevealsOnReleaseButFullscreenDragNeverReveals() async throws {
+        let fixture = await PointerFixture.make()
+        fixture.controls.update(fullScreen: true, inset: 34)
+        try fixture.send()
+        fixture.grip.mouseDown(with: try fixture.event(.leftMouseDown))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fixture.controls.phase, .hidden)
+        fixture.grip.mouseDragged(with: try fixture.event(.leftMouseDragged, x: 405))
+        fixture.grip.mouseUp(with: try fixture.event(.leftMouseUp))
+        XCTAssertFalse(fixture.controls.revealed)
+        fixture.grip.mouseDown(with: try fixture.event(.leftMouseDown))
+        fixture.grip.mouseUp(with: try fixture.event(.leftMouseUp))
+        XCTAssertTrue(fixture.controls.revealed)
+        XCTAssertFalse(fixture.window.isVisible)
     }
 
     func testClickIsDistinctFromDraggingAcrossDisplaysOrInFullScreen() {
@@ -52,9 +127,9 @@ final class StreamControlsTests: XCTestCase {
     func testLeavingWithMenuOrSheetOpenDefersDismissal() async throws {
         let controls = StreamControls(grace: .milliseconds(15))
         controls.update(fullScreen: true, inset: 36)
-        controls.pointer(distance: 3)
+        controls.reveal()
         controls.hold(.menu, true)
-        controls.pointer(distance: nil)
+        controls.pointer(.outside)
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertTrue(controls.revealed)
         controls.hold(.sheet, true)
@@ -70,17 +145,17 @@ final class StreamControlsTests: XCTestCase {
     func testReturningWithinGraceCancelsHideAndExitingResetsState() async throws {
         let controls = StreamControls(grace: .milliseconds(15))
         controls.update(fullScreen: true, inset: 36)
-        controls.pointer(distance: 0)
-        controls.pointer(distance: 160)
-        controls.pointer(distance: 50)
+        controls.reveal()
+        controls.pointer(.outside)
+        controls.pointer(.controls)
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertTrue(controls.revealed)
         controls.hold(.popover, true)
         controls.update(fullScreen: false, inset: 36)
         controls.update(fullScreen: true, inset: 36)
         XCTAssertFalse(controls.revealed)
-        controls.pointer(distance: 1)
-        controls.pointer(distance: nil)
+        controls.reveal()
+        controls.pointer(.outside)
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertFalse(controls.revealed)
     }
@@ -88,11 +163,10 @@ final class StreamControlsTests: XCTestCase {
     func testClipboardPopoverKeepsOverlayDuringFocusChangeThenDismisses() async throws {
         let controls = StreamControls(grace: .milliseconds(15))
         controls.update(fullScreen: false, inset: 0)
-        for distance: CGFloat in [2, 14, 30] {
-            controls.pointer(distance: distance)
-        }
+        controls.reveal()
+        controls.pointer(.controls)
         controls.hold(.popover, true)
-        controls.pointer(distance: nil)
+        controls.pointer(.outside)
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertTrue(controls.revealed)
         controls.hold(.popover, false)
@@ -115,10 +189,10 @@ final class StreamControlsTests: XCTestCase {
 
     func testClipboardAndSharpeningHoldToolbarIndependently() async throws {
         let controls = StreamControls(grace: .milliseconds(12))
-        controls.pointer(distance: 1)
+        controls.reveal()
         controls.hold(.popover, true)
         controls.hold(.sharpening, true)
-        controls.pointer(distance: nil)
+        controls.pointer(.outside)
         controls.hold(.popover, false)
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertTrue(controls.revealed)
@@ -127,24 +201,78 @@ final class StreamControlsTests: XCTestCase {
         XCTAssertFalse(controls.revealed)
     }
 
-    func testFullScreenTriggerCoversCameraInsetAndPathToControls() async throws {
-        let controls = StreamControls(grace: .milliseconds(20))
+    func testCameraInsetUsesRealGripAndRouteToToolbar() async throws {
+        let fixture = await PointerFixture.make()
+        let controls = fixture.controls
         controls.update(fullScreen: true, inset: 60, handleInset: 38)
         XCTAssertEqual(controls.handleInset, 38)
-        for distance: CGFloat in [68, 48, 41, 1, 52, 73, 94] {
-            controls.pointer(distance: distance)
+        fixture.grip.frame.origin.y -= 38
+        for y: CGFloat in [1, 37, 59, 68] {
+            try fixture.send(y: y)
+            XCTAssertEqual(controls.phase, .hidden)
+        }
+        try fixture.send(y: 41)
+        XCTAssertEqual(controls.phase, .hovering)
+        try await Task.sleep(for: .milliseconds(110))
+        XCTAssertTrue(controls.revealed)
+        let bar = ControlBackdrop.Backdrop(controls: controls, handle: false)
+        bar.frame = CGRect(x: 0, y: 408, width: 800, height: 32)
+        fixture.window.contentView?.addSubview(bar)
+        for y: CGFloat in [59, 73, 90] {
+            try fixture.send(y: y)
+            try await Task.sleep(for: .milliseconds(75))
             XCTAssertTrue(controls.revealed)
         }
-        controls.pointer(distance: nil)
-        controls.pointer(distance: 59)
-        try await Task.sleep(for: .milliseconds(55))
-        XCTAssertTrue(controls.revealed)
-        controls.pointer(distance: 126)
-        try await Task.sleep(for: .milliseconds(55))
+        try fixture.send(y: 126)
+        try await Task.sleep(for: .milliseconds(75))
         XCTAssertFalse(controls.revealed)
         controls.update(fullScreen: true, inset: 34)
         XCTAssertEqual(controls.handleInset, 0)
-        controls.pointer(distance: 30)
-        XCTAssertTrue(controls.revealed)
+    }
+}
+
+/// Only the key-window query is simulated. The window stays offscreen and
+/// AppKit converts the actual backing views' bounds into window coordinates.
+@MainActor
+private final class PointerFixture {
+    private final class Window: NSWindow {
+        override var isKeyWindow: Bool { true }
+    }
+
+    let controls: StreamControls
+    let observer: StreamWindowObserver.Observer
+    let window: NSWindow
+    let grip: ControlBackdrop.Backdrop
+
+    static func make() async -> PointerFixture {
+        let fixture = PointerFixture()
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        return fixture
+    }
+
+    private init() {
+        _ = NSApplication.shared
+        controls = StreamControls(dwell: .milliseconds(60), grace: .milliseconds(25))
+        let bounds = CGRect(x: 0, y: 0, width: 800, height: 500)
+        window = Window(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        observer = StreamWindowObserver.Observer(controls: controls)
+        observer.frame = bounds
+        window.contentView?.addSubview(observer)
+        grip = ControlBackdrop.Backdrop(controls: controls, handle: true)
+        grip.frame = CGRect(x: 368, y: 480, width: 64, height: 20)
+        window.contentView?.addSubview(grip)
+    }
+
+    func event(_ type: NSEvent.EventType, x: CGFloat = 400, y: CGFloat = 6) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.mouseEvent(
+            with: type, location: CGPoint(x: x, y: 500 - y), modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0
+        ))
+    }
+
+    func send(_ type: NSEvent.EventType = .mouseMoved, x: CGFloat = 400, y: CGFloat = 6, buttons: Int = 0) throws {
+        observer.observe(try event(type, x: x, y: y), buttons: buttons)
     }
 }

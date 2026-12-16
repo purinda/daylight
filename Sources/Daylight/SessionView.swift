@@ -72,7 +72,13 @@ struct SessionView: View {
         .frame(minWidth: sizing.minimum.width, minHeight: sizing.minimum.height)
         .background(StreamWindowObserver(controls: controls))
         .ignoresSafeArea(.container, edges: .top)
-        .onDisappear { sizing.end() }
+        .onChange(of: session.phase, initial: true) { _, phase in
+            controls.setActive(phase == .playing)
+        }
+        .onDisappear {
+            controls.setActive(false)
+            sizing.end()
+        }
         .onChange(of: showSharpening) { _, showing in
             if !showing { controls.hold(.sharpening, false) }
         }
@@ -114,7 +120,8 @@ struct SessionView: View {
 
     private var handle: some View {
         ControlBackdrop(controls: controls, handle: true)
-            .frame(width: StreamControls.handleWidth, height: controls.revealed && !controls.fullScreen ? StreamControls.height : 20)
+            .frame(width: StreamControls.handleWidth,
+                   height: controls.revealed && !controls.fullScreen ? StreamControls.height : StreamControls.handleHeight)
             .overlay {
                 Capsule()
                     .fill(.ultraThinMaterial)
