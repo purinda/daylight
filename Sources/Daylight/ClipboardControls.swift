@@ -115,11 +115,6 @@ struct ClipboardPanel: View {
     let connect: () -> Void
     let disable: () -> Void
     let fetch: () -> Void
-    @State private var showingSetup = false
-
-    private var setupCommand: String? {
-        SharedClipboard.setupCommand(host: host, user: username.trimmingCharacters(in: .whitespacesAndNewlines))
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
@@ -130,15 +125,13 @@ struct ClipboardPanel: View {
                     .buttonStyle(.plain).foregroundStyle(.secondary)
                     .keyboardShortcut(.cancelAction).accessibilityLabel("Close")
             }
-            if !showingSetup || state.ready {
-                VStack(spacing: 9) {
-                    direction("arrow.right", "Mac → Linux", "⌘V", state.outbound, active: state.canSend)
-                    direction("arrow.left", "Linux → Mac", "⌘C", state.inbound, active: state.ready)
-                }
-                .padding(11)
-                .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
+            VStack(spacing: 9) {
+                direction("arrow.right", "Mac → Linux", "⌘V", state.outbound, active: state.canSend)
+                direction("arrow.left", "Linux → Mac", "⌘C", state.inbound, active: state.ready)
             }
-            if !state.ready && !showingSetup {
+            .padding(11)
+            .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
+            if !state.ready {
                 Toggle("Type Mac text when SSH is unavailable", isOn: $sunshinePaste)
                     .toggleStyle(.switch).controlSize(.small)
                 Text(sunshinePaste
@@ -147,10 +140,11 @@ struct ClipboardPanel: View {
                     .foregroundStyle(.secondary)
             }
             Divider()
-            HStack {
+            HStack(alignment: .firstTextBaseline) {
                 Label("Two-way SSH", systemImage: "lock").fontWeight(.semibold)
                 Spacer()
-                Text(host).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
+                Text(verbatim: host).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing).textSelection(.enabled)
             }
             if !state.ready {
                 LabeledContent("Linux username") {
@@ -158,8 +152,11 @@ struct ClipboardPanel: View {
                         .labelsHidden().textFieldStyle(.roundedBorder)
                         .disabled(state.busy)
                 }
-                Text("Use the account logged in to the Linux desktop. SSH key login and Python 3.8 or later are required.")
+                Text("Use your Linux desktop account with SSH key login and Python 3.8 or later.")
                     .foregroundStyle(.secondary)
+                Text("Daylight remembers this computer’s first SSH host key on this Mac and blocks SSH if the key changes.")
+                    .foregroundStyle(.secondary)
+                    .help("Use a trusted network the first time. Sunshine pairing doesn’t verify the SSH host key.")
             }
             if state.enabled {
                 HStack(alignment: .firstTextBaseline) {
@@ -178,28 +175,11 @@ struct ClipboardPanel: View {
                 Spacer()
                 if state.ready {
                     Button("Get Linux Clipboard", action: fetch).disabled(state.busy)
-                } else {
+                } else if !state.busy {
                     Button(state.enabled ? "Retry" : "Enable for This Session", action: connect)
                         .buttonStyle(.borderedProminent)
-                        .disabled(state.busy || username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            if !state.ready {
-                DisclosureGroup("Check SSH in Mac Terminal", isExpanded: $showingSetup) {
-                    if let command = setupCommand {
-                        VStack(alignment: .leading, spacing: 7) {
-                            Text("Run this on your Mac. Compare the fingerprint independently on Linux before trusting a new key. Stop if the key changed.")
-                            Text(verbatim: command)
-                                .font(.system(size: 11, design: .monospaced))
-                                .textSelection(.enabled)
-                                .padding(8)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
-                        }
-                        .padding(.top, 5)
-                    } else {
-                        Text("Check the computer address and enter a valid Linux username.")
-                    }
+                        .disabled(username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityHint("A new SSH host key is remembered on this Mac for future connections.")
                 }
             }
             Text("SSH supports up to 32 KiB of Unicode text. Avoid secrets. Clipboard history may retain text.")
@@ -209,7 +189,6 @@ struct ClipboardPanel: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(width: 322)
         .padding(16)
-        .onChange(of: state.ready) { _, ready in if ready { showingSetup = false } }
     }
 
     private func direction(_ icon: String, _ title: String, _ key: String, _ detail: String, active: Bool) -> some View {

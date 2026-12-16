@@ -2,7 +2,7 @@
 
 [Daylight](../README.md) · [Shortcut profiles](desktop.md) · [Roadmap](roadmap.md)
 
-Daylight 0.9.4 supports Mac text input through Sunshine by default.
+Daylight 0.9.5 supports Mac text input through Sunshine by default.
 For two-way clipboard access, enable an optional SSH connection per stream.
 Click the top handle or hover at the top edge to reveal the session bar.
 Hover over the clipboard icon for status or click to change settings.
@@ -62,14 +62,17 @@ host and client support and a way to negotiate it before use.
 
 ## Using the shared clipboard
 
-1. Verify [SSH access](#first-use-ssh) from this Mac before enabling sharing.
-2. In the stream, choose **Clipboard**. In fullscreen, move to the top edge
-   to reveal the controls. Check the computer and enter the username for the
-   graphical Linux session. Choose **Enable for This Session**. Daylight
-   does not collect an SSH password or private key.
-3. Check the reported backend. Close the popover and click the picture to
-   control Linux. Pick **Editor** for Ctrl+C/V or **Terminal** for
-   Ctrl+Shift+C/V. Physical Ctrl+C still interrupts terminal jobs.
+1. In the stream, click the handle at the top, then **Clipboard**. Check
+   that the address is the Linux computer you intend to use. For a new
+   address, start on a trusted network. See [first-use SSH](#first-use-ssh).
+2. Enter the username of the account logged in to the Linux desktop.
+   Choose **Enable for This Session**. No Terminal command or fingerprint
+   prompt is needed. SSH public-key login and Python 3.8 or later must
+   already work for that account. Daylight never asks for an SSH password.
+3. Wait for **Ready · X11** or **Ready · Wayland**. Close the popover and
+   click the picture to control Linux. Pick **Editor** for Ctrl+C/V or
+   **Terminal** for Ctrl+Shift+C/V. Physical Ctrl+C still interrupts
+   terminal jobs.
 
 | Task | Action |
 | --- | --- |
@@ -83,52 +86,48 @@ available and the typed paste preference in effect for new gestures.
 
 ## First-use SSH
 
-Use the **account currently logged in to the Linux desktop**. A working
-SSH user key proves your identity to Linux. Before that, the Mac must trust
-the Linux host key at the exact address saved in Daylight. A hostname
-and its IP address can have separate known-host entries.
+Sunshine pairing and SSH host verification are independent. The Linux
+computer’s **host key** identifies its SSH server. Your **user key** lets
+you log in to your Linux account.
 
-1. At a trusted terminal on the Linux computer, check the public SSH
-   host key fingerprint. For an ED25519 key, run the following command.
+- Daylight checks the SSH keys already trusted by OpenSSH on this Mac.
+  If you previously connected in Terminal using this exact address, you
+  don’t need to approve it again. A hostname and its IP address can have
+  separate trust records.
+- For a new address, choosing **Enable for This Session** lets Daylight
+  remember the first SSH host key it sees. Daylight stores one key per
+  address in `~/Library/Application Support/Daylight/SSH/` for the current
+  Mac user. It leaves `~/.ssh/known_hosts` and system files unchanged.
+- The key stays on the Mac across sessions, even if account login then
+  fails. Clipboard sharing itself ends with the stream. The connection
+  carrying the helper and clipboard data requires a matching key.
 
-   ```sh
-   ssh-keygen -l -E sha256 -f /etc/ssh/ssh_host_ed25519_key.pub
-   ```
+**The first key for a new address is trusted without independent verification.**
+Someone impersonating the SSH server during that first connection could
+supply a key that Daylight remembers.
+Use a trusted network and check the saved address before enabling sharing.
+If you need independent verification, have the administrator establish
+the correct OpenSSH trust record on this Mac first.
 
-   If the Mac reports another key type, check the matching host **public**
-   key on Linux or obtain its fingerprint from the administrator.
-2. In **Clipboard**, check the username and open **Check SSH in Mac
-   Terminal**. Select the generated command and run it yourself in
-   Terminal on this Mac. The example below uses a fictional account and
-   address. The app never runs this interactive setup step.
+## SSH troubleshooting
 
-   ```sh
-   ssh -F /dev/null -o StrictHostKeyChecking=ask -o PreferredAuthentications=publickey -l linuxuser -- studio.local true
-   ```
+| Message or symptom | What to check |
+| --- | --- |
+| Host key changed or revoked | Stop. Verify the computer and its current host key with the administrator over a separate trusted channel. Daylight won’t replace the key automatically. Keep host checks enabled and leave existing trust records intact while investigating. |
+| Couldn’t verify or save the key | Check that your Mac account can access Daylight’s Application Support folder. SSH sharing stays unavailable until the key can be verified and stored. |
+| SSH key login failed | Check the Linux username, its authorized public key, and the default identity or SSH agent on this Mac. A working password login alone is insufficient. |
+| Connection refused or timed out | Check the exact saved address and that Linux accepts SSH on port 22. |
+| Python or desktop unavailable | Confirm `python3` is available to noninteractive SSH sessions and that the same user is logged in graphically. |
 
-3. Compare the key type and entire SHA256 fingerprint independently.
-   Accept a new key only when both match. Stop if the key changed, was
-   revoked or does not match. Investigate with the administrator. Never
-   bypass the check or remove unrelated keys.
-4. Check that the same account can run Python 3.8+ without an interactive
-   password or passphrase prompt. Adapt the account and address here.
-
-   ```sh
-   ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o PreferredAuthentications=publickey -l linuxuser -- studio.local python3 --version
-   ```
-
-5. Choose **Retry**. If account authentication fails, check the username,
-   authorized public key on Linux and default key or SSH agent on the Mac.
-   For a timeout or refusal, verify the exact address and SSH availability
-   on port 22. A missing desktop session requires logging in graphically
-   with the same Linux account.
+After resolving the problem, choose **Retry**. Daylight does not use the
+SSH connection to transfer text until the helper is ready.
 
 Daylight uses the system SSH client, standard SSH port, known hosts and
 default identities or keys already in the Mac SSH agent. SSH aliases,
 custom ports, jump hosts and forwarding in SSH config do not apply.
 The helper is sent over standard input. Its code comes from the signed
-app bundle. Sunshine pairing and SSH trust are independent. Check the
-[Linux helper requirements](../Linux/README.md) for the desktop session.
+app bundle. Check the [Linux helper requirements](../Linux/README.md)
+for the desktop session.
 
 - **X11** uses the CLIPBOARD selection. Selecting text into PRIMARY alone
   does not update it. The helper needs access to the desktop's X server.
@@ -178,8 +177,13 @@ desktop. A successful SSH login alone cannot establish clipboard support.
   Exercise Linux owner changes and a clipboard manager during a read.
 - Blur, release and recapture, switch profiles, or reconnect while waiting.
   A stale acknowledgement must not cause a paste. Reconnect with sharing off.
-- Test rejected host keys, unavailable backends, oversized text, delayed
-  replies and timeouts. Verify visible errors and no replay via text input.
+- With isolated test keys, verify that a known host connects without a
+  prompt and a new host is remembered only after enabling SSH. Reconnect
+  and confirm that changed and revoked keys, an unwritable trust file and
+  a failed account login all prevent sharing. Confirm that OpenSSH’s own
+  known-hosts files stay unchanged.
+- Test unavailable backends, oversized text, delayed replies and timeouts.
+  Verify visible errors and no replay via text input.
   Test **Disable SSH** and a fresh **Retry** without interrupting the stream.
 - With SSH off, starting and unavailable, check literal keys for `actual`,
   capitals, numbers and punctuation. Verify no Ctrl+V, Unicode input
