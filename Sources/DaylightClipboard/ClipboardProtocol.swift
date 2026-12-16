@@ -21,7 +21,7 @@ enum ClipboardFailure: String, Error, Sendable {
         case .host: return "Check the Linux computer address."
         case .user: return "Enter the Linux desktop username only, without a host or spaces."
         case .resource: return "Clipboard helper missing. Rebuild the Daylight app."
-        case .trust: return "SSH host key unverified. In Terminal, compare the fingerprint for this exact address with Linux."
+        case .trust: return "Couldn’t verify or save the SSH key. Check Daylight’s Application Support permissions and retry."
         case .hostKeyChanged: return "SSH host key changed or revoked. Stop and verify the computer independently."
         case .auth: return "SSH key login failed. Check the username and the default keys or SSH agent on this Mac."
         case .connectionRefused: return "SSH refused the connection. Check that Linux accepts SSH on port 22."

@@ -5,22 +5,41 @@ import Foundation
 final class SSHChannel: ClipboardChannel, @unchecked Sendable {
     private let queue = DispatchQueue(label: "app.daylight.clipboard.ssh", qos: .userInitiated)
     private let stopping = Cancellation()
-    private let launch: @Sendable () throws -> (Process, Data)
+    private struct Setup: Sendable {
+        let command: SSHCommand
+        let store: SSHHostKeyStore
+        let script: URL?
+        let configure: @Sendable (Process) -> Void
+
+        func process(options: [String], enrolling: Bool) -> Process {
+            let process = command.process(knownHosts: options, enrolling: enrolling)
+            configure(process)
+            return process
+        }
+    }
+
+    private let setup: Setup?
+    private let launch: (@Sendable () throws -> (Process, Data))?
+    private var attempt = UUID()
     private let closed: @Sendable (ClipboardFailure) -> Void
     private let timeout: Duration
     private var child: Child?
     private var sequence = 0
 
-    convenience init(host: String, user: String, closed: @escaping @Sendable (ClipboardFailure) -> Void) throws {
-        let command = try SSHCommand(host: host, user: user)
-        self.init(closed: closed) {
-            let resource = Bundle.main.url(forResource: "daylight_clipboard", withExtension: "py")
-            return try (command.process(), SSHCommand.preamble(resource: resource))
-        }
+    init(host: String, user: String, store: SSHHostKeyStore = .application,
+         script: URL? = Bundle.main.url(forResource: "daylight_clipboard", withExtension: "py"),
+         configure: @escaping @Sendable (Process) -> Void = { _ in },
+         closed: @escaping @Sendable (ClipboardFailure) -> Void = { _ in }) throws {
+        setup = try Setup(command: SSHCommand(host: host, user: user), store: store,
+                          script: script, configure: configure)
+        launch = nil
+        timeout = .seconds(4)
+        self.closed = closed
     }
 
     init(timeout: Duration = .seconds(4), closed: @escaping @Sendable (ClipboardFailure) -> Void,
          launch: @escaping @Sendable () throws -> (Process, Data)) {
+        setup = nil
         self.timeout = timeout
         self.launch = launch
         self.closed = closed
@@ -36,22 +55,14 @@ final class SSHChannel: ClipboardChannel, @unchecked Sendable {
                         guard !cancelled.value, !self.stopping.value else { throw CancellationError() }
                         let id = self.sequence + 1
                         let frame = try ClipboardProtocol.request(op, id: id, text: text)
-                        var bytes = Data()
+                        let reply: Data
                         if op == .hello && self.child == nil {
-                            let (process, preamble) = try self.launch()
-                            bytes = preamble
-                            guard !self.stopping.value else { throw CancellationError() }
-                            self.child = try Child(process: process, queue: self.queue) { [weak self = self] in
-                                self?.queue.async { [weak self = self] in
-                                    guard let self, let child = self.child else { return }
-                                    self.finish(child.diagnosis())
-                                }
-                            }
-                        }
-                        guard let child = self.child else { throw ClipboardFailure.connection }
-                        bytes.append(frame)
-                        let reply = try child.exchange(bytes, deadline: deadline,
+                            reply = try self.start(frame, deadline: deadline, cancelled: cancelled)
+                        } else {
+                            guard let child = self.child else { throw ClipboardFailure.connection }
+                            reply = try child.exchange(frame, deadline: deadline,
                                                        cancelled: cancelled, stopping: self.stopping)
+                        }
                         self.sequence = id
                         let result = try ClipboardProtocol.reply(op, id: id, bytes: reply)
                         continuation.resume(returning: result)
@@ -66,6 +77,59 @@ final class SSHChannel: ClipboardChannel, @unchecked Sendable {
             }
         } onCancel: {
             cancelled.cancel()
+        }
+    }
+
+    // Only a fresh hello may enroll, never a failed transfer or login. Both
+    // attempts carrying the clipboard helper require strict host verification.
+    private func start(_ frame: Data, deadline: ContinuousClock.Instant, cancelled: Cancellation) throws -> Data {
+        func interrupted() -> Bool { cancelled.value || stopping.value }
+        func connect(until end: ContinuousClock.Instant, requiredPin: String? = nil) throws -> Data {
+            let process: Process
+            var bytes: Data
+            if let setup {
+                bytes = try SSHCommand.preamble(resource: setup.script)
+                let options = try setup.store.strict(host: setup.command.host, requiredPin: requiredPin,
+                                                     interrupted: interrupted)
+                process = setup.process(options: options, enrolling: false)
+            } else if let launch {
+                (process, bytes) = try launch()
+            } else { throw ClipboardFailure.connection }
+            guard !interrupted() else { throw CancellationError() }
+            let token = UUID()
+            attempt = token
+            let connection = try Child(process: process, queue: queue) { [weak self] in
+                self?.queue.async { [weak self] in
+                    guard let self, self.attempt == token, let child = self.child else { return }
+                    self.finish(child.diagnosis())
+                }
+            }
+            child = connection
+            bytes.append(frame)
+            return try connection.exchange(bytes, deadline: end, cancelled: cancelled, stopping: stopping)
+        }
+
+        do { return try connect(until: deadline) }
+        catch ClipboardFailure.trust {
+            guard let setup, child?.unknownHost == true else { throw ClipboardFailure.trust }
+            child?.stop()
+            child = nil
+            let pin = try setup.store.enroll(host: setup.command.host, interrupted: interrupted) { options in
+                guard !interrupted() else { throw CancellationError() }
+                let process = setup.process(options: options, enrolling: true)
+                let probe = try Child(process: process, queue: queue, exited: {})
+                defer { probe.stop() }
+                do {
+                    _ = try probe.exchange(Data(), deadline: .now + .seconds(8),
+                                           cancelled: cancelled, stopping: stopping)
+                    throw ClipboardFailure.protocolError
+                } catch ClipboardFailure.auth, ClipboardFailure.connection {
+                    // Authentication is deliberately disabled. EOF is expected.
+                    // The store verifies the write before allowing a strict retry.
+                }
+            }
+            guard !interrupted() else { throw CancellationError() }
+            return try connect(until: .now + .seconds(10), requiredPin: pin)
         }
     }
 
@@ -97,8 +161,8 @@ private final class Child {
     private let output: FileHandle
     private let errors: FileHandle
     private let diagnostics: DispatchSourceRead
-    private var errorTail = Data()
-    private var reason: ClipboardFailure = .connection
+    private var diagnostic = SSHDiagnostic()
+    var unknownHost: Bool { diagnostic.unknownHost }
 
     init(process: Process, queue: DispatchQueue, exited: @escaping @Sendable () -> Void) throws {
         self.process = process
@@ -134,39 +198,7 @@ private final class Child {
             let count = read(errors.fileDescriptor, &buffer, buffer.count)
             if count == 0 { diagnostics.cancel() }
             guard count > 0 else { return }
-            errorTail.append(contentsOf: buffer.prefix(count))
-            classify(String(decoding: errorTail, as: UTF8.self).lowercased())
-            errorTail = Data(errorTail.suffix(64))
-        }
-    }
-
-    // OpenSSH emits the generic verification failure *after* the changed
-    // key warning. Keep the most specific diagnosis across separate reads.
-    private func classify(_ message: String) {
-        if message.contains("remote host identification has changed") || message.contains("revoked host key")
-            || message.contains("has changed and you have requested strict checking") {
-            reason = .hostKeyChanged
-        } else if reason == .hostKeyChanged {
-            return
-        } else if message.contains("host key verification failed") || message.contains("host key is known for") {
-            reason = .trust
-        } else if reason == .trust {
-            return
-        } else if message.contains("permission denied") || message.contains("too many authentication failures")
-                    || message.contains("sign_and_send_pubkey") {
-            reason = .auth
-        } else if reason != .connection {
-            return
-        } else if message.contains("connection refused") {
-            reason = .connectionRefused
-        } else if message.contains("timed out") || message.contains("timeout before authentication") {
-            reason = .connectionTimedOut
-        } else if message.contains("could not resolve hostname") || message.contains("no route to host")
-                    || message.contains("network is unreachable") {
-            reason = .unreachable
-        } else if message.contains("python3") && (message.contains("not found") || message.contains("unknown command")
-                    || message.contains("no such file or directory")) {
-            reason = .python
+            diagnostic.append(buffer.prefix(count))
         }
     }
 
@@ -176,16 +208,16 @@ private final class Child {
         let deadline = DispatchTime.now() + .milliseconds(250)
         repeat {
             drainErrors()
-            if diagnostics.isCancelled || reason == .hostKeyChanged { break }
+            if diagnostics.isCancelled || diagnostic.reason == .hostKeyChanged { break }
             var descriptor = pollfd(fd: errors.fileDescriptor, events: Int16(POLLIN), revents: 0)
             if poll(&descriptor, 1, 25) < 0 && errno != EINTR { break }
         } while DispatchTime.now() < deadline
         // Both pipes can close before Foundation delivers the exit status.
         // A shell's command-not-found message may be in another language.
-        if reason == .connection, processExited.wait(timeout: deadline) == .success,
+        if diagnostic.reason == .connection, processExited.wait(timeout: deadline) == .success,
            process.terminationReason == .exit,
            process.terminationStatus == 127 { return .python }
-        return reason
+        return diagnostic.reason
     }
 
     // poll bounds both directions, even if SSH stalls before accepting stdin
@@ -244,6 +276,54 @@ private final class Child {
         }
         DispatchQueue.global().asyncAfter(deadline: .now() + 1) { [process] in
             if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        }
+    }
+}
+
+// Shared by the strict session and the setup check. Diagnostics can report
+// failure only. They can never supply a fingerprint or authorize trust.
+struct SSHDiagnostic {
+    private var errorTail = Data()
+    private(set) var reason: ClipboardFailure = .connection
+    private(set) var unknownHost = false
+
+    mutating func append(_ bytes: ArraySlice<UInt8>) {
+        errorTail.append(contentsOf: bytes)
+        classify(String(decoding: errorTail, as: UTF8.self).lowercased())
+        errorTail = Data(errorTail.suffix(64))
+    }
+
+    // OpenSSH emits the generic verification failure *after* the changed
+    // key warning. Keep the most specific diagnosis across separate reads.
+    private mutating func classify(_ message: String) {
+        if message.contains("host key is known for") { unknownHost = true }
+        if message.contains("remote host identification has changed") || message.contains("revoked host key")
+            || message.contains("has changed and you have requested strict checking")
+            || message.contains("key found for host ") || message.contains("was revoked and you have requested") {
+            reason = .hostKeyChanged
+        } else if reason == .hostKeyChanged {
+            return
+        } else if message.contains("failed to add the host to the list of known hosts") {
+            reason = .trust
+        } else if message.contains("host key verification failed") || message.contains("host key is known for") {
+            reason = .trust
+        } else if reason == .trust {
+            return
+        } else if message.contains("permission denied") || message.contains("too many authentication failures")
+                    || message.contains("sign_and_send_pubkey") {
+            reason = .auth
+        } else if reason != .connection {
+            return
+        } else if message.contains("connection refused") {
+            reason = .connectionRefused
+        } else if message.contains("timed out") || message.contains("timeout before authentication") {
+            reason = .connectionTimedOut
+        } else if message.contains("could not resolve hostname") || message.contains("no route to host")
+                    || message.contains("network is unreachable") {
+            reason = .unreachable
+        } else if message.contains("python3") && (message.contains("not found") || message.contains("unknown command")
+                    || message.contains("no such file or directory")) {
+            reason = .python
         }
     }
 }

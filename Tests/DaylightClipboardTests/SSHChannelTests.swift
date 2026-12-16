@@ -213,7 +213,7 @@ final class SSHChannelTests: XCTestCase {
         XCTAssertFalse(link.busy)
         XCTAssertFalse(link.ready)
         XCTAssertEqual(link.status, ClipboardFailure.trust.message)
-        XCTAssertTrue(link.status.contains("fingerprint"))
+        XCTAssertTrue(link.status.contains("save the SSH key"))
         XCTAssertFalse(link.status.contains("example.invalid"))
         XCTAssertEqual(board.reads, 0)
         XCTAssertEqual(link.pasteViaSunshine { _ in true }, "Text queued for Linux")

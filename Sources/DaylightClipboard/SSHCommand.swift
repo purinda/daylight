@@ -3,7 +3,8 @@ import Foundation
 struct SSHCommand: Sendable {
     static let bootstrap = #"python3 -u -c 'import sys; s=sys.stdin.buffer; n=int(s.readline(16)); exec(compile(s.read(n),"<daylight_clipboard>","exec"))'"#
 
-    let arguments: [String]
+    let host: String
+    let user: String
 
     init(host: String, user: String) throws {
         guard Self.validHost(host) else { throw ClipboardFailure.host }
@@ -12,19 +13,42 @@ struct SSHCommand: Sendable {
               user.allSatisfy({ $0.isLetter || $0.isNumber || "_.-".contains($0) })
         else { throw ClipboardFailure.user }
 
-        // No shell on the Mac. Ignore ssh_config aliases, Match exec, proxy
-        // commands, forwarding and multiplexing. Keep OpenSSH's known hosts,
-        // default identity files and access to keys already in the local agent.
-        arguments = [
+        self.host = host
+        self.user = user
+    }
+
+    // Ignore ssh_config aliases, Match exec, proxy commands, forwarding and
+    // multiplexing. Keep the exact same default host key files for both paths.
+    private var options: [String] {
+        [
             "-F", "/dev/null", "-T", "-x", "-a",
-            "-o", "BatchMode=yes", "-o", "PreferredAuthentications=publickey",
-            "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
+            "-o", "BatchMode=yes", "-o", "UpdateHostKeys=no",
             "-o", "CheckHostIP=no", "-o", "VerifyHostKeyDNS=no",
             "-o", "AddKeysToAgent=no", "-o", "ClearAllForwardings=yes",
             "-o", "ControlPath=none", "-o", "PermitLocalCommand=no",
             "-o", "ConnectTimeout=6", "-o", "ConnectionAttempts=1",
-            "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
+            "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2"
+        ]
+    }
+
+    var arguments: [String] {
+        options + [
+            "-o", "PreferredAuthentications=publickey",
+            "-o", "StrictHostKeyChecking=yes",
             "-l", user, "--", host, Self.bootstrap
+        ]
+    }
+
+    // Only an isolated, empty staging file can be the first writable file.
+    // This pass never presents a key or sees a script or clipboard data.
+    private var enrollmentArguments: [String] {
+        options + [
+            "-o", "StrictHostKeyChecking=accept-new", "-o", "HashKnownHosts=no",
+            "-o", "PreferredAuthentications=none", "-o", "IdentityAgent=none",
+            "-o", "IdentityFile=none", "-o", "PubkeyAuthentication=no",
+            "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no",
+            "-o", "HostbasedAuthentication=no", "-o", "GSSAPIAuthentication=no",
+            "-l", user, "--", host, "true"
         ]
     }
 
@@ -64,12 +88,12 @@ struct SSHCommand: Sendable {
         }
     }
 
-    func process() -> Process {
+    func process(knownHosts: [String], enrolling: Bool) -> Process {
         let child = Process()
         child.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        child.arguments = arguments
+        child.arguments = knownHosts + (enrolling ? enrollmentArguments : arguments)
         var environment = ["LC_ALL": "C", "PATH": "/usr/bin:/bin", "SSH_ASKPASS_REQUIRE": "never"]
-        environment["SSH_AUTH_SOCK"] = ProcessInfo.processInfo.environment["SSH_AUTH_SOCK"]
+        if !enrolling { environment["SSH_AUTH_SOCK"] = ProcessInfo.processInfo.environment["SSH_AUTH_SOCK"] }
         child.environment = environment
         return child
     }
