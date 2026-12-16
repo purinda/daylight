@@ -1,13 +1,28 @@
 import Foundation
+import dnssd
 
-// Never surface transport errors, request URLs or server-supplied messages.
+// Keep numeric transport codes only. Never display raw error strings, URLs or server messages.
 enum SessionError: LocalizedError, Equatable {
     case busy, missingPairing, pairingRejected, wrongPIN, pairingBusy
     case changedHost, changedCertificate, invalidResponse, unauthorized
-    case keychain, crypto, unavailable, timedOut, pinExpired, tls
-    case connectionLost, localNetworkDenied, nameLookup
+    case keychain, crypto, unavailable(Int), timedOut, pinExpired, tls
+    case connectionLost, localNetworkDenied, nameLookup(DNSServiceErrorType), network(POSIXErrorCode)
     case unsupportedMode, noDesktop, otherApp, noH264, launchFailed
     case rejected(Int)
+
+    // A hostname's parent path can stay satisfied while every resolved address
+    // is temporarily unreachable. A fresh connection can reevaluate those paths.
+    var transientLookupFailure: Bool {
+        switch self {
+        case .connectionLost, .timedOut, .network(.ENETDOWN), .network(.ENETUNREACH),
+             .network(.EHOSTDOWN), .network(.EHOSTUNREACH), .network(.EAGAIN):
+            return true
+        case .nameLookup(let code):
+            return code == kDNSServiceErr_Transient || code == kDNSServiceErr_Timeout
+                || code == kDNSServiceErr_DefunctConnection
+        default: return false
+        }
+    }
 
     var errorDescription: String? {
         switch self {
@@ -22,7 +37,12 @@ enum SessionError: LocalizedError, Equatable {
         case .unauthorized: return "Sunshine no longer accepts this pairing. Enable Daylight in Sunshine or pair again."
         case .keychain: return "Couldn’t access the pairing in Keychain. Check that your login keychain is unlocked."
         case .crypto: return "Couldn’t verify the pairing credentials. Try pairing again."
-        case .unavailable: return "Couldn’t reach Sunshine. Check the computer, network and port."
+        case .network(.ECONNREFUSED): return "The computer refused the connection. Check that Sunshine is running and the port is correct."
+        case .network(.EACCES), .network(.EPERM):
+            return "Access was denied. Check Daylight’s Local Network permission and your firewall settings."
+        case .network where transientLookupFailure:
+            return "No route to Sunshine was available. Check the computer’s network connection and Daylight in System Settings → Privacy & Security → Local Network."
+        case .unavailable, .network: return "Couldn’t reach Sunshine. Check the computer, network and port."
         case .localNetworkDenied: return "macOS blocked local network access. Allow Daylight in System Settings → Privacy & Security → Local Network, then try again."
         case .nameLookup: return "Couldn’t find the saved computer. Check its name and your network connection."
         case .connectionLost: return "The connection to Sunshine closed unexpectedly. Check the network and try again."
@@ -70,6 +90,7 @@ struct StartupFailure: LocalizedError {
 
     let step: Step
     let cause: SessionError
+    var attempt = 1
 
     // Allowlisted codes stay useful in a screenshot without exposing request
     // URLs, addresses, credentials, or server-provided messages.
@@ -77,8 +98,9 @@ struct StartupFailure: LocalizedError {
         let reason: String
         switch cause {
         case .localNetworkDenied: reason = "LAN"
-        case .nameLookup: reason = "DNS"
-        case .unavailable: reason = "NET"
+        case .nameLookup(let code): reason = "DNS\(code)"
+        case .network(let code): reason = "POSIX-\(code.rawValue)"
+        case .unavailable(let code): reason = "NET-\(code)"
         case .connectionLost: reason = "LOST"
         case .timedOut: reason = "TIMEOUT"
         case .tls: reason = "TLS"
@@ -103,6 +125,7 @@ struct StartupFailure: LocalizedError {
         default:
             detail = cause.errorDescription ?? "Check Sunshine and try again."
         }
-        return "\(step.rawValue) failed (\(code)). \(detail)"
+        let diagnostic = step == .lookup ? "\(code), attempt \(attempt)" : code
+        return "\(step.rawValue) failed (\(diagnostic)). \(detail)"
     }
 }

@@ -6,6 +6,43 @@ import XCTest
 final class SunshineClientTests: XCTestCase {
     private let body = "<root status_code='200'><uniqueid>pc-1</uniqueid><hostname>Linux</hostname></root>"
 
+    func testAddUsesOneFreshLookupForTransientRouteIssue() async throws {
+        let underlying = NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXErrorCode.ENETDOWN.rawValue))
+        var attempts = 0
+        let info = try await SunshineClient.lookup {
+            attempts += 1
+            if attempts == 1 {
+                throw URLError(.notConnectedToInternet, userInfo: [NSUnderlyingErrorKey: underlying])
+            }
+            return try ServerInfo.parse(Data(body.utf8))
+        }
+        XCTAssertEqual(info.id, "pc-1")
+        XCTAssertEqual(attempts, 2)
+    }
+
+    func testAddTimeoutBoundAndNoRetryOnRefusalInvalidNameOrDeniedAccess() async throws {
+        let denied = NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXErrorCode.EACCES.rawValue))
+        for (failure, limit) in [
+            (URLError(.timedOut, userInfo: [NSLocalizedDescriptionKey: "private detail"]), 2),
+            (URLError(.networkConnectionLost, userInfo: [NSUnderlyingErrorKey: denied]), 1),
+            (URLError(.cannotFindHost), 1), (URLError(.cannotConnectToHost), 1)
+        ] {
+            var attempts = 0
+            do {
+                _ = try await SunshineClient.lookup {
+                    attempts += 1
+                    throw failure
+                }
+                XCTFail("Unexpected lookup success")
+            } catch let error as HostError {
+                XCTAssertEqual(error, .lookup(failure.code.rawValue, attempt: limit))
+                XCTAssertTrue(error.localizedDescription.contains("ADD-URL\(failure.code.rawValue), attempt \(limit)"))
+                XCTAssertFalse(error.localizedDescription.contains("private detail"))
+            }
+            XCTAssertEqual(attempts, limit)
+        }
+    }
+
     func testFetchesOnlyPublicMetadataOnSelectedPort() async throws {
         let endpoint = try await serve("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + body) { request in
             XCTAssertTrue(request.hasPrefix("GET /serverinfo HTTP/1.1\r\n"))

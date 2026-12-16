@@ -13,6 +13,7 @@ private actor StartupScript {
     nonisolated let id = UUID()
     private var replies: [Reply]
     private(set) var history: [String] = []
+    private(set) var timeouts: [TimeInterval] = []
     private let first: XCTestExpectation?
 
     init(_ replies: [Reply], first: XCTestExpectation? = nil) {
@@ -24,8 +25,8 @@ private actor StartupScript {
         let store = MemoryStore()
         let identity = try ClientCredentials.generate()
         store.save(Pairing(client: identity, serverDER: try ClientCredentials.certificateDER(identity.certificate)), for: id)
-        return SunshineSessionClient(store: store) { [self] http, path, query, _ in
-            try await reply(path, secure: http.trust != nil, anonymous: query.isEmpty)
+        return SunshineSessionClient(store: store) { [self] http, path, query, timeout in
+            try await reply(path, secure: http.trust != nil, anonymous: query.isEmpty, timeout: timeout)
         }
     }
 
@@ -34,8 +35,9 @@ private actor StartupScript {
                                        width: 1920, height: 1080, fps: 60, bitrateKbps: 20_000)
     }
 
-    private func reply(_ path: String, secure: Bool, anonymous: Bool) async throws -> Data {
+    private func reply(_ path: String, secure: Bool, anonymous: Bool, timeout: TimeInterval) async throws -> Data {
         history.append(secure ? path : "public " + path)
+        timeouts.append(timeout)
         if history.count == 1 { first?.fulfill() }
         XCTAssertEqual(secure, !anonymous)
         guard !replies.isEmpty else {
@@ -66,6 +68,38 @@ private actor StartupScript {
 }
 
 final class StartupTests: XCTestCase {
+    func testColdHostnameRouteWaitRetriesFreshPublicProbeAndLaunchesOnce() async throws {
+        // Resolved address paths can be prohibited while the parent hostname
+        // path still appears satisfied. Only a generic wait reaches the client.
+        var cold = RequestProgress()
+        XCTAssertFalse(try cold.shouldSend(.waiting(.posix(.ENETDOWN)), localNetworkDenied: false))
+        XCTAssertFalse(cold.extendForPermission(publicProbe: true))
+        let script = StartupScript([.error(cold.deadlineError), .status(0), .status(0), .apps, .success])
+        _ = try await script.connect(script.client())
+        let history = await script.history
+        XCTAssertEqual(history, ["public /serverinfo", "public /serverinfo", "/serverinfo", "/applist", "/launch"])
+    }
+
+    func testPersistentRouteFailureStopsAfterTwoBoundedProbesAndExplainsWhy() async throws {
+        let unreachable = RequestProgress.failure(.posix(.EHOSTUNREACH))
+        let script = StartupScript([.error(unreachable), .error(unreachable)])
+        do {
+            _ = try await script.connect(script.client())
+            XCTFail("Ignored unreachable host")
+        } catch let error as StartupFailure {
+            let message = error.localizedDescription
+            XCTAssertTrue(message.contains("LOOKUP-POSIX-\(POSIXErrorCode.EHOSTUNREACH.rawValue)"))
+            XCTAssertTrue(message.contains("attempt 2"))
+            XCTAssertTrue(message.contains("Local Network"))
+            XCTAssertFalse(message.contains("macOS blocked"))
+            XCTAssertFalse(message.contains("studio.invalid"))
+        }
+        let history = await script.history
+        let timeouts = await script.timeouts
+        XCTAssertEqual(history, ["public /serverinfo", "public /serverinfo"])
+        XCTAssertEqual(timeouts, [5, 5])
+    }
+
     func testColdPermissionWaitIsBoundedAndOnlyOneSendFollowsAllow() throws {
         var cold = RequestProgress()
         XCTAssertFalse(try cold.shouldSend(.waiting(.posix(.ENETDOWN))))
@@ -83,9 +117,61 @@ final class StartupTests: XCTestCase {
         var warm = RequestProgress()
         XCTAssertFalse(warm.extendForPermission(publicProbe: true))
         XCTAssertTrue(try warm.shouldSend(.ready))
+        XCTAssertEqual(warm.deadlineError, .timedOut)
         warm.observedLocalNetworkBlock()
         XCTAssertFalse(warm.extendForPermission(publicProbe: true))
-        XCTAssertEqual(warm.deadlineError, .timedOut)
+        XCTAssertEqual(warm.deadlineError, .localNetworkDenied)
+    }
+
+    func testPolicyEvidenceFollowsStateAndIOErrorsUntilReady() throws {
+        for code: POSIXErrorCode in [.EPERM, .EACCES, .ENETDOWN, .EHOSTUNREACH] {
+            var progress = RequestProgress()
+            progress.observedLocalNetworkBlock()
+            XCTAssertFalse(try progress.shouldSend(.waiting(.posix(code))))
+            XCTAssertEqual(progress.reason(for: .posix(code)), .localNetworkDenied)
+            XCTAssertThrowsError(try progress.shouldSend(.failed(.posix(code)))) {
+                XCTAssertEqual($0 as? SessionError, .localNetworkDenied)
+            }
+            XCTAssertTrue(try progress.shouldSend(.ready))
+            XCTAssertEqual(progress.reason(for: .posix(code)), .network(code))
+            XCTAssertEqual(progress.reason(for: .posix(code), localNetworkDenied: true), .localNetworkDenied)
+            progress.observedLocalNetworkBlock()
+            XCTAssertEqual(progress.reason(for: .posix(code)), .localNetworkDenied)
+            XCTAssertEqual(progress.reason(for: .tls(-1)), .tls)
+        }
+    }
+
+    func testPermissionRefusalAndInvalidLookupDoNotRetry() async throws {
+        for code: POSIXErrorCode in [.EPERM, .EACCES, .ECONNREFUSED, .EINVAL, .ECANCELED, .EADDRNOTAVAIL] {
+            let failure = RequestProgress.failure(.posix(code))
+            let script = StartupScript([.error(failure)])
+            do {
+                _ = try await script.connect(script.client())
+                XCTFail("Ignored terminal lookup error")
+            } catch let error as StartupFailure {
+                XCTAssertEqual(error.cause, .network(code))
+                XCTAssertTrue(error.localizedDescription.contains("LOOKUP-POSIX-\(code.rawValue), attempt 1"))
+            }
+            let history = await script.history
+            XCTAssertEqual(history, ["public /serverinfo"])
+        }
+    }
+
+    func testTransientResolverFailureCanRetryButMissingNameStopsWithCode() async throws {
+        let transient = DNSServiceErrorType(kDNSServiceErr_Transient)
+        let missing = DNSServiceErrorType(kDNSServiceErr_NoSuchRecord)
+        let script = StartupScript([.error(RequestProgress.failure(.dns(transient))),
+                                    .error(RequestProgress.failure(.dns(missing)))])
+        do {
+            _ = try await script.connect(script.client())
+            XCTFail("Ignored missing DNS record")
+        } catch let error as StartupFailure {
+            XCTAssertTrue(error.localizedDescription.contains("LOOKUP-DNS\(missing), attempt 2"))
+            XCTAssertFalse(error.localizedDescription.contains("studio.invalid"))
+        }
+        XCTAssertFalse(RequestProgress.failure(.dns(missing)).transientLookupFailure)
+        let history = await script.history
+        XCTAssertEqual(history, ["public /serverinfo", "public /serverinfo"])
     }
 
     func testCancellingColdPermissionWaitDoesNotLaunchAndWarmAttemptSucceeds() async throws {
@@ -111,7 +197,8 @@ final class StartupTests: XCTestCase {
         XCTAssertThrowsError(try progress.shouldSend(.failed(.posix(.ENETDOWN)))) {
             XCTAssertEqual($0 as? SessionError, .localNetworkDenied)
         }
-        XCTAssertEqual(RequestProgress.failure(.dns(DNSServiceErrorType(kDNSServiceErr_NoSuchRecord))), .nameLookup)
+        let missing = DNSServiceErrorType(kDNSServiceErr_NoSuchRecord)
+        XCTAssertEqual(RequestProgress.failure(.dns(missing)), .nameLookup(missing))
     }
 
     func testDeniedLookupKeepsStageAndDoesNotReplayOrExposeAddress() async throws {
@@ -149,7 +236,7 @@ final class StartupTests: XCTestCase {
             XCTAssertEqual($0 as? SessionError, .tls)
         }
         XCTAssertThrowsError(try progress.shouldSend(.failed(.posix(.ECONNREFUSED)))) {
-            XCTAssertEqual($0 as? SessionError, .unavailable)
+            XCTAssertEqual($0 as? SessionError, .network(.ECONNREFUSED))
         }
     }
 
@@ -180,7 +267,7 @@ final class StartupTests: XCTestCase {
 
     func testCancelStopsRecoveryAndReleasesClientForNextConnect() async throws {
         let first = expectation(description: "First probe")
-        let script = StartupScript([.error(.connectionLost), .status(0), .status(0), .apps, .success], first: first)
+        let script = StartupScript([.error(.network(.ENETDOWN)), .status(0), .status(0), .apps, .success], first: first)
         let client = try script.client()
         let task = Task { try await script.connect(client) }
         await fulfillment(of: [first], timeout: 2)
@@ -195,7 +282,8 @@ final class StartupTests: XCTestCase {
     }
 
     func testTrustAndAuthenticatedFailuresDoNotRetry() async throws {
-        for failure in [SessionError.changedCertificate, .changedHost, .unauthorized, .tls, .connectionLost] {
+        for failure in [SessionError.changedCertificate, .changedHost, .unauthorized, .tls, .connectionLost,
+                        .network(.ENETDOWN)] {
             let script = StartupScript([.status(0), .error(failure)])
             do {
                 _ = try await script.connect(script.client())

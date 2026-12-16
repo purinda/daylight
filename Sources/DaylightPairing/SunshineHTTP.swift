@@ -40,43 +40,48 @@ struct SunshineHTTP: Sendable {
 /// first becomes available. Never send a state-changing GET twice.
 struct RequestProgress {
     private var sent = false
-    private var waiting: SessionError?
+    private var routeIssue: SessionError?
     private var extended = false
 
-    var deadlineError: SessionError { waiting ?? .timedOut }
+    var deadlineError: SessionError { routeIssue ?? .timedOut }
 
     mutating func observedLocalNetworkBlock() {
-        if !sent { waiting = .localNetworkDenied }
+        routeIssue = .localNetworkDenied
     }
 
     // The permission sheet can outlive the normal five-second lookup.
     // Keep this same unsent connection alive through one decision window.
     mutating func extendForPermission(publicProbe: Bool) -> Bool {
-        guard publicProbe, !sent, waiting == .localNetworkDenied, !extended else { return false }
+        guard publicProbe, !sent, routeIssue == .localNetworkDenied, !extended else { return false }
         extended = true
         return true
     }
 
-    mutating func shouldSend(_ state: NWConnection.State, localNetworkDenied: Bool = false) throws -> Bool {
-        // Network.framework can drop currentPath before delivering the final
-        // route error. Retain an explicit policy signal until the route works.
-        func reason(_ error: NWError) -> SessionError {
-            switch error {
-            case .posix(.ENETDOWN), .posix(.ENETUNREACH), .posix(.EHOSTUNREACH), .dns:
-                if waiting == .localNetworkDenied { return .localNetworkDenied }
-            default: break
+    // Network.framework can drop currentPath before the state, send or receive
+    // callback. Retain an explicit policy signal until the route works.
+    func reason(for error: NWError, localNetworkDenied: Bool = false) -> SessionError {
+        let failure = Self.failure(error)
+        if failure == .tls { return failure }
+        if localNetworkDenied { return .localNetworkDenied }
+        if routeIssue == .localNetworkDenied {
+            switch failure {
+            case .network(.EPERM), .network(.EACCES), .nameLookup: return .localNetworkDenied
+            default: if failure.transientLookupFailure { return .localNetworkDenied }
             }
-            return Self.failure(error, localNetworkDenied: localNetworkDenied)
         }
+        return failure
+    }
+
+    mutating func shouldSend(_ state: NWConnection.State, localNetworkDenied: Bool = false) throws -> Bool {
         switch state {
         case .waiting(let error):
-            let problem = reason(error)
+            let problem = reason(for: error, localNetworkDenied: localNetworkDenied)
             guard !sent, problem != .tls else { throw problem }
-            waiting = problem
+            routeIssue = problem
         case .failed(let error):
-            throw reason(error)
+            throw reason(for: error, localNetworkDenied: localNetworkDenied)
         case .ready where !sent:
-            waiting = nil
+            routeIssue = nil
             sent = true
             return true
         default: break
@@ -84,16 +89,16 @@ struct RequestProgress {
         return false
     }
 
-    static func failure(_ error: NWError, localNetworkDenied: Bool = false) -> SessionError {
-        if case .tls = error { return .tls }
-        if localNetworkDenied { return .localNetworkDenied }
+    static func failure(_ error: NWError) -> SessionError {
         switch error {
+        case .tls: return .tls
         case .dns(let code) where code == kDNSServiceErr_PolicyDenied: return .localNetworkDenied
-        case .dns: return .nameLookup
+        case .dns(let code): return .nameLookup(code)
         case .posix(.ECONNRESET), .posix(.ECONNABORTED), .posix(.ENETRESET), .posix(.EPIPE):
             return .connectionLost
         case .posix(.ETIMEDOUT): return .timedOut
-        default: return .unavailable
+        case .posix(let code): return .network(code)
+        default: return .unavailable(error.errorCode)
         }
     }
 }
@@ -164,8 +169,7 @@ private final class Exchange: @unchecked Sendable {
                                 self.pinMatched = false
                                 self.identityRequested = false
                             }
-                            let denied = self.connection.currentPath?.unsatisfiedReason == .localNetworkDenied
-                            guard try self.progress.shouldSend(state, localNetworkDenied: denied) else { return }
+                            guard try self.progress.shouldSend(state, localNetworkDenied: self.localNetworkDenied) else { return }
                             guard !self.secure || (self.pinMatched && self.identityRequested) else {
                                 return self.finish(.failure(SessionError.tls))
                             }
@@ -219,8 +223,12 @@ private final class Exchange: @unchecked Sendable {
         }
     }
 
+    private var localNetworkDenied: Bool {
+        connection.currentPath?.unsatisfiedReason == .localNetworkDenied
+    }
+
     private func fail(_ error: NWError) {
-        finish(.failure(RequestProgress.failure(error)))
+        finish(.failure(progress.reason(for: error, localNetworkDenied: localNetworkDenied)))
     }
 
     private func finish(_ result: Result<Data, Error>) {

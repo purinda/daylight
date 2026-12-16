@@ -123,8 +123,10 @@ public actor SunshineSessionClient {
     private func request<T>(_ step: StartupFailure.Step, _ http: SunshineHTTP, query: String,
                             recover: Bool = false, decode: (SunshineResponse) throws -> T) async throws -> T {
         let timeout: TimeInterval = step == .resume || step == .launch ? 30 : 5
-        // Only Connect's initial, anonymous status check is replayable.
-        var retry = recover && step == .lookup && http.trust == nil && query.isEmpty
+        // Only Connect's initial, anonymous status check is replayable. Each
+        // call to send creates a fresh Exchange and NWConnection for the same host.
+        let canRetry = recover && step == .lookup && http.trust == nil && query.isEmpty
+        var attempt = 1
         while true {
             try Task.checkCancellation()
             do {
@@ -133,17 +135,17 @@ public actor SunshineSessionClient {
                 return try decode(SunshineResponse(data))
             } catch let error as SessionError {
                 try Task.checkCancellation()
-                if retry && (error == .connectionLost || error == .timedOut) {
-                    retry = false
+                if canRetry && attempt == 1 && error.transientLookupFailure {
+                    attempt += 1
                     try await Task.sleep(for: .milliseconds(250))
                     continue
                 }
                 switch error {
                 case .changedCertificate, .changedHost, .unauthorized, .noDesktop: throw error
                 // The PIN meanings of these XML statuses only apply to /pair.
-                case .pinExpired: throw StartupFailure(step: step, cause: .rejected(408))
-                case .pairingBusy: throw StartupFailure(step: step, cause: .rejected(409))
-                default: throw StartupFailure(step: step, cause: error)
+                case .pinExpired: throw StartupFailure(step: step, cause: .rejected(408), attempt: attempt)
+                case .pairingBusy: throw StartupFailure(step: step, cause: .rejected(409), attempt: attempt)
+                default: throw StartupFailure(step: step, cause: error, attempt: attempt)
                 }
             }
         }
