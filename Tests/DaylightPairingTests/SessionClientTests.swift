@@ -114,6 +114,52 @@ final class SessionClientTests: XCTestCase {
         XCTAssertTrue(fixture.history.isEmpty)
     }
 
+    // Rebuild the client for every first attempt. Only the saved pairing
+    // and the loopback Sunshine endpoint survive across client instances.
+    func testFirstConnectWithSavedPairingAcrossTenFreshClients() async throws {
+        let fixture = try SunshineFixture()
+        try await fixture.pair()
+        for index in 0..<10 {
+            let resuming = !index.isMultiple(of: 2)
+            fixture.set(resuming ? .desktopRunning : .normal)
+            let client = SunshineSessionClient(store: fixture.store)
+            let paired = await client.isPaired(id: fixture.id)
+            XCTAssertTrue(paired)
+            let start = fixture.history.count
+            let launch = try await client.launchDesktop(id: fixture.id, endpoint: fixture.endpoint,
+                                                         width: 1920, height: 1080, fps: 60, bitrateKbps: 20_000)
+            let setup = ["/serverinfo", "TLS /serverinfo", "TLS /applist"]
+            let expected = setup + (resuming ? ["TLS /serverinfo", "TLS /resume"] : ["TLS /launch"])
+            XCTAssertEqual(Array(fixture.history.dropFirst(start)), expected)
+            XCTAssertEqual(launch.codecSupport, 257)
+        }
+    }
+
+    func testInterruptedLookupRecoversButLostLaunchReplyNeverRepeatsLaunch() async throws {
+        let fixture = try SunshineFixture()
+        try await fixture.pair()
+        let before = fixture.history.count
+        fixture.set(.dropFirstLookup)
+        _ = try await fixture.launch()
+        XCTAssertEqual(Array(fixture.history.dropFirst(before)),
+                       ["/serverinfo", "/serverinfo", "TLS /serverinfo", "TLS /applist", "TLS /launch"])
+
+        fixture.set(.dropLaunchReply)
+        let next = fixture.history.count
+        do {
+            _ = try await fixture.launch()
+            XCTFail("Accepted a launch with no response")
+        } catch let failure as StartupFailure {
+            XCTAssertEqual(failure.step, .launch)
+        }
+        XCTAssertEqual(Array(fixture.history.dropFirst(next)),
+                       ["/serverinfo", "TLS /serverinfo", "TLS /applist", "TLS /launch"])
+        let retry = fixture.history.count
+        _ = try await fixture.launch()
+        XCTAssertEqual(Array(fixture.history.dropFirst(retry)),
+                       ["/serverinfo", "TLS /serverinfo", "TLS /applist", "TLS /serverinfo", "TLS /resume"])
+    }
+
     func testPairLaunchResumeAndForget() async throws {
         let fixture = try SunshineFixture()
         try await fixture.pair()

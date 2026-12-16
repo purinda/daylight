@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import DaylightDesktop
 import DaylightPairing
@@ -35,6 +36,7 @@ final class SessionModel: ObservableObject {
         }
     }
     @Published var mode = DesktopMode.fullHD
+    @Published var preferHEVC = true
     @Published var failure: Failure?
     @Published var terminal = false {
         didSet {
@@ -55,6 +57,7 @@ final class SessionModel: ObservableObject {
     private let makeSurface: @MainActor () -> any SessionSurface
     private let worker = DispatchQueue(label: "app.daylight.stream", qos: .userInitiated)
     private var control: (any StreamControl)?
+    private var powerEvents: AnyCancellable?
     private var statusRequest: UUID?
     private var attempt: UUID?
     private(set) var surface: (any SessionSurface)?
@@ -67,6 +70,7 @@ final class SessionModel: ObservableObject {
         client: any HostSessions = SunshineSessionClient(),
         clipboard: (any ClipboardLink)? = nil,
         preferences: UserDefaults? = nil,
+        workspace: NotificationCenter? = nil,
         makeSurface: @escaping @MainActor () -> any SessionSurface = { DesktopView(frame: .zero) }
     ) {
         self.client = client
@@ -74,6 +78,27 @@ final class SessionModel: ObservableObject {
         self.preferences = preferences
         sunshinePaste = preferences?.object(forKey: Self.pasteKey) as? Bool ?? true
         self.makeSurface = makeSurface
+        // Observe before a desktop surface exists. Sleep can race pairing,
+        // the initial status request, or the blocking stream startup.
+        if let workspace {
+            powerEvents = Publishers.Merge3(
+                workspace.publisher(for: NSWorkspace.willSleepNotification),
+                workspace.publisher(for: NSWorkspace.screensDidSleepNotification),
+                workspace.publisher(for: NSWorkspace.sessionDidResignActiveNotification)
+            ).sink { [weak self] event in
+                guard let self else { return }
+                if event.name == NSWorkspace.willSleepNotification ||
+                    self.phase == .launching || self.phase == .starting {
+                    // A suspended transport can look alive after wake. Leave
+                    // Desktop running on Linux. Also cancel an unfinished start
+                    // so it can't capture input while the display is asleep.
+                    self.disconnect()
+                } else if self.phase == .playing {
+                    self.releaseInput()
+                    self.disableClipboard()
+                }
+            }
+        }
     }
 
     func refreshPairing(for computer: SavedComputer) async {
@@ -130,10 +155,11 @@ final class SessionModel: ObservableObject {
         guard !busy, pairing[computer.id] == true else { return }
         let id = begin(.launching, computer)
         let requested = mode
+        let automaticCodec = preferHEVC
         operation = Task { [self] in
             do {
                 try Task.checkCancellation()
-                let stream = try await client.prepare(computer, mode: requested)
+                let stream = try await client.prepare(computer, mode: requested, preferHEVC: automaticCodec)
                 try Task.checkCancellation()
                 let view = makeSurface()
                 view.terminalProfile = terminal
@@ -187,7 +213,7 @@ final class SessionModel: ObservableObject {
         try await withCheckedThrowingContinuation { continuation in
             worker.async {
                 continuation.resume(with: Result {
-                    try stream.start({ surface.submit($0) }, terminated)
+                    try stream.start({ surface.submit($0, codec: $1) }, terminated)
                 })
             }
         }

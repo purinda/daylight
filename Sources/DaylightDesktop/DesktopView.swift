@@ -1,10 +1,11 @@
 import AppKit
+import CoreMedia
 import QuartzCore
 
-/// One view per connection. Only submit(_:) is called by the video worker.
+/// One view per connection. Only submit(_:codec:) is called by the video worker.
 @MainActor
 public final class DesktopView: NSView, Sendable {
-    private nonisolated let decoder = H264Decoder()
+    private nonisolated let decoder = VideoDecoder()
     private let presenter = VideoPresenter()
     private var clock: CADisplayLink?
     private var monitor: Any?
@@ -49,8 +50,8 @@ public final class DesktopView: NSView, Sendable {
     public required init?(coder: NSCoder) { fatalError() }
 
     /// Submit one complete access unit in decode order. Return false to request an IDR.
-    public nonisolated func submit(_ annexB: Data) -> Bool {
-        decoder.submit(annexB)
+    public nonisolated func submit(_ annexB: Data, codec: CMVideoCodecType = kCMVideoCodecType_H264) -> Bool {
+        decoder.submit(annexB, codec: codec)
     }
 
     public override func viewWillMove(toWindow newWindow: NSWindow?) {

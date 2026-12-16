@@ -14,7 +14,7 @@ struct DecodedFrame: @unchecked Sendable {
 
 /// VideoToolbox may call back inline or on another thread. Never hold the
 /// output lock across a VT call or ask a VT callback to take the submit lock.
-final class H264Decoder: @unchecked Sendable {
+final class VideoDecoder: @unchecked Sendable {
     private struct Output {
         var firstNumber: UInt64 = 1
         var pending = 0
@@ -26,6 +26,8 @@ final class H264Decoder: @unchecked Sendable {
     private let submitLock = NSLock()
     private var stopped = false
     private var number: UInt64 = 0
+    private var codec: CMVideoCodecType?
+    private var vps: Data?
     private var sps: Data?
     private var pps: Data?
     private var format: CMVideoFormatDescription?
@@ -33,14 +35,21 @@ final class H264Decoder: @unchecked Sendable {
 
     var latest: DecodedFrame? { output.withLock { $0.latest } }
 
-    func submit(_ data: Data) -> Bool {
+    func submit(_ data: Data, codec: CMVideoCodecType = kCMVideoCodecType_H264) -> Bool {
         submitLock.lock()
         defer { submitLock.unlock() }
         guard !stopped else { return false }
         return autoreleasepool {
-            guard let unit = try? H264AccessUnit(annexB: data), submit(unit) else {
+            if self.codec != codec {
+                invalidate()
+                vps = nil
+                sps = nil
+                pps = nil
+                self.codec = codec
+            }
+            guard let unit = try? VideoAccessUnit(annexB: data, codec: codec), submit(unit) else {
                 // A dropped compressed picture may be a reference. Only resume
-                // at an IDR. Returning false asks the core to request one.
+                // at a random access frame. Returning false asks the core to request one.
                 invalidate()
                 return false
             }
@@ -48,7 +57,11 @@ final class H264Decoder: @unchecked Sendable {
         }
     }
 
-    private func submit(_ unit: H264AccessUnit) -> Bool {
+    private func submit(_ unit: VideoAccessUnit) -> Bool {
+        if let newVPS = unit.vps, newVPS != vps {
+            vps = newVPS
+            invalidate()
+        }
         if let newSPS = unit.sps, newSPS != sps {
             sps = newSPS
             invalidate()
@@ -59,7 +72,7 @@ final class H264Decoder: @unchecked Sendable {
         }
         if output.withLock({ $0.failed }) { invalidate() }
         if session == nil {
-            guard unit.isIDR, let sps, let pps, configure(sps, pps) else { return false }
+            guard unit.isRandomAccess, let sps, let pps, configure(sps, pps) else { return false }
         }
         guard let session, let format,
               let sample = try? CMSampleBuffer(dataBuffer: unit.block, formatDescription: format,
@@ -94,9 +107,15 @@ final class H264Decoder: @unchecked Sendable {
     }
 
     private func configure(_ sps: Data, _ pps: Data) -> Bool {
-        guard let description = try? CMVideoFormatDescription(h264ParameterSets: [sps, pps]) else {
-            return false
-        }
+        let description: CMVideoFormatDescription
+        do {
+            if codec == kCMVideoCodecType_HEVC {
+                guard let vps else { return false }
+                description = try CMVideoFormatDescription(hevcParameterSets: [vps, sps, pps])
+            } else {
+                description = try CMVideoFormatDescription(h264ParameterSets: [sps, pps])
+            }
+        } catch { return false }
         let size = description.dimensions
         guard (2...8192).contains(size.width), (2...8192).contains(size.height) else { return false }
         let specification = [kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder: true]
@@ -125,6 +144,7 @@ final class H264Decoder: @unchecked Sendable {
         submitLock.withLock {
             stopped = true
             invalidate()
+            vps = nil
             sps = nil
             pps = nil
         }

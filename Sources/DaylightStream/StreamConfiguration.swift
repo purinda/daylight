@@ -9,7 +9,7 @@ enum StreamError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .invalidConfiguration: return "The host or stream settings are incompatible with H.264 streaming."
+        case .invalidConfiguration: return "The host or stream settings are incompatible with this video mode."
         case .busy: return "A streaming session is already in progress."
         case .cancelled: return "Streaming was cancelled."
         case .connection(let stage, let code):
@@ -55,7 +55,8 @@ extension StreamSession {
 }
 
 func streamConfiguration(
-    inputKey: Data, inputIV: Data, width: Int, height: Int, fps: Int, bitrateKbps: Int
+    inputKey: Data, inputIV: Data, width: Int, height: Int, fps: Int, bitrateKbps: Int,
+    allowHEVC: Bool = false
 ) throws -> STREAM_CONFIGURATION {
     guard inputKey.count == 16, inputIV.count == 16,
           (2...4096).contains(width), (2...4096).contains(height),
@@ -73,7 +74,7 @@ func streamConfiguration(
     config.streamingRemotely = STREAM_CFG_AUTO
     config.packetSize = 1024
     config.audioConfiguration = DL_AUDIO_STEREO
-    config.supportedVideoFormats = VIDEO_FORMAT_H264
+    config.supportedVideoFormats = VIDEO_FORMAT_H264 | (allowHEVC ? VIDEO_FORMAT_H265 : 0)
     config.colorSpace = COLORSPACE_REC_709
     config.colorRange = COLOR_RANGE_LIMITED
     config.encryptionFlags = Int32(bitPattern: ENCFLG_ALL)

@@ -4,46 +4,74 @@ import VideoToolbox
 import XCTest
 @testable import DaylightDesktop
 
-final class H264Tests: XCTestCase {
+final class VideoDecoderTests: XCTestCase {
     func testMultiSliceAnnexBWithPaddingAndEscapes() throws {
-        let unit = try H264AccessUnit(annexB: Data([
+        let unit = try VideoAccessUnit(annexB: Data([
             0, 0, 0, 0, 1, 9, 0xf0, 0, 0, 1, 0x67, 0x64, 0x11, 0, 0,
             0, 0, 0, 1, 0x68, 0x22, 0, 0, 1, 6, 0x80,
             0, 0, 0, 1, 0x65, 0, 0, 3, 1, 0x80, 0, 0, 1, 0x65, 0x33, 0, 0
         ]))
         XCTAssertEqual(unit.sps, Data([0x67, 0x64, 0x11]))
         XCTAssertEqual(unit.pps, Data([0x68, 0x22]))
-        XCTAssertTrue(unit.isIDR)
+        XCTAssertTrue(unit.isRandomAccess)
         XCTAssertEqual(try unit.block.dataBytes(), Data([
             0, 0, 0, 2, 6, 0x80, 0, 0, 0, 6, 0x65, 0, 0, 3, 1, 0x80, 0, 0, 0, 2, 0x65, 0x33
         ]))
-        let pFrame = try H264AccessUnit(annexB: Data([0xFA, 0, 0, 1, 0x41, 0x81]).dropFirst())
-        XCTAssertFalse(pFrame.isIDR)
+        let pFrame = try VideoAccessUnit(annexB: Data([0xFA, 0, 0, 1, 0x41, 0x81]).dropFirst())
+        XCTAssertFalse(pFrame.isRandomAccess)
         XCTAssertEqual(try pFrame.block.dataBytes(), Data([0, 0, 0, 2, 0x41, 0x81]))
     }
 
     func testMalformedAndIncompletePicturesRequestIDR() {
-        let decoder = H264Decoder()
+        let decoder = VideoDecoder()
         for input: [UInt8] in [
             [], [0], [0, 0, 1], [0, 0, 1, 0x65], [0, 0, 0, 2, 0x65, 1],
             [0, 0, 1, 0xe5, 1], [0, 0, 1, 7, 1], [1, 0, 0, 1, 0x41, 1],
             [0, 0, 1, 0x41, 1, 0, 0, 1], [0, 0, 1, 0x65, 1, 0, 0, 1, 0x41, 1]
         ] {
-            XCTAssertThrowsError(try H264AccessUnit(annexB: Data(input)))
+            XCTAssertThrowsError(try VideoAccessUnit(annexB: Data(input)))
             XCTAssertFalse(decoder.submit(Data(input)))
         }
         XCTAssertFalse(decoder.submit(Data([0, 0, 1, 0x65, 1])))
         XCTAssertFalse(decoder.submit(Data([0, 0, 1, 0x41, 1])))
     }
 
-    func testVideoToolboxRoundTripAndReconfiguration() throws {
-        let decoder = H264Decoder()
+    func testHEVCHeaderValidationAndRandomAccess() throws {
+        let hevc = kCMVideoCodecType_HEVC
+        for bytes: [UInt8] in [[0, 0, 1, 38, 1], [0, 0, 1, 38, 0, 0x80],
+                               [0, 0, 1, 39, 1, 0x80], [0, 0, 1, 38, 9, 0x80],
+                               [0, 0, 1, 64, 1, 0x80], [0, 0, 1, 78, 1, 0x80]] {
+            XCTAssertThrowsError(try VideoAccessUnit(annexB: Data(bytes), codec: hevc))
+        }
+        let cra = Data([0, 0, 1, 42, 1, 0x80])
+        XCTAssertTrue(try VideoAccessUnit(annexB: cra, codec: hevc).isRandomAccess)
+        XCTAssertFalse(VideoDecoder().submit(cra, codec: hevc), "Incomplete HEVC parameters")
+        XCTAssertThrowsError(try VideoAccessUnit(annexB: cra, codec: kCMVideoCodecType_VP9))
+    }
+
+    func testHEVCVideoToolboxRoundTripAndReconfiguration() throws {
+        try XCTSkipUnless(VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC))
+        try roundTrip(codec: kCMVideoCodecType_HEVC)
+    }
+
+    func testH264VideoToolboxRoundTripAndReconfiguration() throws {
+        try roundTrip(codec: kCMVideoCodecType_H264)
+    }
+
+    private func roundTrip(codec: CMVideoCodecType) throws {
+        let decoder = VideoDecoder()
         for (index, width) in [1920, 1280].enumerated() {
-            let encoded = try encode(width: width, height: width * 9 / 16)
+            let encoded = try encode(width: width, height: width * 9 / 16, codec: codec)
             XCTAssertEqual(encoded.count, 2)
             for (offset, data) in encoded.enumerated() {
-                XCTAssertEqual(try H264AccessUnit(annexB: data).isIDR, offset == 0)
-                XCTAssertTrue(decoder.submit(data))
+                let picture = try VideoAccessUnit(annexB: data, codec: codec)
+                XCTAssertEqual(picture.isRandomAccess, offset == 0)
+                if offset == 0 {
+                    XCTAssertNotNil(picture.sps)
+                    XCTAssertNotNil(picture.pps)
+                    XCTAssertEqual(picture.vps != nil, codec == kCMVideoCodecType_HEVC)
+                }
+                XCTAssertTrue(decoder.submit(data, codec: codec))
             }
             let number = UInt64((index + 1) * 2)
             let deadline = Date().addingTimeInterval(3)
@@ -63,10 +91,10 @@ final class H264Tests: XCTestCase {
         XCTAssertFalse(decoder.submit(try XCTUnwrap(encode(width: 320, height: 240).first)))
     }
 
-    private func encode(width: Int, height: Int) throws -> [Data] {
+    private func encode(width: Int, height: Int, codec: CMVideoCodecType = kCMVideoCodecType_H264) throws -> [Data] {
         var session: VTCompressionSession?
         XCTAssertEqual(VTCompressionSessionCreate(
-            allocator: nil, width: Int32(width), height: Int32(height), codecType: kCMVideoCodecType_H264,
+            allocator: nil, width: Int32(width), height: Int32(height), codecType: codec,
             encoderSpecification: nil, imageBufferAttributes: nil, compressedDataAllocator: nil,
             outputCallback: nil, refcon: nil, compressionSessionOut: &session
         ), noErr)

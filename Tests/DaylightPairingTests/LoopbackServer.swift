@@ -80,6 +80,9 @@ final class LoopbackServer {
                 connection.send(content: Data((header + reply).utf8), completion: .contentProcessed { _ in
                     connection.cancel()
                 })
+            } catch FixtureError.dropConnection {
+                // Simulate a peer disappearing before returning an HTTP response.
+                connection.cancel()
             } catch {
                 XCTFail("Unexpected loopback request")
                 connection.cancel()
@@ -88,4 +91,4 @@ final class LoopbackServer {
     }
 }
 
-enum FixtureError: Error { case server, request, crypto }
+enum FixtureError: Error { case server, request, crypto, dropConnection }

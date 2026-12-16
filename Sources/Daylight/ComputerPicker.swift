@@ -171,8 +171,16 @@ struct ComputerPicker: View {
             Spacer(minLength: 0)
             Divider()
             HStack {
-                Text(paired == true ? "H.264 · Stereo" : "Pair using a PIN in Sunshine.")
-                    .foregroundStyle(PanelStyle.detail).font(.system(size: 13))
+                if paired == true {
+                    Picker("Video", selection: $session.preferHEVC) {
+                        Text("Automatic").tag(true)
+                        Text("H.264 only").tag(false)
+                    }
+                    .fixedSize()
+                    .help("Automatic uses HEVC when the Mac and Sunshine support it. Choose H.264 only for compatibility.")
+                } else {
+                    Text("Pair using a PIN in Sunshine.").foregroundStyle(PanelStyle.detail).font(.system(size: 13))
+                }
                 Spacer()
                 Button {
                     if paired == true { session.connect(computer) }

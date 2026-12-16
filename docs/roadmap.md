@@ -2,17 +2,42 @@
 
 [Daylight](../README.md) · [Desktop](desktop.md) · [Architecture](architecture.md) · [Clipboard](clipboard.md) · [Performance](performance.md)
 
-Daylight 1.0.0 includes pairing, streaming, optional two-way text sharing
-and simple session statistics. The checks below describe what to verify
-on a real desktop. Automated tests cover the client and helper.
+## Validation results
+
+Daylight 1.1.0 was tested on Apple silicon with isolated fixtures. The
+[test commands](../README.md#tests) cover the Swift and Python suites.
+The repeated process runs and real Linux display checks were separate.
+
+| Check | Result |
+| --- | --- |
+| First Connect | 100 of 100 fresh clients reached a verified launch or resume on the first attempt against loopback Sunshine fixtures. Ten independent test processes each paired once and recreated the client ten times with the same in-memory pairing. Five processes used debug builds and five used optimized builds. |
+| Interrupted startup | Closing the connection before any HTTP reply now permits one retry of the initial status check. A truncated reply fails. Dropping a launch reply never triggered another automatic launch. Explicit reconnect found the running desktop and resumed. |
+| Recovery | Ten simulated Mac sleep/wake cycles and ten stream-loss callbacks each allowed manual reconnect. Each stream stopped once, released input, dropped pending clipboard actions and ignored stale callbacks. Sleep during startup also passed. |
+| HEVC and H.264 | Tested five host, client and negotiated format combinations at the streaming callback boundary. Locally encoded 1080p and 720p frames passed VideoToolbox decoding, size changes and Metal orientation checks for both codecs. |
+| Text sharing | Isolated Debian 12 Xvfb with xclip and headless Sway with wl-clipboard each passed 20 exact transfers per direction through Daylight’s Swift clipboard code and Linux helper. The test used an in-memory Mac clipboard and a local pipe in place of SSH. Native Wayland ran with XWayland disabled. |
+
+A separate app test loaded the 1.0 saved-computer format with a custom
+Bonjour port. A single Connect started the simulated stream and left the
+saved record unchanged.
+
+The Linux helper also passed 20 transfers each way per desktop with
+explicit display settings, then another 20 each way with automatic display
+discovery. Cases included Unicode, multiple lines, a 32 KiB payload,
+unchanged selections, rejection of non-text data and release on disconnect.
+Wayland coverage is limited to Sway's data-control protocol.
 
 ## Remaining validation
 
-- Check the first connection after an update on macOS, including a saved
-  Bonjour hostname and a fresh Add Computer flow. If a lookup fails,
-  record the error code and attempt number.
-- Exercise both clipboard directions in real X11 and Wayland apps, then
-  check keyboard layouts, display changes, sleep and reconnect.
+- Quit the previous build, open the new app and click **Connect** once
+  on a saved Bonjour host. Record macOS Local Network and Keychain prompts,
+  any error code and attempt number, and time to first picture. Repeat with
+  a fresh Add Computer flow. Loopback tests cannot exercise macOS identity
+  changes after an update.
+- Check **Automatic** against an HEVC-capable Linux encoder. Confirm the
+  codec in Sunshine's log. Repeat with **H.264 only**. Check physical
+  sleep and network loss using the [desktop checks](#desktop-checks).
+- Verify the [full clipboard path](clipboard.md#first-experiment) with real
+  editors and terminals over a trusted SSH session on each target desktop.
 - Collect a repeatable performance baseline with developer-only tools.
   See the [performance targets](#performance-targets) for the measurements to collect.
 
@@ -69,8 +94,14 @@ contain only the three session readings and no benchmark tools.
 
 ## Later experiments
 
-Test composed text and IMEs, then HEVC for sharper high-resolution work at
-limited bandwidth. Investigate host-assisted mode changes and display selection
-only where the host can advertise, apply and restore a mode safely. Defer
-multiple simultaneous displays, file drops, image clipboard and microphone
-forwarding until there is a clear permission model and a measured use case.
+Test composed text and IMEs. Investigate host-assisted mode changes and
+display selection only where the host can advertise, apply and restore a
+mode safely.
+
+Stock Sunshine's [RTSP negotiation](https://github.com/SunshineStream/Sunshine/blob/v2026.914.233613/src/rtsp.cpp)
+and [stream transport](https://github.com/SunshineStream/Sunshine/blob/v2026.914.233613/src/stream.cpp)
+provide no supported client path for file transfer, image clipboard or
+microphone forwarding. The [clipboard proposal](https://github.com/SunshineStream/Sunshine/pull/5782)
+and [microphone proposal](https://github.com/SunshineStream/Sunshine/pull/4078)
+do not ship in that version. Revisit these features when a native protocol
+is available. Keep optional SSH sharing limited to plain text.

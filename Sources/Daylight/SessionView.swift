@@ -34,7 +34,7 @@ struct SessionView: View {
                     .buttonStyle(.plain)
                 }
                 if waitingForPicture {
-                    Text("Waiting for video. Check the Linux display and Sunshine’s encoder if the picture stays blank.")
+                    Text("Waiting for video. Check the Linux display and Sunshine’s encoder, or reconnect with H.264 only.")
                         .padding().frame(maxWidth: 380)
                         .panelBackground(in: RoundedRectangle(cornerRadius: 12))
                         .allowsHitTesting(false)
@@ -81,11 +81,6 @@ struct SessionView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             session.cancelClipboard()
-        }
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
-            .merge(with: NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.sessionDidResignActiveNotification),
-                   NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidSleepNotification))) { _ in
-            session.disableClipboard()
         }
         .task(id: session.phase) {
             guard session.phase == .playing else { return }

@@ -70,13 +70,18 @@ video aspect ratio or restores the picker’s geometry if the session ended.
 Focus loss or a Space switch releases input and cancels pending transfers.
 Click the picture to recapture. Sleep or disconnect ends clipboard sharing.
 
-## Recovery and audio goals
+## Recovery in 1.1.0
 
-Keep stereo audio playing with local volume and mute controls. Follow
-output-device changes without restarting video.
+- **Mac sleep** cancels an unfinished connection or stops the stream.
+  Linux Desktop keeps running. After wake, choose **Connect** to recheck
+  the host identity and resume. No connection starts on its own.
+- **Display sleep or switching Mac users** releases input and ends two-way
+  sharing. A running stream stays connected. Click the picture to regain
+  control. An unfinished stream start is cancelled.
+- **Network loss** ends the stream when the streaming core reports a
+  disconnect. Once the network returns, choose **Connect**. If a launch
+  response was lost, Daylight checks what is running before sending
+  another request. Re-enable two-way sharing for the new stream.
 
-On sleep, lock or link loss, stop forwarding, silence and flush audio, discard
-pending transfers and show the disconnected state on return. Try a bounded,
-cancellable reconnect after wake or network recovery. Recheck host identity and
-session state before resuming. Offer a fresh launch if the session ended.
-Require a click to recapture and fresh consent to share text after disconnect.
+Further audio checks include output-device changes during playback,
+volume and mute controls, and recovery without duplicate sound.

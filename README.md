@@ -1,7 +1,7 @@
 # Daylight
 
 Daylight is a native Mac client for Linux desktops running
-[Sunshine](https://github.com/SunshineStream/Sunshine). **1.0.0** streams
+[Sunshine](https://github.com/SunshineStream/Sunshine). Daylight streams
 your desktop with stereo sound, keyboard and pointer input, and
 [Mac paste through Sunshine](#shared-clipboard). Two-way sharing is optional.
 
@@ -11,6 +11,10 @@ the download and open Daylight. This build is signed locally and has
 not been notarized, so macOS may show a warning. Existing saved
 computers carry over.
 
+The **1.1.0 source build** adds automatic HEVC selection, handles a dropped
+first status check and disconnects cleanly when the Mac sleeps. See the
+[validation results and remaining checks](docs/roadmap.md#validation-results).
+
 ## Build and open
 
 Use macOS 14 or newer, Xcode with Swift 5.10 or newer, CMake, Perl and Make.
@@ -19,7 +23,7 @@ Run from the project root with the Xcode toolchain selected for this shell.
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 ./Scripts/build-app.sh
-open build/1.0.0/Daylight.app
+open build/1.1.0/Daylight.app
 ```
 
 The first build uses [the dependency script](Scripts/prepare-dependencies.sh)
@@ -61,7 +65,9 @@ addresses never silently replace entries.
    action to **Connect**. Pairing keys and the server certificate are stored
    in this Mac’s Keychain.
 3. Choose **1080p** at 60 fps and 20 Mbps, or **720p** at 60 fps and 10 Mbps
-   for slower links. Click **Connect**. Each connection verifies the paired
+   for slower links. In 1.1.0, leave **Video** on **Automatic** for HEVC
+   when Sunshine advertises it and the Mac supports hardware decoding.
+   Choose **H.264 only** for compatibility. Click **Connect**. Each connection verifies the paired
    identity and launches or resumes Desktop. If another application is
    running, finish it in Sunshine first.
 4. Type in a blank Linux editor, move the pointer, scroll and check stereo
@@ -78,6 +84,8 @@ addresses never silently replace entries.
    trip when available.
 6. Click the power button, close the window or quit to disconnect. Daylight
    leaves Desktop running on Linux. Click **Connect** again to resume.
+   In 1.1.0 the same action resumes after Mac sleep or a lost connection.
+   Enable two-way clipboard sharing again if needed.
 
 Use **… → Pair Again** only after verifying a changed server independently.
 **… → Forget Computer** removes credentials and the saved entry from this
@@ -149,8 +157,9 @@ while the saved key remains for future checks.
   the server independently. See [SSH troubleshooting](docs/clipboard.md#ssh-troubleshooting).
 - For a blank picture, check Sunshine’s display and encoder logs. For missing
   input, check Linux input permissions and click the picture to recapture.
-  The current data path uses H.264 SDR, stereo Opus and one stream per Mac
-  process. Resolution changes require reconnecting.
+  In 1.1.0, reconnect with **H.264 only** to rule out an incompatible HEVC
+  encoder. Daylight uses SDR video, stereo Opus and one stream per Mac
+  process. Resolution and codec changes require reconnecting.
 
 ## Tests
 

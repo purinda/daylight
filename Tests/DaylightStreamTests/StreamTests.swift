@@ -1,4 +1,5 @@
 import CMoonlight
+import CoreMedia
 @testable import DaylightStream
 import XCTest
 
@@ -13,7 +14,7 @@ private func begin(
     try session.start(host: "fixture.invalid", appVersion: "7.1.431.-1", gfeVersion: nil,
                       codecSupport: UInt32(SCM_H264), sessionURL: "rtspenc://fixture.invalid:48010",
                       inputKey: key, inputIV: iv, width: 1920, height: 1080, fps: 60,
-                      bitrateKbps: 20_000, video: video, terminated: terminated)
+                      bitrateKbps: 20_000, video: { data, _ in video(data) }, terminated: terminated)
 }
 
 final class StreamTests: XCTestCase {
@@ -29,7 +30,7 @@ final class StreamTests: XCTestCase {
             host: "fixture.invalid", appVersion: "1.0.0.0", gfeVersion: nil,
             codecSupport: UInt32(SCM_H264), sessionURL: nil, inputKey: key, inputIV: iv,
             width: 1280, height: 720, fps: 60, bitrateKbps: 10_000,
-            video: { _ in false }, terminated: { _ in XCTFail("unexpected termination") }
+            video: { _, _ in false }, terminated: { _ in XCTFail("unexpected termination") }
         ))
         XCTAssertNil(session.estimatedRTT)
     }
@@ -113,6 +114,54 @@ final class StreamTests: XCTestCase {
         XCTAssertEqual(stops, 1)
     }
 
+    func testServerAndClientMustOfferHEVCAndSetupChoosesActualBitstream() throws {
+        let h264 = VIDEO_FORMAT_H264
+        let both = h264 | VIDEO_FORMAT_H265
+        let cases: [(Int32, Bool, Int32, Int32, CMVideoCodecType)] = [
+            (SCM_H264, true, h264, h264, kCMVideoCodecType_H264),
+            (SCM_H264 | SCM_HEVC_MAIN10, true, h264, h264, kCMVideoCodecType_H264),
+            (SCM_H264 | SCM_HEVC, false, h264, h264, kCMVideoCodecType_H264),
+            (SCM_H264 | SCM_HEVC, true, both, h264, kCMVideoCodecType_H264),
+            (SCM_H264 | SCM_HEVC, true, both, VIDEO_FORMAT_H265, kCMVideoCodecType_HEVC)
+        ]
+        for (capability, allow, offered, chosen, expected) in cases {
+            var driver = StreamDriver()
+            let capture = FrameCapture()
+            driver.start = { _, config, _, renderer, _, _, _, _, _ in
+                XCTAssertEqual(config?.pointee.supportedVideoFormats, offered)
+                let setup = renderer?.pointee.setup
+                XCTAssertEqual(setup?(VIDEO_FORMAT_H265_MAIN10, 1280, 720, 60, nil, 0), -1)
+                if offered == h264 {
+                    XCTAssertEqual(setup?(VIDEO_FORMAT_H265, 1280, 720, 60, nil, 0), -1)
+                }
+                XCTAssertEqual(setup?(chosen, 1280, 720, 60, nil, 0), 0)
+                var byte: CChar = 42
+                withUnsafeMutablePointer(to: &byte) { data in
+                    var fragment = LENTRY(next: nil, data: data, length: 1, bufferType: BUFFER_TYPE_PICDATA)
+                    withUnsafeMutablePointer(to: &fragment) { list in
+                        var unit = DECODE_UNIT()
+                        unit.bufferList = list
+                        unit.fullLength = 1
+                        XCTAssertEqual(renderer?.pointee.submitDecodeUnit?(&unit), DR_OK)
+                    }
+                }
+                return 0
+            }
+            driver.stop = {}
+            let session = StreamSession(driver: driver)
+            defer { session.stop() }
+            try session.start(host: "fixture.invalid", appVersion: "7.1.431.-1", gfeVersion: nil,
+                              codecSupport: UInt32(capability), sessionURL: nil, inputKey: key, inputIV: iv,
+                              width: 1280, height: 720, fps: 60, bitrateKbps: 10_000, allowHEVC: allow,
+                              video: { bytes, format in
+                                  XCTAssertEqual(format, expected)
+                                  capture.store(bytes)
+                                  return true
+                              }, terminated: { _ in XCTFail("unexpected termination") })
+            XCTAssertEqual(capture.data, Data([42]))
+        }
+    }
+
     func testH264StereoAndLifetime() throws {
         var driver = StreamDriver()
         var stops = 0
@@ -170,6 +219,7 @@ final class StreamTests: XCTestCase {
         var driver = StreamDriver()
         var submit: DecoderRendererSubmitDecodeUnit?
         driver.start = { _, _, _, renderer, _, _, _, _, _ in
+            XCTAssertEqual(renderer?.pointee.setup?(VIDEO_FORMAT_H264, 1920, 1080, 60, nil, 0), 0)
             submit = renderer?.pointee.submitDecodeUnit
             return 0
         }

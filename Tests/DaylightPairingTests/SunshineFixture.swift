@@ -29,6 +29,7 @@ final class SunshineFixture: @unchecked Sendable {
 
     enum Mode {
         case normal, wrongPIN, holdPIN, otherApp, desktopRunning, changedID, stale, rejected, invalidSignature
+        case dropFirstLookup, dropLaunchReply
     }
     private var mode: Mode = .normal
     func set(_ value: Mode) { queue.sync { mode = value } }
@@ -72,6 +73,10 @@ final class SunshineFixture: @unchecked Sendable {
         let fields: String
         switch (secure, path) {
         case (_, "/serverinfo"):
+            if !secure, mode == .dropFirstLookup {
+                mode = .normal
+                throw FixtureError.dropConnection
+            }
             let current = mode == .otherApp ? 32 : mode == .desktopRunning ? 9001 : 0
             let hostID = secure && mode == .changedID ? UUID() : id
             fields = """
@@ -98,6 +103,10 @@ final class SunshineFixture: @unchecked Sendable {
             """
         case (true, "/launch"), (true, "/resume"):
             launches.append(query)
+            if mode == .dropLaunchReply {
+                mode = .desktopRunning
+                throw FixtureError.dropConnection
+            }
             let flag = path == "/launch" ? "gamesession" : "resume"
             fields = "<\(flag)>1</\(flag)><sessionUrl0>rtspenc://127.0.0.1:48111</sessionUrl0>"
         default: throw FixtureError.request

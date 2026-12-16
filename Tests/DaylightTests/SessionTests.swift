@@ -1,3 +1,5 @@
+import AppKit
+import CoreMedia
 import DaylightHosts
 import XCTest
 @testable import Daylight
@@ -25,7 +27,7 @@ private final class TestStream: StreamControl, @unchecked Sendable {
             record("start")
             switch startup {
             case .success:
-                XCTAssertTrue(video(Data([1, 2, 3])))
+                XCTAssertTrue(video(Data([1, 2, 3]), kCMVideoCodecType_H264))
             case .failure:
                 throw FixtureError()
             case .waitForInterrupt:
@@ -80,7 +82,7 @@ private final class TestSurface: SessionSurface {
         if inputEnabled { inputEnabled = false }
     }
     func shutdown() { stream.record("shutdown") }
-    nonisolated func submit(_ annexB: Data) -> Bool {
+    nonisolated func submit(_ annexB: Data, codec: CMVideoCodecType) -> Bool {
         XCTAssertFalse(Thread.isMainThread)
         stream.record("video")
         return annexB == Data([1, 2, 3])
@@ -130,6 +132,7 @@ private actor TestHosts: HostSessions {
     let failForget: Bool
     let delayLaunch: Bool
     private(set) var modes: [DesktopMode] = []
+    private(set) var codecPreferences: [Bool] = []
     private var pendingPIN: (@Sendable (String) -> Void)?
     private var pairing: CheckedContinuation<Void, Error>?
     private var launch: CheckedContinuation<Void, Never>?
@@ -162,8 +165,9 @@ private actor TestHosts: HostSessions {
         paired = false
     }
 
-    func prepare(_ computer: SavedComputer, mode: DesktopMode) async throws -> PreparedStream {
+    func prepare(_ computer: SavedComputer, mode: DesktopMode, preferHEVC: Bool) async throws -> PreparedStream {
         modes.append(mode)
+        codecPreferences.append(preferHEVC)
         guard modes.count <= requests.count else { throw FixtureError() }
         if delayLaunch { await withCheckedContinuation { launch = $0 } }
         return requests[modes.count - 1]
@@ -188,6 +192,35 @@ final class SessionTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(5))
         }
         XCTAssertTrue(condition(), line: line)
+    }
+
+    func testFirstConnectFromVersionOneSavedComputer() async throws {
+        // Keep the 1.0 wire format independent of the current encoder.
+        let bytes = Data("""
+        [{"id":"2E1445BB-DDF8-4CF2-80DD-7D220DF2BE27","name":"Studio",
+          "endpoint":{"host":"studio.local","port":48989}}]
+        """.utf8)
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try bytes.write(to: file, options: .withoutOverwriting)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let library = ComputerLibrary(file: file)
+        let saved = try XCTUnwrap(library.selected)
+        XCTAssertEqual(saved.id.uuidString, "2E1445BB-DDF8-4CF2-80DD-7D220DF2BE27")
+        XCTAssertEqual(saved.endpoint.displayAddress, "studio.local:48989")
+        let stream = TestStream()
+        let client = TestHosts(requests: [stream.prepare(.success)])
+        let model = SessionModel(client: client) { TestSurface(stream) }
+        await model.refreshPairing(for: saved)
+        model.connect(saved)
+        await model.operation?.value
+        XCTAssertEqual(model.phase, .playing)
+        XCTAssertEqual(model.host, saved)
+        XCTAssertNil(model.failure)
+        let modes = await client.modes
+        XCTAssertEqual(modes, [.fullHD])
+        model.disconnect()
+        await model.operation?.value
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
     }
 
     func testPINThenExplicitConnectOnly() async throws {
@@ -378,6 +411,125 @@ final class SessionTests: XCTestCase {
         model.disconnect()
         await model.operation?.value
         XCTAssertEqual(Array(second.events.suffix(2)), ["stop", "shutdown"])
+    }
+
+    func testDisplaySleepDuringLaunchPreventsCaptureAndAllowsH264Retry() async throws {
+        let center = NotificationCenter()
+        let host = try studio()
+        let first = TestStream(), retry = TestStream()
+        let hosts = TestHosts(requests: [first.prepare(.success), retry.prepare(.success)], delayLaunch: true)
+        let session = SessionModel(client: hosts, workspace: center) { TestSurface(retry) }
+        await session.refreshPairing(for: host)
+        session.connect(host)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while await hosts.modes.isEmpty, ContinuousClock.now < deadline { await Task.yield() }
+        center.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+        await hosts.finishLaunch()
+        await session.operation?.value
+        XCTAssertTrue(first.events.isEmpty)
+        XCTAssertFalse(session.captured)
+        XCTAssertEqual(session.phase, .idle)
+        center.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+        session.preferHEVC = false
+        session.connect(host)
+        let retryDeadline = ContinuousClock.now + .seconds(3)
+        while await hosts.modes.count < 2, ContinuousClock.now < retryDeadline { await Task.yield() }
+        await hosts.finishLaunch()
+        await session.operation?.value
+        let preferences = await hosts.codecPreferences
+        XCTAssertEqual(preferences, [true, false])
+        XCTAssertTrue(session.captured)
+        session.disconnect()
+        await session.operation?.value
+    }
+
+    func testTenSleepWakeAndTenNetworkLossCyclesReleaseEverythingBeforeReconnect() async throws {
+        let center = NotificationCenter()
+        let host = try studio()
+        let streams = (0..<21).map { _ in TestStream() }
+        let hosts = TestHosts(requests: streams.map { $0.prepare(.success) })
+        var surfaces = streams.map(TestSurface.init)
+        let clipboard = TestClipboard()
+        let session = SessionModel(client: hosts, clipboard: clipboard, workspace: center) { surfaces.removeFirst() }
+        await session.refreshPairing(for: host)
+        for (index, stream) in streams.enumerated() {
+            session.connect(host)
+            await session.operation?.value
+            XCTAssertEqual(session.phase, .playing)
+            XCTAssertTrue(session.captured)
+            XCTAssertFalse(clipboard.enabled)
+            XCTAssertNil(session.failure)
+            if index > 0 { streams[index - 1].end() }
+            await Task.yield()
+            let view = try XCTUnwrap(session.surface as? TestSurface)
+            session.enableClipboard(user: "fixture")
+            clipboard.ready = true
+            XCTAssertTrue(view.onClipboardShortcut?(true) == true)
+            if index == 20 {
+                session.disconnect()
+            } else if index.isMultiple(of: 2) {
+                center.post(name: NSWorkspace.willSleepNotification, object: nil)
+                center.post(name: NSWorkspace.didWakeNotification, object: nil)
+                XCTAssertNil(session.failure)
+            } else {
+                stream.end()
+                try await wait { session.phase == .idle }
+                XCTAssertEqual(session.failure?.title, "Stream ended")
+            }
+            await session.operation?.value
+            XCTAssertEqual(session.phase, .idle)
+            XCTAssertFalse(session.captured)
+            XCTAssertFalse(clipboard.enabled)
+            XCTAssertEqual(clipboard.pending?(true), false)
+            XCTAssertTrue(view.sent.isEmpty)
+            XCTAssertNil(session.surface)
+            XCTAssertEqual(stream.events.filter { $0 == "stop" }.count, 1)
+            XCTAssertEqual(Array(stream.events.suffix(4)), ["release", "disable", "stop", "shutdown"])
+            let launches = await hosts.modes.count
+            XCTAssertEqual(launches, index + 1)
+        }
+    }
+
+    func testScreenSleepKeepsVideoButRequiresRecaptureAndNewClipboardGrant() async throws {
+        let center = NotificationCenter()
+        let host = try studio()
+        let stream = TestStream()
+        let hosts = TestHosts(requests: [stream.prepare(.success)])
+        let clipboard = TestClipboard()
+        let model = SessionModel(client: hosts, clipboard: clipboard, workspace: center) { TestSurface(stream) }
+        await model.refreshPairing(for: host)
+        model.connect(host)
+        await model.operation?.value
+        for event in [NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
+            model.enableClipboard(user: "fixture")
+            center.post(name: event, object: nil)
+            center.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+            XCTAssertEqual(model.phase, .playing)
+            XCTAssertFalse(model.captured)
+            XCTAssertFalse(clipboard.enabled)
+            model.captureInput()
+            XCTAssertTrue(model.captured)
+        }
+        model.disconnect()
+        await model.operation?.value
+    }
+
+    func testSleepDuringBlockingStartupInterruptsAndJoinsOnce() async throws {
+        let center = NotificationCenter()
+        let host = try studio()
+        let stream = TestStream()
+        let hosts = TestHosts(requests: [stream.prepare(.waitForInterrupt)])
+        let session = SessionModel(client: hosts, workspace: center) { TestSurface(stream) }
+        await session.refreshPairing(for: host)
+        session.connect(host)
+        try await wait { stream.events.contains("start") }
+        center.post(name: NSWorkspace.willSleepNotification, object: nil)
+        center.post(name: NSWorkspace.didWakeNotification, object: nil)
+        await session.operation?.value
+        XCTAssertEqual(stream.events, ["start", "interrupt", "stop", "shutdown"])
+        XCTAssertEqual(session.phase, .idle)
+        XCTAssertFalse(session.captured)
+        XCTAssertNil(session.failure)
     }
 
     func testTerminationAndReconnectIgnoreOldCallbacks() async throws {

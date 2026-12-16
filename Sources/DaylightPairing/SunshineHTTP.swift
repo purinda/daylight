@@ -253,6 +253,9 @@ struct HTTPResponse {
     mutating func receive(_ data: Data?, end: Bool) throws -> Data? {
         if let data { buffer.append(data) }
         if !receivedHeaders {
+            // A peer can close cleanly without sending any HTTP bytes. Only
+            // the anonymous status check may recover from this interruption.
+            if end && buffer.isEmpty { throw SessionError.connectionLost }
             guard let delimiter = buffer.range(of: Data("\r\n\r\n".utf8)) else {
                 guard !end, buffer.count <= Self.maxHeader else { throw SessionError.invalidResponse }
                 return nil

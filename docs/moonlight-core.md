@@ -39,6 +39,12 @@ can be negotiated and verified.
 
 ## Picture and input
 
+- Daylight 1.1.0 offers H.264 plus 8-bit HEVC Main in **Automatic** mode
+  when the Mac supports hardware HEVC decode and Sunshine advertises
+  [the corresponding codec bit](https://github.com/SunshineStream/Sunshine/blob/v2026.914.233613/src/nvhttp.cpp#L1172-L1182).
+  The [core checks the RTSP offer](https://github.com/moonlight-stream/moonlight-common-c/blob/bf0fe07b3df9b1250c9627bbebe18c30c7b5118b/src/VideoFormats.c#L9-L66).
+  Decode the format reported to the renderer. Both formats use SDR 4:2:0.
+  Choose **H.264 only** before connecting to exclude HEVC.
 - Send [key transitions](https://github.com/moonlight-stream/moonlight-common-c/blob/bf0fe07b3df9b1250c9627bbebe18c30c7b5118b/src/Limelight.h#L748-L764) for physical
   input. Daylight owns [shortcut profiles](desktop.md#where-keys-go), text
   composition, input release and macOS window behaviour.

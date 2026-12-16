@@ -68,6 +68,20 @@ private actor StartupScript {
 }
 
 final class StartupTests: XCTestCase {
+    func testEmptyCloseIsLostConnectionButTruncatedReplyIsNotRetryable() {
+        var empty = HTTPResponse()
+        XCTAssertThrowsError(try empty.receive(nil, end: true)) {
+            XCTAssertEqual($0 as? SessionError, .connectionLost)
+        }
+        for text in ["HTTP/1.1 20", "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc"] {
+            var partial = HTTPResponse()
+            XCTAssertThrowsError(try partial.receive(Data(text.utf8), end: true)) {
+                XCTAssertEqual($0 as? SessionError, .invalidResponse)
+            }
+        }
+    }
+
+
     func testColdHostnameRouteWaitRetriesFreshPublicProbeAndLaunchesOnce() async throws {
         // Resolved address paths can be prohibited while the parent hostname
         // path still appears satisfied. Only a generic wait reaches the client.

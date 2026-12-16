@@ -1,4 +1,5 @@
 import CMoonlight
+import CoreMedia
 import Foundation
 
 // Substitutable at the C boundary so tests never need to open a connection.
@@ -28,7 +29,10 @@ public final class StreamSession: @unchecked Sendable {
     private var phase = Phase.idle
     private var cancelled = false
     private var stage = STAGE_NONE
-    private var videoHandler: (@Sendable (Data) -> Bool)?
+    private typealias VideoHandler = @Sendable (Data, CMVideoCodecType) -> Bool
+    private var videoHandler: VideoHandler?
+    private var negotiatedCodec: CMVideoCodecType?
+    private var offersHEVC = false
     private var terminationHandler: (@Sendable (Int32) -> Void)?
     private var terminationCode: Int32?
 
@@ -47,15 +51,18 @@ public final class StreamSession: @unchecked Sendable {
         host: String, appVersion: String, gfeVersion: String?, codecSupport: UInt32,
         sessionURL: String?, inputKey: Data, inputIV: Data,
         width: Int, height: Int, fps: Int, bitrateKbps: Int,
-        video: @escaping @Sendable (Data) -> Bool,
+        allowHEVC: Bool = false,
+        video: @escaping @Sendable (Data, CMVideoCodecType) -> Bool,
         terminated: @escaping @Sendable (Int32) -> Void
     ) throws {
         guard !host.isEmpty, !appVersion.isEmpty, codecSupport & UInt32(SCM_H264) != 0,
               ![host, appVersion, gfeVersion, sessionURL].compactMap({ $0 }).contains(where: { $0.utf8.contains(0) })
         else { throw StreamError.invalidConfiguration }
+        // Always retain H.264. Main10 and 4:4:4 flags do not imply Main 8-bit.
+        let hevc = allowHEVC && codecSupport & UInt32(SCM_HEVC) != 0
         var config = try streamConfiguration(
             inputKey: inputKey, inputIV: inputIV, width: width, height: height,
-            fps: fps, bitrateKbps: bitrateKbps
+            fps: fps, bitrateKbps: bitrateKbps, allowHEVC: hevc
         )
         var listener = CONNECTION_LISTENER_CALLBACKS()
         LiInitializeConnectionCallbacks(&listener)
@@ -65,6 +72,7 @@ public final class StreamSession: @unchecked Sendable {
             guard phase == .idle, Self.active == nil else { throw StreamError.busy }
             Self.active = self
             phase = .starting
+            offersHEVC = hevc
             videoHandler = video
             terminationHandler = terminated
             Self.alternateTermination.toggle()
@@ -77,6 +85,7 @@ public final class StreamSession: @unchecked Sendable {
 
         var renderer = DECODER_RENDERER_CALLBACKS()
         LiInitializeVideoCallbacks(&renderer)
+        renderer.setup = { format, _, _, _, _, _ in StreamSession.configureVideo(format) }
         // Use the core's decoder thread. Blocking the UDP receive thread on
         // VideoToolbox backpressure would prevent packet recovery.
         renderer.submitDecodeUnit = { StreamSession.submit($0) }
@@ -163,15 +172,30 @@ public final class StreamSession: @unchecked Sendable {
         }
     }
 
-    private static func submit(_ unit: PDECODE_UNIT?) -> Int32 {
-        let handler = lock.withLock { () -> (@Sendable (Data) -> Bool)? in
-            guard let session = active, !session.cancelled,
-                  session.phase == .running || session.phase == .starting else { return nil }
-            return session.videoHandler
+    // The authenticated codec mask is a capability list. Only the RTSP
+    // selection passed to setup identifies the bitstream that follows.
+    private static func configureVideo(_ format: Int32) -> Int32 {
+        lock.withLock {
+            guard let session = active, session.phase == .starting, !session.cancelled else { return -1 }
+            switch format {
+            case VIDEO_FORMAT_H264: session.negotiatedCodec = kCMVideoCodecType_H264
+            case VIDEO_FORMAT_H265 where session.offersHEVC: session.negotiatedCodec = kCMVideoCodecType_HEVC
+            default: return -1
+            }
+            return 0
         }
-        guard let handler else { return DR_OK }
+    }
+
+    private static func submit(_ unit: PDECODE_UNIT?) -> Int32 {
+        let destination = lock.withLock { () -> (VideoHandler, CMVideoCodecType)? in
+            guard let session = active, !session.cancelled,
+                  session.phase == .starting || session.phase == .running,
+                  let handler = session.videoHandler, let codec = session.negotiatedCodec else { return nil }
+            return (handler, codec)
+        }
+        guard let (handler, codec) = destination else { return DR_OK }
         guard let unit, let data = copyAccessUnit(unit.pointee) else { return DR_NEED_IDR }
-        return handler(data) ? DR_OK : DR_NEED_IDR
+        return handler(data, codec) ? DR_OK : DR_NEED_IDR
     }
 
     private static func didTerminate(_ code: Int32, alternate: Bool) {
@@ -200,7 +224,7 @@ private func withOptionalCString<T>(_ string: String?, _ body: (UnsafePointer<CC
 }
 
 // The core releases every LENTRY immediately after submitDecodeUnit returns.
-// Copy the whole access unit, including the IDR's SPS and PPS, exactly once.
+// Copy the whole access unit, including any VPS, SPS and PPS, exactly once.
 func copyAccessUnit(_ unit: DECODE_UNIT) -> Data? {
     let count = Int(unit.fullLength)
     guard count > 0, count <= 32 * 1024 * 1024 else { return nil }
