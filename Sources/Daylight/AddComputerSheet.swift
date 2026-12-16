@@ -80,13 +80,17 @@ struct AddComputerForm: View {
                 .controlSize(.large)
                 .disabled(model.isChecking)
                 Text("Optional port, for example studio.local:47989 or [2001:db8::1]:47989")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(PanelStyle.detail)
             }
 
             if let error = model.error {
-                Label(error, systemImage: "exclamationmark.circle.fill")
-                    .foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
+                Label {
+                    Text(error).fontWeight(.medium)
+                } icon: {
+                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
             }
             Divider()
             HStack(spacing: 12) {
@@ -95,7 +99,7 @@ struct AddComputerForm: View {
                     Text("Checking server information…")
                 } else {
                     Text("Add saves the server’s reported details on this Mac. It doesn’t pair or start a stream.")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(PanelStyle.detail)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 12)
@@ -108,22 +112,24 @@ struct AddComputerForm: View {
         }
         .padding(25)
         .frame(width: 550)
+        .background(PanelStyle.background)
+        .presentationBackground(PanelStyle.background)
     }
 
     private var nearby: some View {
         ZStack {
             if computers.isEmpty {
                 VStack(spacing: 9) {
-                    Image(systemName: "network").font(.system(size: 25)).foregroundStyle(.secondary)
+                    Image(systemName: "network").font(.system(size: 25)).foregroundStyle(PanelStyle.detail)
                     if let message {
                         Text("Discovery unavailable").font(.headline)
-                        Text(message).font(.callout).foregroundStyle(.secondary)
+                        Text(message).font(.callout).foregroundStyle(PanelStyle.detail)
                     } else if showGuidance {
                         Text("No computers found").font(.headline)
                         Text("Check that Sunshine is running on the same network. Allow Daylight in System Settings → Privacy & Security → Local Network if shown, or enter an address below.")
-                            .font(.callout).foregroundStyle(.secondary)
+                            .font(.callout).foregroundStyle(PanelStyle.detail)
                     } else {
-                        Text("Searching for computers…").foregroundStyle(.secondary)
+                        Text("Searching for computers…").foregroundStyle(PanelStyle.detail)
                     }
                 }
                 .multilineTextAlignment(.center)

@@ -66,7 +66,6 @@ struct ClipboardControls: View {
     @ObservedObject var session: SessionModel
     let host: SavedComputer
     let controls: StreamControls
-    let panelScheme: ColorScheme
     @Binding var username: String
     @Binding var attemptedUser: String?
     @State private var showing = false
@@ -93,8 +92,7 @@ struct ClipboardControls: View {
                                session.enableClipboard(user: username)
                            },
                            disable: session.disableClipboard, fetch: link.fetch)
-                .foregroundStyle(.primary)
-                .environment(\.colorScheme, panelScheme)
+                .presentationBackground(PanelStyle.background)
         }
         .onChange(of: showing) { _, visible in
             if !visible {
@@ -122,9 +120,27 @@ struct ClipboardPanel: View {
                 Text("Clipboard").font(.headline)
                 Spacer()
                 Button(action: close) { Image(systemName: "xmark.circle.fill").font(.title3) }
-                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .buttonStyle(.plain).foregroundStyle(PanelStyle.detail)
                     .keyboardShortcut(.cancelAction).accessibilityLabel("Close")
             }
+            ViewThatFits(in: .vertical) {
+                settings.fixedSize(horizontal: false, vertical: true)
+                ScrollView {
+                    settings.fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 4)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            }
+            actions
+        }
+        .font(.system(size: 12))
+        .padding(16)
+        .frame(minWidth: 300, idealWidth: 354, maxWidth: 354, maxHeight: 540)
+        .background(PanelStyle.background)
+    }
+
+    private var settings: some View {
+        VStack(alignment: .leading, spacing: 11) {
             VStack(spacing: 9) {
                 direction("arrow.right", "Mac → Linux", "⌘V", state.outbound, active: state.canSend)
                 direction("arrow.left", "Linux → Mac", "⌘C", state.inbound, active: state.ready)
@@ -137,25 +153,28 @@ struct ClipboardPanel: View {
                 Text(sunshinePaste
                      ? "Types up to 1,024 bytes of printable ASCII using US keys. Use a US layout on Linux. Tabs and line breaks need confirmation."
                      : "⌘C and ⌘V use the Linux clipboard while SSH is unavailable.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PanelStyle.detail)
             }
             Divider()
             HStack(alignment: .firstTextBaseline) {
                 Label("Two-way SSH", systemImage: "lock").fontWeight(.semibold)
                 Spacer()
-                Text(verbatim: host).foregroundStyle(.secondary)
+                Text(verbatim: host).foregroundStyle(PanelStyle.detail)
                     .multilineTextAlignment(.trailing).textSelection(.enabled)
             }
             if !state.ready {
                 LabeledContent("Linux username") {
-                    TextField("Linux username", text: $username)
-                        .labelsHidden().textFieldStyle(.roundedBorder)
-                        .disabled(state.busy)
+                    if state.busy {
+                        Text(verbatim: username).lineLimit(1).truncationMode(.middle)
+                    } else {
+                        TextField("Linux username", text: $username)
+                            .labelsHidden().textFieldStyle(.roundedBorder)
+                    }
                 }
                 Text("Use your Linux desktop account with SSH key login and Python 3.8 or later.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PanelStyle.detail)
                 Text("Daylight remembers this computer’s first SSH host key on this Mac and blocks SSH if the key changes.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PanelStyle.detail)
                     .help("Use a trusted network the first time. Sunshine pairing doesn’t verify the SSH host key.")
             }
             if state.enabled {
@@ -170,6 +189,11 @@ struct ClipboardPanel: View {
                     }
                 }
             }
+        }
+    }
+
+    private var actions: some View {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
                 if state.enabled { Button("Disable SSH", action: disable) }
                 Spacer()
@@ -183,22 +207,19 @@ struct ClipboardPanel: View {
                 }
             }
             Text("SSH supports up to 32 KiB of Unicode text. Avoid secrets. Clipboard history may retain text.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(PanelStyle.detail)
         }
-        .font(.system(size: 12))
         .fixedSize(horizontal: false, vertical: true)
-        .frame(width: 322)
-        .padding(16)
     }
 
     private func direction(_ icon: String, _ title: String, _ key: String, _ detail: String, active: Bool) -> some View {
         HStack(spacing: 8) {
             Image(systemName: icon).fontWeight(active ? .bold : .regular)
-                .foregroundStyle(active ? Color.accentColor : .secondary)
+                .foregroundStyle(active ? Color.accentColor : PanelStyle.detail)
             Text(title).fontWeight(.medium)
             Spacer()
-            Text(detail).foregroundStyle(active ? .primary : .secondary)
-            Text(key).font(.caption.monospaced()).foregroundStyle(.secondary)
+            Text(detail).foregroundStyle(active ? Color.primary : PanelStyle.detail)
+            Text(key).font(.caption.monospaced()).foregroundStyle(PanelStyle.detail)
         }
     }
 }
@@ -222,7 +243,7 @@ struct ClipboardStatus: View {
                     .foregroundStyle(.white)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 16).padding(.vertical, 12)
-                    .background(Color.black.opacity(0.86), in: RoundedRectangle(cornerRadius: 12))
+                    .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 12))
                     .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.22)))
                     .shadow(color: .black.opacity(0.3), radius: 8)
             }

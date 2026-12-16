@@ -110,7 +110,7 @@ struct SessionProgress: View {
             if session.phase == .pairing, let pin = session.pin {
                 Image(systemName: "lock.desktopcomputer").font(.system(size: 32)).foregroundStyle(.tint)
                 Text(title).font(.title2.bold()).lineLimit(2)
-                Text(host.endpoint.displayAddress).foregroundStyle(.secondary).lineLimit(2)
+                Text(host.endpoint.displayAddress).foregroundStyle(PanelStyle.detail).lineLimit(2)
                 Text(pin)
                     .font(.system(size: 42, weight: .medium, design: .rounded).monospacedDigit())
                     .tracking(7)
@@ -119,7 +119,7 @@ struct SessionProgress: View {
                     .fixedSize(horizontal: false, vertical: true)
                 HStack {
                     ProgressView().controlSize(.small)
-                    Text("Waiting for Sunshine…").foregroundStyle(.secondary)
+                    Text("Waiting for Sunshine…").foregroundStyle(PanelStyle.detail)
                 }
             } else {
                 ProgressView().controlSize(.regular)
@@ -132,7 +132,7 @@ struct SessionProgress: View {
         .multilineTextAlignment(.center)
         .padding(28)
         .frame(width: 392)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+        .panelBackground(in: RoundedRectangle(cornerRadius: 18))
         .shadow(color: .black.opacity(0.15), radius: 22, y: 9)
     }
 }

@@ -2,7 +2,7 @@
 
 [Daylight](../README.md) · [Shortcut profiles](desktop.md) · [Roadmap](roadmap.md)
 
-Daylight 0.9.5 supports Mac text input through Sunshine by default.
+Daylight 0.9.6 supports Mac text input through Sunshine by default.
 For two-way clipboard access, enable an optional SSH connection per stream.
 Click the top handle or hover at the top edge to reveal the session bar.
 Hover over the clipboard icon for status or click to change settings.

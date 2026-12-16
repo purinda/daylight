@@ -70,7 +70,7 @@ struct ComputerPicker: View {
             .padding(.top, 65)
             Text("Computers")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PanelStyle.detail)
                 .padding(.leading, 24)
                 .padding(.top, 32)
                 .padding(.bottom, 6)
@@ -95,7 +95,7 @@ struct ComputerPicker: View {
             .padding(22)
         }
         .frame(width: 244)
-        .background(.thinMaterial)
+        .background(PanelStyle.background)
     }
 
     private var welcome: some View {
@@ -107,7 +107,7 @@ struct ComputerPicker: View {
             Text("Find Sunshine on your local network or enter a computer's address.")
                 .font(.system(size: 15))
                 .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PanelStyle.detail)
                 .frame(maxWidth: 400)
                 .padding(.top, 9)
             Button { adding = true } label: {
@@ -127,7 +127,7 @@ struct ComputerPicker: View {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(computer.name).font(.system(size: 27, weight: .bold)).lineLimit(1)
-                    Text(computer.endpoint.displayAddress).font(.system(size: 14)).foregroundStyle(.secondary)
+                    Text(computer.endpoint.displayAddress).font(.system(size: 14)).foregroundStyle(PanelStyle.detail)
                         .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                         .help("Computer ID \(computer.id.uuidString.lowercased())")
                 }
@@ -152,7 +152,7 @@ struct ComputerPicker: View {
                 detailLabel("Pairing", icon: paired == true ? "lock" : "lock.open")
                 Spacer()
                 if let paired {
-                    Text(paired ? "Paired" : "Not paired").foregroundStyle(.secondary)
+                    Text(paired ? "Paired" : "Not paired").foregroundStyle(PanelStyle.detail)
                 } else {
                     ProgressView().controlSize(.small)
                 }
@@ -172,7 +172,7 @@ struct ComputerPicker: View {
             Divider()
             HStack {
                 Text(paired == true ? "H.264 · Stereo" : "Pair using a PIN in Sunshine.")
-                    .foregroundStyle(.secondary).font(.system(size: 13))
+                    .foregroundStyle(PanelStyle.detail).font(.system(size: 13))
                 Spacer()
                 Button {
                     if paired == true { session.connect(computer) }
@@ -192,7 +192,7 @@ struct ComputerPicker: View {
 
     private func detailLabel(_ title: LocalizedStringKey, icon: String) -> some View {
         HStack {
-            Image(systemName: icon).frame(width: 20).foregroundStyle(.secondary)
+            Image(systemName: icon).frame(width: 20).foregroundStyle(PanelStyle.detail)
             Text(title)
         }
     }

@@ -1,13 +1,13 @@
 # Daylight
 
 Daylight is a native Mac client for Linux desktops running
-[Sunshine](https://github.com/SunshineStream/Sunshine). **0.9.5** streams
+[Sunshine](https://github.com/SunshineStream/Sunshine). **0.9.6** streams
 your desktop with stereo sound, keyboard and pointer input, and
 [Mac paste through Sunshine](#shared-clipboard). Two-way sharing is optional.
 
 The [0.9.0 download](https://github.com/purinda/daylight/releases/tag/v0.9.0)
-supports discovery and saving computers only. Build 0.9.5 locally. When
-ready to switch, disconnect and quit the older copy before opening 0.9.5.
+supports discovery and saving computers only. Build 0.9.6 locally. When
+ready to switch, disconnect and quit the older copy before opening 0.9.6.
 Saved computers carry over.
 
 ## Build and open
@@ -18,7 +18,7 @@ Run from the project root with the Xcode toolchain selected for this shell.
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 ./Scripts/build-app.sh
-open build/0.9.5/Daylight.app
+open build/0.9.6/Daylight.app
 ```
 
 The first build uses [the dependency script](Scripts/prepare-dependencies.sh)
@@ -123,10 +123,13 @@ while the saved key remains for future checks.
 - For an empty list, check Sunshine is advertising on the same network.
   Guest Wi-Fi, VPNs and multicast filtering can hide Bonjour announcements.
   **Retry** restarts browsing. Manual entry is always available.
-- If macOS lists Daylight under **System Settings → Privacy & Security →
-  Local Network**, check its permission. Manual entry still requires network
-  access. If a check fails, confirm the host and HTTP port are reachable.
-  Daylight permits local networking without a blanket transport exception.
+- If macOS asks for local network access, allow Daylight. If the alert
+  shows `LOOKUP-LAN`, check **System Settings → Privacy & Security →
+  Local Network** and try again. Manual entry also requires access. macOS may ask again
+  after an update because these local builds use ad hoc signatures.
+  [Apple’s TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)
+  explains how macOS tracks app identity. If access is allowed, check the
+  saved address and HTTP port.
 - For an expired PIN, cancel the pending request in Sunshine and start a
   fresh pairing. If macOS asks for Keychain access after a rebuild, verify
   that the prompt names the Daylight copy you built.

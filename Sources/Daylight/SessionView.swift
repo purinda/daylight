@@ -9,7 +9,6 @@ struct SessionView: View {
     let desktop: DesktopView
     let host: SavedComputer
     @ObservedObject var sizing: StreamSizing
-    @Environment(\.colorScheme) private var panelScheme
     @StateObject private var controls = StreamControls()
     @State private var showStats = false
     @State private var waitingForPicture = false
@@ -27,7 +26,7 @@ struct SessionView: View {
                         Text("Click to control \(host.name)")
                             .font(.headline)
                             .padding(.horizontal, 18).padding(.vertical, 10)
-                            .background(.regularMaterial, in: Capsule())
+                            .panelBackground(in: Capsule())
                             .padding(.bottom, 24)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                             .contentShape(Rectangle())
@@ -37,7 +36,7 @@ struct SessionView: View {
                 if waitingForPicture {
                     Text("Waiting for video. Check the Linux display and Sunshine’s encoder if the picture stays blank.")
                         .padding().frame(maxWidth: 380)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                        .panelBackground(in: RoundedRectangle(cornerRadius: 12))
                         .allowsHitTesting(false)
                 }
             }
@@ -143,10 +142,14 @@ struct SessionView: View {
                 Image(systemName: session.terminal ? "terminal" : "keyboard")
                 if !compact { Text(session.terminal ? "Terminal" : "Editor") }
             }
+            .foregroundStyle(.white)
             .fixedSize()
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.visible)
+        // AppKit draws the borderless menu label. Limit its appearance to
+        // this control so the adjacent popover follows the system instead.
+        .environment(\.colorScheme, .dark)
         .fixedSize()
         .padding(.horizontal, 5)
         .accessibilityLabel("Keyboard profile")
@@ -160,6 +163,7 @@ struct SessionView: View {
         return HStack(spacing: 3) {
             if !narrow || width >= 360 {
                 Text(host.name)
+                    .foregroundStyle(.white)
                     .font(.system(size: 12, weight: .semibold))
                     .lineLimit(1).truncationMode(.middle)
                     .frame(maxWidth: width / 2 - (controls.fullScreen ? 52 : 124) - (compact && !narrow ? 50 : 0), alignment: .leading)
@@ -170,7 +174,7 @@ struct SessionView: View {
             if !compact { profileMenu(compact: false) }
             if let link = session.clipboard as? SharedClipboard {
                 ClipboardControls(link: link, session: session, host: host, controls: controls,
-                                  panelScheme: panelScheme, username: $username, attemptedUser: $attemptedSSHUser)
+                                  username: $username, attemptedUser: $attemptedSSHUser)
             }
             if narrow {
                 Menu {
@@ -182,8 +186,10 @@ struct SessionView: View {
                     Button("Disconnect") { session.disconnect() }
                 } label: {
                     Label("Session controls", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+                        .foregroundStyle(.white)
                 }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .environment(\.colorScheme, .dark)
             } else {
                 divider
                 tool(session.captured ? "Release input (⌃⌥Esc)" : "Capture input",
@@ -198,7 +204,6 @@ struct SessionView: View {
             }
         }
         .font(.system(size: 12, weight: .medium))
-        .foregroundStyle(.white)
         .padding(.leading, controls.fullScreen ? 12 : 84)
         .padding(.trailing, 8)
         .frame(height: StreamControls.height)
@@ -209,7 +214,6 @@ struct SessionView: View {
             Color(red: 0.115, green: 0.125, blue: 0.145)
         ], startPoint: .top, endPoint: .bottom))
         .overlay(alignment: .bottom) { Color.white.opacity(0.16).frame(height: 0.5).allowsHitTesting(false) }
-        .environment(\.colorScheme, .dark)
         .background(ControlBackdrop(controls: controls))
     }
 
@@ -240,6 +244,7 @@ struct StreamButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .foregroundStyle(.white)
             .contentShape(Rectangle())
             .background(.white.opacity(configuration.isPressed ? 0.26 : (hovered || active ? 0.16 : 0)),
                         in: RoundedRectangle(cornerRadius: 6))
@@ -267,13 +272,13 @@ struct SessionStatistics: View {
         }
         .font(.system(size: 13))
         .padding(16)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .panelBackground(in: RoundedRectangle(cornerRadius: 12))
         .shadow(color: .black.opacity(0.2), radius: 12, y: 4)
     }
 
     private func row(_ name: String, _ value: String?) -> some View {
         GridRow {
-            Text(name).foregroundStyle(.secondary)
+            Text(name).foregroundStyle(PanelStyle.detail)
             Text(value ?? "Unavailable").fontWeight(.medium).monospacedDigit().gridColumnAlignment(.trailing)
         }
         .accessibilityElement(children: .combine)
