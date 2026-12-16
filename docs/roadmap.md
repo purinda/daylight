@@ -4,6 +4,16 @@
 
 ## Validation results
 
+### Daylight 1.2.0
+
+All 240 Swift tests passed in both debug and release builds. All 18 Linux
+helper tests passed. The picture tests covered resolution requests, saved
+settings, automatic bitrate adjustments, scaling and Metal sharpening.
+These checks used local fixtures and test images. Actual stream resolution
+and frame rate depend on the host and network.
+
+### Daylight 1.1.0
+
 Daylight 1.1.0 was tested on Apple silicon with isolated fixtures. The
 [test commands](../README.md#tests) cover the Swift and Python suites.
 The repeated process runs and real Linux display checks were separate.

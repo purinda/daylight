@@ -40,7 +40,7 @@ send both the composing keystrokes and the committed text.
 
 ## Picture settings
 
-In 1.2.0 select a saved computer and click the size next to **Picture**.
+In Daylight 1.2.0, select a saved computer and click the size next to **Picture**.
 The summary shows the requested pixels, frame rate and video budget.
 Daylight remembers the resolution, bitrate choice, codec preference and
 sharpening for that computer. **Forget Computer** clears them.
@@ -110,7 +110,7 @@ video aspect ratio or restores the picker’s geometry if the session ended.
 Focus loss or a Space switch releases input and cancels pending transfers.
 Click the picture to recapture. Sleep or disconnect ends clipboard sharing.
 
-## Recovery in 1.1.0
+## Recovery
 
 - **Mac sleep** cancels an unfinished connection or stops the stream.
   The remote desktop keeps running. After wake, choose **Connect** to recheck
@@ -123,7 +123,7 @@ Click the picture to recapture. Sleep or disconnect ends clipboard sharing.
   response was lost, Daylight checks what is running before sending
   another request.
 
-In 1.1.1 [remembered clipboard accounts](clipboard.md#remembering-a-computer)
+[Remembered clipboard accounts](clipboard.md#remembering-a-computer)
 reconnect when the new stream starts, or when you click to recapture after
 display sleep. A temporary account ends with the SSH connection.
 

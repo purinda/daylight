@@ -3,7 +3,7 @@
 </h1>
 
 <p align="center">
-  <a href="https://github.com/purinda/daylight/releases/tag/v1.1.1"><img src="https://img.shields.io/badge/release-v1.1.1-117D87?logo=github&amp;logoColor=white" alt="Release 1.1.1"></a>
+  <a href="https://github.com/purinda/daylight/releases/tag/v1.2.0"><img src="https://img.shields.io/badge/release-v1.2.0-117D87?logo=github&amp;logoColor=white" alt="Release 1.2.0"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-176FA4?logo=apple&amp;logoColor=white" alt="macOS 14 or later">
   <img src="https://img.shields.io/badge/Apple%20silicon-arm64-245B73" alt="Apple silicon, arm64">
   <a href="https://github.com/SunshineStream/Sunshine"><img src="https://img.shields.io/badge/host-Sunshine-CC603C" alt="Host running Sunshine"></a>
@@ -16,7 +16,7 @@
 </p>
 
 <h3 align="center">
-  <a href="https://github.com/purinda/daylight/releases/download/v1.1.1/Daylight-1.1.1-arm64.zip"><ins>Download Daylight 1.1.1</ins></a>
+  <a href="https://github.com/purinda/daylight/releases/download/v1.2.0/Daylight-1.2.0-arm64.zip"><ins>Download Daylight 1.2.0</ins></a>
   &nbsp;·&nbsp; <a href="#get-started"><ins>Get started →</ins></a>
 </h3>
 
@@ -46,14 +46,14 @@ for [two-way clipboard sharing](#shared-clipboard).
 
 1. Start Sunshine on the remote computer. On an Apple silicon Mac running
    macOS 14 or later,
-   [download the ZIP](https://github.com/purinda/daylight/releases/download/v1.1.1/Daylight-1.1.1-arm64.zip).
+   [download the ZIP](https://github.com/purinda/daylight/releases/download/v1.2.0/Daylight-1.2.0-arm64.zip).
 2. Quit any earlier copy, unzip the download and open **Daylight**. The app
    is signed locally and has not been notarized, so macOS may show a warning.
 3. [Add your computer](#add-a-computer) and [pair with Sunshine](#pair-and-test-a-desktop).
    If you're upgrading, select your saved computer and click **Connect**.
 
-[Release notes](https://github.com/purinda/daylight/releases/tag/v1.1.1) ·
-[SHA-256 checksum](https://github.com/purinda/daylight/releases/download/v1.1.1/Daylight-1.1.1-arm64.zip.sha256) ·
+[Release notes](https://github.com/purinda/daylight/releases/tag/v1.2.0) ·
+[SHA-256 checksum](https://github.com/purinda/daylight/releases/download/v1.2.0/Daylight-1.2.0-arm64.zip.sha256) ·
 [Build from source](#build-and-open) · [Test results](docs/roadmap.md#validation-results)
 
 ## Build and open
@@ -105,6 +105,7 @@ addresses never silently replace entries.
    action to **Connect**. Pairing keys and the server certificate are stored
    in this Mac’s Keychain.
 3. Start at **1080p** and 60 fps, or choose **720p** for slower links.
+   For higher resolutions, see [Sharper desktop text](#sharper-desktop-text).
    Leave **Video** on **Automatic** to use HEVC when
    Sunshine advertises it and the Mac supports hardware decoding.
    Choose **H.264 only** for compatibility. Click **Connect** to verify the
@@ -132,19 +133,24 @@ Mac. To revoke access, remove the Mac from Sunshine’s paired devices.
 
 ## Sharper desktop text
 
-The **1.2.0 source build** adds per-computer picture settings. The
-1.1.1 download still offers the original 720p and 1080p modes.
+Daylight 1.2.0 saves picture settings for each computer. Select a computer
+and click the size beside **Picture**.
 
-- Click the size beside **Picture** on the saved computer. Choose the
-  same resolution as the remote desktop, up to **4K** or an exact
-  **Custom** size. **Match Mac Display** uses the Mac screen containing
-  the picker. Set the host’s display resolution separately.
-- **Automatic** shows the suggested bitrate for the next connection.
-  Choose **Manual** to enter 5–150 Mbps. Save and connect to use the new
-  size and bitrate. Check **Statistics** for the actual received size.
-- During a stream, use the sliders button in the toolbar to adjust
-  **Sharpening** live. Start at 25% and move left to turn it off. Click
-  the desktop to resume control.
+- Choose **1440p** or **4K** at 60 fps, use **Match Mac Display** for the
+  screen showing the picker, or enter the remote desktop’s exact pixel
+  dimensions under **Custom**.
+- **Automatic** learns from previous sessions to suggest a bitrate for
+  the next connection. Choose **Manual** to enter 5–150 Mbps. Save and
+  connect to apply the new size and bitrate.
+- Daylight uses high-quality scaling when the picture is resized. During
+  a stream, click the sliders button to adjust **Sharpening** live with
+  Metal. Start at 25% and move left to turn it off.
+
+For extra detail, match the stream to the resolution Sunshine captures.
+A 4K stream of a 1080p desktop still contains only 1080p detail. Set the
+display resolution on the host separately. Daylight leaves the host display
+unchanged and does not create virtual monitors. Check **Statistics** for
+the actual received size.
 
 See [picture settings](docs/desktop.md#picture-settings) for the starting
 bitrates and how Daylight adjusts them between sessions.

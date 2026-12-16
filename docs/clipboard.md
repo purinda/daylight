@@ -87,11 +87,11 @@ available and the typed paste preference in effect for new gestures.
 
 ## Remembering a computer
 
-In 1.1.1, use **Daylight → Settings…** (⌘,) to select a saved computer,
+Use **Daylight → Settings…** (⌘,) to select a saved computer,
 enter the Linux desktop username, turn on **Connect automatically** and
 click **Save**. Changes apply to that computer’s active stream or the next
-time you connect. Earlier versions kept the username only in the open
-window, so enter it once after upgrading.
+time you connect. If you’re upgrading from a version before 1.1.1,
+enter the username once. Those versions kept it only in the open window.
 
 Daylight stores the username, Sunshine address and port, and startup
 choice in this Mac user’s app preferences under the saved Sunshine ID.
