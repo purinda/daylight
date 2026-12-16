@@ -152,14 +152,14 @@ final class SharedClipboardTests: XCTestCase {
 }
 
 @MainActor
-private final class Fixture {
+final class Fixture {
     let board = MemoryBoard()
     let channel = DelayedChannel()
     let link: SharedClipboard
     var sent = [Bool]()
 
-    init() {
-        link = SharedClipboard(board: board) { [channel] _, _, _ in channel }
+    init(now: @escaping () -> ContinuousClock.Instant = { .now }) {
+        link = SharedClipboard(board: board, now: now) { [channel] _, _, _ in channel }
     }
 
     func connect() async throws {
@@ -199,24 +199,32 @@ private func until(_ condition: () -> Bool) async throws {
 }
 
 @MainActor
-private final class MemoryBoard: MacClipboard {
+final class MemoryBoard: MacClipboard {
     var text = "initial"
     var changeCount = 0
     var reads = 0
     var writes = 0
     var deny = false
+    var duringRead: (() -> Void)?
     var delay = false
     var waiter: CheckedContinuation<Void, Never>?
 
-    func read(ifUnchanged count: Int) async throws -> String {
+    func readNow(ifUnchanged count: Int) throws -> String {
         guard count == changeCount else { throw ClipboardFailure.changed }
         reads += 1
         if deny { throw ClipboardFailure.protected }
+        let value = text
+        duringRead?()
+        return value
+    }
+
+    func read(ifUnchanged count: Int) async throws -> String {
+        let value = try readNow(ifUnchanged: count)
         if delay {
             await withCheckedContinuation { waiter = $0 }
             waiter = nil
         }
-        return text
+        return value
     }
 
     func replace(with text: String, ifUnchanged count: Int) throws {
@@ -232,7 +240,7 @@ private final class MemoryBoard: MacClipboard {
 }
 
 @MainActor
-private final class DelayedChannel: ClipboardChannel {
+final class DelayedChannel: ClipboardChannel {
     private(set) var requests: [ClipboardOperation] = []
     private var operation: ClipboardOperation?
     private var text: String?

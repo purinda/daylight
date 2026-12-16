@@ -3,6 +3,7 @@ import AppKit
 @MainActor
 protocol MacClipboard {
     var changeCount: Int { get }
+    func readNow(ifUnchanged count: Int) throws -> String
     func read(ifUnchanged count: Int) async throws -> String
     func replace(with text: String, ifUnchanged count: Int) throws
 }
@@ -27,6 +28,10 @@ struct SystemClipboard: MacClipboard {
     // Another app may need to supply promised data. Await that work off
     // the main actor so focus changes and cancellation remain responsive.
     nonisolated func read(ifUnchanged count: Int) async throws -> String {
+        try readNow(ifUnchanged: count)
+    }
+
+    nonisolated func readNow(ifUnchanged count: Int) throws -> String {
         try Task.checkCancellation()
         let board = NSPasteboard.general
         try Self.checkTypes(board.types ?? [])
