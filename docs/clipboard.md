@@ -3,17 +3,18 @@
 [Daylight](../README.md) · [Shortcut profiles](desktop.md) · [Roadmap](roadmap.md)
 
 Daylight supports Mac text input through Sunshine by default.
-For two-way clipboard access, enable SSH once per computer or just for the current stream.
+Two-way clipboard access requires a Linux host. Enable SSH once per
+computer or just for the current stream.
 Click the top handle or hover at the top edge to reveal the session bar.
 Hover over the clipboard icon for status or click to change settings.
 
 | Current state | ⌘C in Daylight | ⌘V in Daylight |
 | --- | --- | --- |
-| SSH off, connecting or unavailable | Copy within Linux | Type Mac text via Sunshine |
-| SSH unavailable and typed paste switched off | Copy within Linux | Paste the Linux clipboard |
-| SSH ready | Copy Linux text to the Mac | Set the Linux clipboard from the Mac and send one Linux paste shortcut |
+| SSH off, connecting or unavailable | Copy on the remote desktop | Type Mac text via Sunshine |
+| SSH unavailable and typed paste switched off | Copy on the remote desktop | Paste the remote clipboard |
+| SSH ready on Linux | Copy selected text to the Mac | Set the remote clipboard from the Mac and send one paste shortcut |
 
-The right arrow points from Mac to Linux, the left from Linux to Mac.
+The right arrow points from Mac to host, the left from host to Mac.
 A solid arrow indicates an available route and a dashed arrow indicates an
 inactive one. An amber warning marks an SSH failure. Open the panel for
 the reason. A fresh ⌘V can still use Sunshine. Daylight chooses once per
@@ -21,23 +22,23 @@ gesture and never retries a failed SSH transfer as typed input.
 
 ## Sunshine text input
 
-1. Select a US keyboard layout on Linux and turn off Caps Lock. Copy
-   `actual` on the Mac. Click the Linux desktop to capture input and focus
+1. Select a US keyboard layout on the host and turn off Caps Lock. Copy
+   `actual` on the Mac. Click the remote desktop to capture input and focus
    **a blank editor document**. Avoid a shell prompt.
 2. Press ⌘V once. Daylight sends physical key presses and releases with
-   Shift when needed. The word should appear on one line. The Linux
+   Shift when needed. The word should appear on one line. The remote
    clipboard stays unchanged. No SSH login or helper is needed.
 3. Line breaks and tabs can run commands or move focus. Daylight requires
    a second ⌘V within four seconds with the same Mac clipboard. A CRLF
    pair sends one Return. Holding the key down does not confirm. Changing
    focus, capture or profile cancels pending confirmation.
-4. To use only Linux shortcuts, choose **Disable SSH** if connected and
+4. To keep both shortcuts on the host, choose **Disable SSH** if connected and
    switch off **Type Mac text when SSH is unavailable**. This setting
    persists on the Mac. Click the picture to resume control.
 
 Typed paste checks the entire input before the first key. It supports up
 to 1,024 UTF-8 bytes of printable US ASCII plus confirmed tabs and line
-breaks. Use SSH for other plain text or if your keyboard layout differs.
+breaks. On Linux hosts, use SSH for other plain text or if your keyboard layout differs.
 Daylight avoids the [Unicode input path](moonlight-core.md#clipboard)
 that can leave hexadecimal digits and extra Returns in some Linux apps.
 

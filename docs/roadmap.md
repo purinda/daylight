@@ -33,7 +33,7 @@ Wayland coverage is limited to Sway's data-control protocol.
   any error code and attempt number, and time to first picture. Repeat with
   a fresh Add Computer flow. Loopback tests cannot exercise macOS identity
   changes after an update.
-- Check **Automatic** against an HEVC-capable Linux encoder. Confirm the
+- Check **Automatic** against an HEVC-capable Sunshine host. Confirm the
   codec in Sunshine's log. Repeat with **H.264 only**. Check physical
   sleep and network loss using the [desktop checks](#desktop-checks).
 - Verify the [full clipboard path](clipboard.md#first-experiment) with real
@@ -60,7 +60,7 @@ and none after cancellation or timeout. Reject oversized data, replayed
 messages and untrusted peers. Confirm no clipboard content in Daylight logs
 and no automatic retry of an SSH transfer. Test typed paste separately in a
 blank editor. Choose **Disable SSH** and turn off typed paste, then verify
-Linux-only shortcuts and uninterrupted input, video and audio.
+shortcuts stay on the host and input, video and audio continue uninterrupted.
 
 ## Desktop checks
 

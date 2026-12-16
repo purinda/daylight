@@ -6,14 +6,13 @@
   <a href="https://github.com/purinda/daylight/releases/tag/v1.1.1"><img src="https://img.shields.io/badge/release-v1.1.1-117D87?logo=github&amp;logoColor=white" alt="Release 1.1.1"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-176FA4?logo=apple&amp;logoColor=white" alt="macOS 14 or later">
   <img src="https://img.shields.io/badge/Apple%20silicon-arm64-245B73" alt="Apple silicon, arm64">
-  <a href="https://github.com/SunshineStream/Sunshine"><img src="https://img.shields.io/badge/host-Sunshine%20on%20Linux-CC603C?logo=linux&amp;logoColor=white" alt="Host running Sunshine on Linux"></a>
+  <a href="https://github.com/SunshineStream/Sunshine"><img src="https://img.shields.io/badge/host-Sunshine-CC603C" alt="Host running Sunshine"></a>
 </p>
 
-<h2 align="center">Your Linux desktop on your Mac.</h2>
+<h2 align="center">An elegant, low-latency native macOS remote desktop client for Sunshine.</h2>
 
 <p align="center">
-  Daylight is a native macOS client built for low-latency streaming with <a href="https://github.com/SunshineStream/Sunshine">Sunshine</a>.<br>
-  Use familiar Mac shortcuts in Linux apps, stream stereo audio and <a href="#shared-clipboard">copy text both ways</a>.
+  Stream your desktop with hardware-accelerated video, stereo audio and familiar Mac shortcuts.
 </p>
 
 <h3 align="center">
@@ -24,12 +23,12 @@
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/controls.jpg">
-    <img src="docs/screenshots/daylight.png" alt="Daylight opens a saved computer, displays a Linux editor, reveals the session toolbar and shows two-way clipboard settings." width="100%">
+    <img src="docs/screenshots/daylight.png" alt="Daylight opens a saved computer, displays a remote text editor, reveals the session toolbar and shows two-way clipboard settings." width="100%">
   </picture>
 </p>
 
 <p align="center">
-  <sub>15-second tour · Native Daylight screens with sample computers and a simulated Linux desktop</sub><br>
+  <sub>15-second tour · Native Daylight screens with sample computers and a simulated remote desktop</sub><br>
   <a href="docs/screenshots/discover.jpg">Discovery</a> ·
   <a href="docs/screenshots/computers.jpg">Computers</a> ·
   <a href="docs/screenshots/desktop.jpg">Desktop</a> ·
@@ -40,7 +39,13 @@
 
 ## Get started
 
-1. Start Sunshine on Linux. On an Apple silicon Mac running macOS 14 or later,
+Daylight connects to [Sunshine](https://github.com/SunshineStream/Sunshine)
+hosts that support H.264 and offer an application named **Desktop**.
+So far, we’ve tested live streaming only on Linux, which is also required
+for [two-way clipboard sharing](#shared-clipboard).
+
+1. Start Sunshine on the remote computer. On an Apple silicon Mac running
+   macOS 14 or later,
    [download the ZIP](https://github.com/purinda/daylight/releases/download/v1.1.1/Daylight-1.1.1-arm64.zip).
 2. Quit any earlier copy, unzip the download and open **Daylight**. The app
    is signed locally and has not been notarized, so macOS may show a warning.
@@ -74,7 +79,7 @@ notices are in the bundle under `Contents/Resources/Licenses`. Review
 
 ## Add a computer
 
-1. Start Sunshine on Linux. In Daylight choose **Add Computer** or press ⌘N.
+1. In Daylight, choose **Add Computer** or press ⌘N.
    This starts Bonjour discovery for `_nvstream._tcp` on the local network.
    Allow local network access if macOS asks.
 2. Choose an advertised computer and check its address and port. Alternatively,
@@ -92,11 +97,10 @@ addresses never silently replace entries.
 
 ## Pair and test a desktop
 
-1. On Linux, check that Sunshine can capture the logged-in desktop, send
-   input and encode H.264. Its application list needs an entry named
-   **Desktop**. Start on a trusted LAN with both computers on the same network.
-2. Select the computer in Daylight and click **Pair**. On Linux, sign in
-   to Sunshine’s web interface, open **PIN**, enter the code shown on the
+1. Connect both computers to the same trusted network. Check that Sunshine
+   can capture the desktop, send input and encode H.264.
+2. Select the computer in Daylight and click **Pair**. Sign in to
+   Sunshine’s web interface, open **PIN**, enter the code shown on the
    Mac and confirm the device name. A successful pairing changes the Mac
    action to **Connect**. Pairing keys and the server certificate are stored
    in this Mac’s Keychain.
@@ -106,62 +110,63 @@ addresses never silently replace entries.
    Choose **H.264 only** for compatibility. Click **Connect** to verify the
    paired computer and launch or resume Desktop. If another application
    is running, finish it in Sunshine first.
-4. Type in a blank Linux editor, move the pointer, scroll and check stereo
-   playback. Click the small top handle or hover at the top edge for the
-   session controls. Drag the handle to move the window. Resizing follows
-   the shape of the received video. Fullscreen fits the whole picture,
-   adding black bars if needed. Hover near the top or over the handle to
-   reveal controls without resizing the stream.
-5. The keyboard menu selects **Editor** for Linux Ctrl shortcuts or
+4. Type in a blank document on the remote desktop, move the pointer,
+   scroll and check stereo playback. Click the handle or hover near the
+   top edge to reveal controls without resizing the stream. Drag the handle
+   to move the window. Resizing follows the shape of the received video.
+   Fullscreen fits the whole picture, adding black bars if needed.
+5. The keyboard menu selects **Editor** for Ctrl shortcuts or
    **Terminal** for Ctrl+Shift+C/V. Physical Ctrl+C can interrupt a process.
    See [clipboard routing](#shared-clipboard) for ⌘V. Press **⌃⌥Esc** or
    click the pointer button to release input. Click the picture to recapture.
    **Statistics** shows decoded size, presented frame rate and network round
    trip when available.
 6. Click the power button, close the window or quit to disconnect. Daylight
-   leaves Desktop running on Linux. Click **Connect** to resume, including
+   leaves the remote desktop running. Click **Connect** to resume, including
    after Mac sleep or a lost connection. A remembered clipboard account
    reconnects automatically.
 
 Use **… → Pair Again** only after verifying a changed server independently.
 **… → Forget Computer** removes credentials and the saved entry from this
-Mac. To revoke the Mac on Linux, remove it from Sunshine’s paired devices.
+Mac. To revoke access, remove the Mac from Sunshine’s paired devices.
 
 ## Shared Clipboard
 
-**Mac → Linux** uses ordinary Sunshine keyboard events by default. Select
-a US keyboard layout on Linux, copy `actual` on the Mac, focus a blank Linux
-editor and press ⌘V. The Linux clipboard stays unchanged. No SSH setup or
-Linux helper is needed. Test with Caps Lock off. Keep the destination
-focused and let typing finish before using the mouse or keyboard.
+**Mac → remote desktop** uses ordinary Sunshine keyboard events by default.
+Select a US keyboard layout on the host, copy `actual` on the Mac, focus a
+blank document on the remote desktop and press ⌘V. This types the text
+without changing the remote clipboard or requiring SSH.
+Test with Caps Lock off. Keep the destination focused and let typing
+finish before using the mouse or keyboard.
 
 Typed paste accepts up to 1,024 bytes of printable US ASCII. For line
 breaks or tabs, press ⌘V again within four seconds only if you intend to
-send them. Enter can run a command. For Unicode or larger transfers, use
-SSH. [Typed paste limits](docs/clipboard.md#sunshine-text-input) explain
-what to check if typing stops early. Without SSH, ⌘C copies within Linux.
+send them. Enter can run a command. For Unicode or larger transfers on
+Linux, use two-way sharing. [Typed paste limits](docs/clipboard.md#sunshine-text-input)
+explain what to check if typing stops early. Without SSH, ⌘C copies within
+the remote desktop.
 
 Hover over **Clipboard** in the session bar to check both directions. A
 solid arrow is available, a dashed arrow is inactive and a warning triangle
-explains an SSH issue on hover or click. To keep shortcuts on Linux, disable
-SSH and turn off **Type Mac text when SSH is unavailable**. Daylight remembers
-this preference.
+explains an SSH issue on hover or click. To keep both shortcuts on the
+host, disable SSH and turn off **Type Mac text when SSH is unavailable**.
+Daylight remembers this preference.
 
-**Linux → Mac and two-way sharing** require SSH key login, Python 3.8+
-and a supported X11 or Wayland desktop. Open **Clipboard** during
-a stream, enter the Linux desktop username and choose **Enable & Remember**.
+**Two-way sharing** requires a Linux host with a supported X11 or Wayland
+desktop, SSH key login and Python 3.8 or later. Open **Clipboard** during
+a stream, enter the desktop username and choose **Enable & Remember**.
 Daylight reconnects automatically when you next stream that computer.
 Use **Just Once** for temporary sharing.
 
 To configure sharing before connecting, open **Daylight → Settings…** (⌘,),
-choose the computer, enter the Linux username, turn on **Connect automatically**
+choose the computer, enter the username, turn on **Connect automatically**
 and click **Save**. **Disable SSH** in the stream stops sharing and turns off
 automatic connections. **Forget Account** in Settings also clears the username.
 
-Once ready, close the panel and click the desktop. Press ⌘C on
-selected Linux text and wait for **Copied to Mac**. ⌘V now uses the Linux
-clipboard and the selected keyboard profile. Each direction supports up to
-32 KiB of UTF-8 plain text.
+Once ready, close the panel and click the desktop. Select text, press ⌘C
+and wait for **Copied to Mac**. ⌘V now uses the remote clipboard and the
+selected keyboard profile. Each direction supports up to 32 KiB of UTF-8
+plain text.
 
 Daylight honors existing SSH host keys. For a new address, enabling sharing
 uses [trust on first use](docs/clipboard.md#first-use-ssh). Daylight remembers
@@ -200,7 +205,7 @@ host key stay on this Mac. Reconnecting never transfers text by itself.
   authorized Mac key. For a changed or revoked host key, stop and verify
   the server independently. See [SSH troubleshooting](docs/clipboard.md#ssh-troubleshooting).
 - For a blank picture, check Sunshine’s display and encoder logs. For missing
-  input, check Linux input permissions and click the picture to recapture.
+  input, check Sunshine’s input permissions and click the picture to recapture.
   Reconnect with **H.264 only** to rule out an incompatible HEVC encoder.
   Daylight uses SDR video, stereo Opus and one stream per Mac
   process. Resolution and codec changes require reconnecting.
@@ -216,7 +221,7 @@ python3 -B -m unittest discover -s Linux
 ```
 
 Automated tests use fixtures and local media or loopback servers. They do
-not verify capture, playback or input against your Linux computer. To
+not verify capture, playback or input against your Sunshine host. To
 exercise DNS-SD on this Mac only, add
 `-Xswiftc -DDAYLIGHT_LOCAL_DNSSD_TESTS --filter LocalBonjour`. These tests
 advertise temporary services, check removal and take a discovered computer
@@ -229,7 +234,7 @@ to explore the handle, keyboard menu and clipboard directions offline.
 
 The [original prototype](docs/mockups/index.html) illustrates the design
 with fictional data. Open it locally in a browser. The [host picker](docs/mockups/01-hosts.png),
-[Linux desktop](docs/mockups/02-desktop.png) and [simple statistics](docs/mockups/03-statistics.png)
+[remote desktop](docs/mockups/02-desktop.png) and [simple statistics](docs/mockups/03-statistics.png)
 are design references. The [developer mockup](docs/mockups/README.md)
 shows the detailed diagnostics and benchmarks planned for debug builds only.
 

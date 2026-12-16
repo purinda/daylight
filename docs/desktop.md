@@ -1,4 +1,4 @@
-# Using the Linux desktop on a Mac
+# Using a remote desktop on your Mac
 
 [Daylight](../README.md) · [Clipboard](clipboard.md) · [Acceptance tests](roadmap.md)
 
@@ -12,24 +12,26 @@ get normal Mac editing keys.
 | ⌘Tab, ⌘Space, Mission Control, Spaces gestures | Stay on the Mac, including in full screen. |
 | ⌘W, ⌘Q, ⌃⌘F | Close the session window, quit Daylight or toggle native full screen locally. Closing disconnects without asking Sunshine to end the app. |
 | ⌃⌥Esc or **Release Input** in the Mac menu | Release held keys and buttons, show the Mac pointer and stop forwarding until a click inside the picture. Reserve this even in capture mode. |
-| Esc, unreserved physical Control chords, Option+Tab | Send Escape, the original Control chord or Alt+Tab to Linux. |
-| ⌘C, ⌘X, ⌘V, ⌘A, ⌘Z, ⇧⌘Z, ⌘S, ⌘F in **Editor** | Replace Command with Linux Ctrl and preserve Shift. Only [copy and paste](clipboard.md) can transfer text across devices. |
+| Esc, unreserved physical Control chords, Option+Tab | Send Escape, the original Control chord or Alt+Tab to the host. |
+| ⌘C, ⌘X, ⌘V, ⌘A, ⌘Z, ⇧⌘Z, ⌘S, ⌘F in **Editor** | Replace Command with Ctrl and preserve Shift. Only [copy and paste](clipboard.md) can transfer text across devices. |
 | ⌘C and ⌘V in **Terminal** | Send Ctrl+Shift+C/V by default. Physical Ctrl+C still interrupts. Disable the other Editor translations here. |
 
-Daylight starts in Editor. Switch profiles manually in the keyboard menu. The stream cannot reliably identify the active Linux
-app. Hover over the switch for a reminder. Choose Terminal before copying
-in a shell because Editor sends Ctrl+C, which can interrupt a command.
+Daylight starts in Editor. Choose the profile that matches the remote
+app’s shortcuts in the keyboard menu. Daylight cannot reliably identify
+the active app. Hover over the switch for a reminder. Choose Terminal
+for shells that use Ctrl+Shift+C to copy. Editor sends Ctrl+C, which can
+interrupt a command.
 Unmapped Command chords stay local. Editable bindings and a menu for
-reserved Linux shortcuts are future work.
+reserved host shortcuts are future work.
 
 **Clipboard.** Plain ⌘V defaults to [typing Mac text through Sunshine](clipboard.md#sunshine-text-input)
-using physical US keys when SSH is unavailable. ⌘C still uses the Linux profile. Enable
-[two-way SSH](clipboard.md#using-the-shared-clipboard) for Linux to Mac
-copy and clipboard-based paste. **Get Linux Clipboard** fetches text
-copied through a Linux menu. Disable SSH and turn off typed paste to keep
-both shortcuts on Linux.
+using physical US keys when SSH is unavailable. ⌘C follows the selected
+keyboard profile. Disable SSH and turn off typed paste to keep both
+shortcuts on the remote desktop. On Linux hosts, enable
+[two-way SSH](clipboard.md#using-the-shared-clipboard) to share text in
+both directions. **Get Linux Clipboard** fetches text copied through a menu.
 
-**Typing.** Start with physical key positions and a matching Linux layout.
+**Typing.** Start with physical key positions and a matching host layout.
 Test US and a non-US layout for punctuation, dead keys and AltGr. Later, try
 [Mac text input](https://developer.apple.com/documentation/appkit/nstextinputclient)
 with local composition and one committed string sent through host text input.
@@ -53,8 +55,8 @@ send both the composing keystrokes and the committed text.
   missing from a low-resolution stream. A higher stream mode costs bandwidth
   and decode time. Fit the actual decoded size even when the host sends fewer
   pixels than requested. Resizing changes only local presentation. Reconnect
-  for stream resolution, bitrate or fps changes. Linux display mode, desktop
-  scaling and virtual monitors remain host decisions.
+  for stream resolution, bitrate or fps changes. The host controls display
+  mode, desktop scaling and virtual monitors.
 
 ## Leaving and returning
 
@@ -73,7 +75,7 @@ Click the picture to recapture. Sleep or disconnect ends clipboard sharing.
 ## Recovery in 1.1.0
 
 - **Mac sleep** cancels an unfinished connection or stops the stream.
-  Linux Desktop keeps running. After wake, choose **Connect** to recheck
+  The remote desktop keeps running. After wake, choose **Connect** to recheck
   the host identity and resume. No connection starts on its own.
 - **Display sleep or switching Mac users** releases input and ends two-way
   sharing. A running stream stays connected. Click the picture to regain
