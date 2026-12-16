@@ -8,11 +8,13 @@ struct SessionView: View {
     @ObservedObject var session: SessionModel
     let desktop: DesktopView
     let host: SavedComputer
+    @ObservedObject var sizing: StreamSizing
     @Environment(\.colorScheme) private var panelScheme
     @StateObject private var controls = StreamControls()
     @State private var showStats = false
     @State private var waitingForPicture = false
     @State private var username = NSUserName()
+    @State private var attemptedSSHUser: String?
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -62,16 +64,17 @@ struct SessionView: View {
                             .disabled(session.phase != .playing)
                             .padding(.top, controls.topInset)
                     }
-                    if !controls.fullScreen || !controls.revealed {
-                        handle
+                    if area.size.width >= 300 || !controls.revealed || controls.fullScreen {
+                        handle.padding(.top, controls.handleInset)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .top)
             }
         }
-        .frame(minWidth: StreamControls.minimumWidth, minHeight: 310)
+        .frame(minWidth: sizing.minimum.width, minHeight: sizing.minimum.height)
         .background(StreamWindowObserver(controls: controls))
         .ignoresSafeArea(.container, edges: .top)
+        .onDisappear { sizing.end() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { event in
             if let window = event.object as? NSWindow, window === desktop.window {
                 session.disconnect()
@@ -92,20 +95,27 @@ struct SessionView: View {
             } else {
                 session.releaseInput()
             }
+            let deadline = ContinuousClock.now + .seconds(8)
+            // Observe the decoder's actual dimensions without adding work to
+            // the input, video submission or display-link callbacks.
             do {
-                try await Task.sleep(for: .seconds(8))
-                while desktop.frameSize == .zero {
-                    waitingForPicture = true
-                    try await Task.sleep(for: .seconds(1))
+                while !Task.isCancelled {
+                    let size = desktop.frameSize
+                    if let window = desktop.window, size != .zero {
+                        sizing.receive(size, in: window)
+                        if waitingForPicture { waitingForPicture = false }
+                    } else if !waitingForPicture && ContinuousClock.now >= deadline {
+                        waitingForPicture = true
+                    }
+                    try await Task.sleep(for: .milliseconds(size == .zero ? 80 : 250))
                 }
-                waitingForPicture = false
             } catch { /* The stream closed. */ }
         }
     }
 
     private var handle: some View {
         ControlBackdrop(controls: controls, handle: true)
-            .frame(width: StreamControls.handleWidth, height: controls.revealed ? StreamControls.height : 20)
+            .frame(width: StreamControls.handleWidth, height: controls.revealed && !controls.fullScreen ? StreamControls.height : 20)
             .overlay {
                 Capsule()
                     .fill(.ultraThinMaterial)
@@ -113,7 +123,7 @@ struct SessionView: View {
                     .overlay(Capsule().strokeBorder(.black.opacity(0.32), lineWidth: 0.7))
                     .frame(width: 46, height: 5)
                     .shadow(color: .black.opacity(0.5), radius: 2, y: 1)
-                    .offset(y: controls.revealed ? 0 : -4)
+                    .offset(y: controls.revealed && !controls.fullScreen ? 0 : -4)
                     .allowsHitTesting(false)
             }
             .help(controls.fullScreen ? "Show session controls" : "Click to show controls or drag to move the window.")
@@ -146,31 +156,46 @@ struct SessionView: View {
 
     private func toolbar(width: CGFloat) -> some View {
         let compact = width < StreamControls.compactBelow
+        let narrow = width < 470
         return HStack(spacing: 3) {
-            Text(host.name)
-                .font(.system(size: 12, weight: .semibold))
-                .lineLimit(1).truncationMode(.middle)
-                .frame(maxWidth: width / 2 - (controls.fullScreen ? 52 : 124) - (compact ? 50 : 0), alignment: .leading)
-                .allowsHitTesting(false)
-            if compact { profileMenu(compact: true) }
+            if !narrow || width >= 360 {
+                Text(host.name)
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1).truncationMode(.middle)
+                    .frame(maxWidth: width / 2 - (controls.fullScreen ? 52 : 124) - (compact && !narrow ? 50 : 0), alignment: .leading)
+                    .allowsHitTesting(false)
+            }
+            if compact && !narrow { profileMenu(compact: true) }
             Spacer(minLength: 0)
             if !compact { profileMenu(compact: false) }
             if let link = session.clipboard as? SharedClipboard {
                 ClipboardControls(link: link, session: session, host: host, controls: controls,
-                                  panelScheme: panelScheme, username: $username)
+                                  panelScheme: panelScheme, username: $username, attemptedUser: $attemptedSSHUser)
             }
-            divider
-            tool(session.captured ? "Release input (⌃⌥Esc)" : "Capture input",
-                 icon: session.captured ? "cursorarrow" : "cursorarrow.click") {
-                if session.captured { session.releaseInput() } else { session.captureInput() }
+            if narrow {
+                Menu {
+                    profileMenu(compact: false)
+                    Button(session.captured ? "Release Input" : "Capture Input", action: toggleInput)
+                    Toggle("Session Statistics", isOn: $showStats)
+                    Button(controls.fullScreen ? "Exit Full Screen" : "Full Screen") { desktop.window?.toggleFullScreen(nil) }
+                    Divider()
+                    Button("Disconnect") { session.disconnect() }
+                } label: {
+                    Label("Session controls", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            } else {
+                divider
+                tool(session.captured ? "Release input (⌃⌥Esc)" : "Capture input",
+                     icon: session.captured ? "cursorarrow" : "cursorarrow.click", action: toggleInput)
+                tool("Session statistics", icon: "chart.bar", active: showStats) { showStats.toggle() }
+                tool(controls.fullScreen ? "Exit full screen" : "Full screen",
+                     icon: controls.fullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
+                    desktop.window?.toggleFullScreen(nil)
+                }
+                divider
+                tool("Disconnect and leave Linux running", icon: "power") { session.disconnect() }
             }
-            tool("Session statistics", icon: "chart.bar", active: showStats) { showStats.toggle() }
-            tool(controls.fullScreen ? "Exit full screen" : "Full screen",
-                 icon: controls.fullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
-                desktop.window?.toggleFullScreen(nil)
-            }
-            divider
-            tool("Disconnect and leave Linux running", icon: "power") { session.disconnect() }
         }
         .font(.system(size: 12, weight: .medium))
         .foregroundStyle(.white)
@@ -186,6 +211,10 @@ struct SessionView: View {
         .overlay(alignment: .bottom) { Color.white.opacity(0.16).frame(height: 0.5).allowsHitTesting(false) }
         .environment(\.colorScheme, .dark)
         .background(ControlBackdrop(controls: controls))
+    }
+
+    private func toggleInput() {
+        if session.captured { session.releaseInput() } else { session.captureInput() }
     }
 
     private var divider: some View {

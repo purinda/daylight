@@ -70,12 +70,14 @@ for sample preparation.
 
 ## Session services
 
-**Clipboard routing** in 0.9.3 chooses one path per explicit gesture in a
+**Clipboard routing** in 0.9.4 chooses one path per explicit gesture in a
 captured stream. When SSH is unavailable, ⌘C follows the Linux profile.
-⌘V reads eligible Mac text only if typed paste is enabled. A confirmed
-[Sunshine text input](clipboard.md#sunshine-text-input) queues UTF-8 in
-the same focused session without a Linux paste chord. Only queue acceptance
-is observable. Store confirmation metadata without retaining clipboard text.
+⌘V reads eligible Mac text only if typed paste is enabled. Preflight
+the entire [typed paste](clipboard.md#sunshine-text-input) as US keyboard
+input, at most 1,024 bytes. Keep confirmation metadata for line breaks
+and tabs without retaining text. Send paced, balanced key events while
+the same session has focus. Stop on user input, loss of capture or a
+failed send. Only local acceptance is observable.
 
 With SSH ready, route ⌘C through the temporary helper to NSPasteboard.
 Route ⌘V from NSPasteboard to the Linux clipboard and wait for acknowledgement

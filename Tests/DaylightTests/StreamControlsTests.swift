@@ -9,7 +9,7 @@ final class StreamControlsTests: XCTestCase {
         for full in [false, true] {
             controls.update(fullScreen: full, inset: 36)
             XCTAssertEqual(controls.topInset, full ? 36 : 0)
-            controls.pointer(distance: 22)
+            controls.pointer(distance: full ? 52 : 22)
             XCTAssertFalse(controls.revealed)
             controls.pointer(distance: 2)
             XCTAssertTrue(controls.revealed)
@@ -111,5 +111,26 @@ final class StreamControlsTests: XCTestCase {
         XCTAssertNotNil(strip.hitTest(NSPoint(x: 120, y: 10)))
         XCTAssertNil(strip.hitTest(NSPoint(x: 120, y: 75)))
         XCTAssertFalse(strip.acceptsFirstResponder)
+    }
+
+    func testFullScreenTriggerCoversCameraInsetAndPathToControls() async throws {
+        let controls = StreamControls(grace: .milliseconds(20))
+        controls.update(fullScreen: true, inset: 60, handleInset: 38)
+        XCTAssertEqual(controls.handleInset, 38)
+        for distance: CGFloat in [68, 48, 41, 1, 52, 73, 94] {
+            controls.pointer(distance: distance)
+            XCTAssertTrue(controls.revealed)
+        }
+        controls.pointer(distance: nil)
+        controls.pointer(distance: 59)
+        try await Task.sleep(for: .milliseconds(55))
+        XCTAssertTrue(controls.revealed)
+        controls.pointer(distance: 126)
+        try await Task.sleep(for: .milliseconds(55))
+        XCTAssertFalse(controls.revealed)
+        controls.update(fullScreen: true, inset: 34)
+        XCTAssertEqual(controls.handleInset, 0)
+        controls.pointer(distance: 30)
+        XCTAssertTrue(controls.revealed)
     }
 }

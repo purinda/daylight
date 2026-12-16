@@ -23,7 +23,7 @@ Unmapped Command chords stay local. Editable bindings and a menu for
 reserved Linux shortcuts are future work.
 
 **Clipboard.** Plain ⌘V defaults to [typing Mac text through Sunshine](clipboard.md#sunshine-text-input)
-when SSH is unavailable. ⌘C still uses the Linux profile. Enable
+using physical US keys when SSH is unavailable. ⌘C still uses the Linux profile. Enable
 [two-way SSH](clipboard.md#using-the-shared-clipboard) for Linux to Mac
 copy and clipboard-based paste. **Get Linux Clipboard** fetches text
 copied through a Linux menu. Disable SSH and turn off typed paste to keep
@@ -58,10 +58,15 @@ send both the composing keystrokes and the committed text.
 
 ## Leaving and returning
 
-In 0.9.3, click the top handle or hover at the top edge to reveal controls
-in windowed or fullscreen mode. The overlay keeps the picture at a constant
-size. Drag the handle to move the window. Controls hide after the pointer
-leaves and any menus and panels close. macOS can reveal its own menu bar.
+In 0.9.4, windowed resizing locks to the decoded picture once known.
+The window adjusts to changes in aspect ratio and available display space.
+Click the handle to reveal controls or drag it to move the window.
+Fullscreen uses the available screen and fits the entire picture with
+bars as needed. Hover over the handle or approach the top of the picture
+to show controls. The overlay leaves video geometry unchanged and hides
+after the pointer leaves and menus and panels close. The macOS menu bar
+may also appear. Disconnecting restores the picker’s window geometry
+once back in windowed mode.
 Focus loss or a Space switch releases input and cancels pending transfers.
 Click the picture to recapture. Sleep or disconnect ends clipboard sharing.
 

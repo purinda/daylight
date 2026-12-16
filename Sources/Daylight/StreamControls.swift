@@ -8,12 +8,13 @@ final class StreamControls: ObservableObject {
     static let height: CGFloat = 32
     static let edge: CGFloat = 4
     static let handleWidth: CGFloat = 64
-    static let minimumWidth: CGFloat = 490
+    nonisolated static let minimumWidth: CGFloat = 490
     // Leave the centre grip clear even with the Terminal label and SSH warning.
     static let compactBelow: CGFloat = 720
     @Published private(set) var fullScreen = false
     @Published private(set) var revealed = false
     @Published private(set) var topInset: CGFloat = 0
+    @Published private(set) var handleInset: CGFloat = 0
     private var holds: Set<Hold> = []
     private var nearTop = false
     private var hideTask: Task<Void, Never>?
@@ -23,7 +24,7 @@ final class StreamControls: ObservableObject {
         self.grace = grace
     }
 
-    func update(fullScreen: Bool, inset: CGFloat) {
+    func update(fullScreen: Bool, inset: CGFloat, handleInset: CGFloat = 0) {
         if self.fullScreen != fullScreen {
             hideTask?.cancel()
             hideTask = nil
@@ -34,6 +35,8 @@ final class StreamControls: ObservableObject {
         }
         let offset = fullScreen ? inset : 0
         if topInset != offset { topInset = offset }
+        let handle = fullScreen ? handleInset : 0
+        if self.handleInset != handle { self.handleInset = handle }
     }
 
     func reveal() {
@@ -42,7 +45,10 @@ final class StreamControls: ObservableObject {
     }
 
     func pointer(distance: CGFloat?) {
-        let threshold = revealed ? topInset + Self.height + 6 : Self.edge
+        // Keep the entire route from the handle to the offset bar active.
+        // The fullscreen trigger must also reach below the native menu bar.
+        let edge = fullScreen ? max(38, topInset + 10) : Self.edge
+        let threshold = revealed ? topInset + Self.height + 14 : edge
         let inside = distance.map { $0 >= 0 && $0 <= threshold } ?? false
         guard nearTop != inside else { return }
         nearTop = inside
@@ -75,6 +81,8 @@ struct StreamWindowObserver: NSViewRepresentable {
         let controls: StreamControls
         private var hiddenButtons: [NSButton] = []
         private var menuDepth = 0
+        private var mouseMonitor: Any?
+        private var restoreMouseMoves = false
 
         init(controls: StreamControls) {
             self.controls = controls
@@ -92,6 +100,10 @@ struct StreamWindowObserver: NSViewRepresentable {
         override func viewWillMove(toWindow newWindow: NSWindow?) {
             if window !== newWindow {
                 NotificationCenter.default.removeObserver(self)
+                if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
+                mouseMonitor = nil
+                if restoreMouseMoves { window?.acceptsMouseMovedEvents = false }
+                restoreMouseMoves = false
                 restoreButtons()
                 menuDepth = 0
             }
@@ -101,6 +113,16 @@ struct StreamWindowObserver: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let window else { return }
+            restoreMouseMoves = !window.acceptsMouseMovedEvents
+            window.acceptsMouseMovedEvents = true
+            // The video and its tracking area can own mouse movement. Observe
+            // this window before dispatch and always return the original event.
+            mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] event in
+                if let self, let window = self.window, event.window === window, window.isKeyWindow {
+                    self.mouseMoved(with: event)
+                }
+                return event
+            }
             let center = NotificationCenter.default
             for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification,
                          NSWindow.didChangeScreenNotification, NSWindow.didChangeBackingPropertiesNotification,
@@ -116,8 +138,13 @@ struct StreamWindowObserver: NSViewRepresentable {
 
         private func synchronize() {
             guard let window else { return }
-            let inset = max(34, (window.screen?.safeAreaInsets.top ?? 0) + 5)
-            controls.update(fullScreen: window.styleMask.contains(.fullScreen), inset: inset)
+            let screen = window.screen
+            let safe = screen?.safeAreaInsets.top ?? 0
+            // Some Spaces already place the window below the camera housing.
+            let gap = max(0, (screen?.frame.maxY ?? window.frame.maxY) - window.frame.maxY)
+            let handle = max(0, safe - gap)
+            controls.update(fullScreen: window.styleMask.contains(.fullScreen),
+                            inset: max(34, handle + 22), handleInset: handle)
             syncButtons()
         }
 
@@ -226,12 +253,16 @@ struct ControlBackdrop: NSViewRepresentable {
         private var cursor: NSCursor { handle && !controls.fullScreen ? .openHand : .arrow }
         override func resetCursorRects() { addCursorRect(bounds, cursor: cursor) }
         override func cursorUpdate(with event: NSEvent) { cursor.set() }
-        override func mouseEntered(with event: NSEvent) { cursor.set() }
+        override func mouseEntered(with event: NSEvent) {
+            cursor.set()
+            if handle && controls.fullScreen { controls.pointer(distance: controls.handleInset + 8) }
+        }
         override var mouseDownCanMoveWindow: Bool { false }
         override func mouseDown(with event: NSEvent) {
             press = event
             gesture.begin(at: event.locationInWindow)
             controls.hold(.handle, true)
+            if handle && controls.fullScreen { controls.reveal() }
         }
 
         override func mouseDragged(with event: NSEvent) {

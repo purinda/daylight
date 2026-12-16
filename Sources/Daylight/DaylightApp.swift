@@ -65,13 +65,15 @@ private struct DaylightWindow: View {
     @ObservedObject var library: ComputerLibrary
     @ObservedObject var session: SessionModel
     @Binding var adding: Bool
+    @StateObject private var sizing = StreamSizing()
 
     var body: some View {
         ZStack {
             if let desktop = session.surface as? DesktopView, let host = session.host {
-                SessionView(session: session, desktop: desktop, host: host)
+                SessionView(session: session, desktop: desktop, host: host, sizing: sizing)
             } else {
                 ComputerPicker(library: library, session: session, adding: $adding)
+                    .background(PickerWindowSnapshot(sizing: sizing, launching: session.phase == .launching).allowsHitTesting(false))
                     .disabled(session.busy)
                     .accessibilityHidden(session.busy)
             }

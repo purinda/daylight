@@ -1,13 +1,13 @@
 # Daylight
 
 Daylight is a native Mac client for Linux desktops running
-[Sunshine](https://github.com/SunshineStream/Sunshine). **0.9.3** streams
+[Sunshine](https://github.com/SunshineStream/Sunshine). **0.9.4** streams
 your desktop with stereo sound, keyboard and pointer input, and
 [Mac paste through Sunshine](#shared-clipboard). Two-way sharing is optional.
 
 The [0.9.0 download](https://github.com/purinda/daylight/releases/tag/v0.9.0)
-supports discovery and saving computers only. Build 0.9.3 locally. When
-ready to switch, disconnect and quit the older copy before opening 0.9.3.
+supports discovery and saving computers only. Build 0.9.4 locally. When
+ready to switch, disconnect and quit the older copy before opening 0.9.4.
 Saved computers carry over.
 
 ## Build and open
@@ -18,7 +18,7 @@ Run from the project root with the Xcode toolchain selected for this shell.
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 ./Scripts/build-app.sh
-open build/0.9.3/Daylight.app
+open build/0.9.4/Daylight.app
 ```
 
 The first build uses [the dependency script](Scripts/prepare-dependencies.sh)
@@ -65,8 +65,10 @@ addresses never silently replace entries.
    running, finish it in Sunshine first.
 4. Type in a blank Linux editor, move the pointer, scroll and check stereo
    playback. Click the small top handle or hover at the top edge for the
-   session controls. Drag the handle to move the window. The controls hide
-   in both windowed and fullscreen sessions without resizing the picture.
+   session controls. Drag the handle to move the window. Resizing follows
+   the shape of the received video. Fullscreen fits the whole picture,
+   adding black bars if needed. Hover near the top or over the handle to
+   reveal controls without resizing the stream.
 5. The keyboard menu selects **Editor** for Linux Ctrl shortcuts or
    **Terminal** for Ctrl+Shift+C/V. Physical Ctrl+C can interrupt a process.
    See [clipboard routing](#shared-clipboard) for ⌘V. Press **⌃⌥Esc** or
@@ -82,16 +84,17 @@ Mac. To revoke the Mac on Linux, remove it from Sunshine’s paired devices.
 
 ## Shared Clipboard
 
-**Mac → Linux works through Sunshine by default.** Copy a short piece of
-plain text on the Mac, click into a blank Linux editor and press ⌘V.
-Daylight queues text input for the focused app. The Linux clipboard stays
-unchanged. No SSH setup or Linux helper is needed. For line breaks or tabs,
-press ⌘V again within four seconds only if you intend to send them.
+**Mac → Linux** uses ordinary Sunshine keyboard events by default. Select
+a US keyboard layout on Linux, copy `actual` on the Mac, focus a blank Linux
+editor and press ⌘V. The Linux clipboard stays unchanged. No SSH setup or
+Linux helper is needed. Test with Caps Lock off. Keep the destination
+focused and let typing finish before using the mouse or keyboard.
 
-The app must support Linux Unicode input. Some apps may treat input as
-shortcuts or Enter. Avoid secrets because Sunshine debug logs and clipboard
-history can retain text. [Read the input limitations](docs/clipboard.md#sunshine-text-input)
-before testing in a terminal. Without SSH, ⌘C copies within Linux.
+Typed paste accepts up to 1,024 bytes of printable US ASCII. For line
+breaks or tabs, press ⌘V again within four seconds only if you intend to
+send them. Enter can run a command. For Unicode or larger transfers, use
+SSH. [Typed paste limits](docs/clipboard.md#sunshine-text-input) explain
+what to check if typing stops early. Without SSH, ⌘C copies within Linux.
 
 Hover over **Clipboard** in the session bar to check both directions. A
 solid arrow is available, a dashed arrow is inactive and a warning triangle
@@ -105,8 +108,8 @@ needed. Follow [first-use SSH setup](docs/clipboard.md#first-use-ssh), then
 open **Clipboard**, enter the Linux desktop username and choose **Enable for
 This Session**. Once ready, close the panel and click the desktop. Press ⌘C
 on selected Linux text and wait for **Copied to Mac**. ⌘V now uses the
-Linux clipboard and the selected keyboard profile. Both paths accept up to
-32 KiB of plain text.
+Linux clipboard and the selected keyboard profile. SSH sharing supports
+up to 32 KiB of UTF-8 plain text each way.
 
 ## Troubleshooting
 
@@ -120,6 +123,14 @@ Linux clipboard and the selected keyboard profile. Both paths accept up to
 - For an expired PIN, cancel the pending request in Sunshine and start a
   fresh pairing. If macOS asks for Keychain access after a rebuild, verify
   that the prompt names the Daylight copy you built.
+- If the first connection fails, note the step shown in the error. Daylight
+  retries a transient initial lookup once. Check network access and the
+  saved address before reconnecting. A failed or uncertain launch should
+  be checked in Sunshine before trying again.
+- An unverified SSH host key stops the connection before account login.
+  Open **Clipboard → Check SSH in Mac Terminal** and follow the
+  [fingerprint check](docs/clipboard.md#first-use-ssh). Enter the user
+  logged in to the Linux desktop, then choose **Retry**.
 - For a blank picture, check Sunshine’s display and encoder logs. For missing
   input, check Linux input permissions and click the picture to recapture.
   The current data path uses H.264 SDR, stereo Opus and one stream per Mac

@@ -11,7 +11,7 @@ struct ClipboardAvailability {
 
     var canSend: Bool { ready || sunshinePaste }
     var issue: Bool { enabled && !ready && !busy }
-    var outbound: String { ready ? "Shared clipboard" : (sunshinePaste ? "Sunshine text input" : "Off") }
+    var outbound: String { ready ? "Shared clipboard" : (sunshinePaste ? "Sunshine keys" : "Off") }
     var inbound: String { ready ? "Shared clipboard" : "Requires SSH" }
     var help: String {
         var lines = ["Mac → Linux · \(outbound)", "Linux → Mac · \(inbound)"]
@@ -68,6 +68,7 @@ struct ClipboardControls: View {
     let controls: StreamControls
     let panelScheme: ColorScheme
     @Binding var username: String
+    @Binding var attemptedUser: String?
     @State private var showing = false
 
     var body: some View {
@@ -85,9 +86,12 @@ struct ClipboardControls: View {
         .accessibilityLabel("Clipboard")
         .accessibilityValue(state.help)
         .popover(isPresented: $showing, arrowEdge: .bottom) {
-            ClipboardPanel(state: state, host: host.endpoint.host, username: $username,
+            ClipboardPanel(state: state, host: host.endpoint.host, attemptedUser: attemptedUser, username: $username,
                            sunshinePaste: $session.sunshinePaste, close: { showing = false },
-                           connect: { session.enableClipboard(user: username) },
+                           connect: {
+                               attemptedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+                               session.enableClipboard(user: username)
+                           },
                            disable: session.disableClipboard, fetch: link.fetch)
                 .foregroundStyle(.primary)
                 .environment(\.colorScheme, panelScheme)
@@ -104,12 +108,18 @@ struct ClipboardControls: View {
 struct ClipboardPanel: View {
     let state: ClipboardAvailability
     let host: String
+    let attemptedUser: String?
     @Binding var username: String
     @Binding var sunshinePaste: Bool
     let close: () -> Void
     let connect: () -> Void
     let disable: () -> Void
     let fetch: () -> Void
+    @State private var showingSetup = false
+
+    private var setupCommand: String? {
+        SharedClipboard.setupCommand(host: host, user: username.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
@@ -120,17 +130,19 @@ struct ClipboardPanel: View {
                     .buttonStyle(.plain).foregroundStyle(.secondary)
                     .keyboardShortcut(.cancelAction).accessibilityLabel("Close")
             }
-            VStack(spacing: 9) {
-                direction("arrow.right", "Mac → Linux", "⌘V", state.outbound, active: state.canSend)
-                direction("arrow.left", "Linux → Mac", "⌘C", state.inbound, active: state.ready)
+            if !showingSetup || state.ready {
+                VStack(spacing: 9) {
+                    direction("arrow.right", "Mac → Linux", "⌘V", state.outbound, active: state.canSend)
+                    direction("arrow.left", "Linux → Mac", "⌘C", state.inbound, active: state.ready)
+                }
+                .padding(11)
+                .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
             }
-            .padding(11)
-            .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
-            if !state.ready {
+            if !state.ready && !showingSetup {
                 Toggle("Type Mac text when SSH is unavailable", isOn: $sunshinePaste)
                     .toggleStyle(.switch).controlSize(.small)
                 Text(sunshinePaste
-                     ? "Sunshine types into the focused app. Requires Linux Unicode input. Try a blank editor first."
+                     ? "Types up to 1,024 bytes of printable ASCII using US keys. Use a US layout on Linux. Tabs and line breaks need confirmation."
                      : "⌘C and ⌘V use the Linux clipboard while SSH is unavailable.")
                     .foregroundStyle(.secondary)
             }
@@ -146,14 +158,19 @@ struct ClipboardPanel: View {
                         .labelsHidden().textFieldStyle(.roundedBorder)
                         .disabled(state.busy)
                 }
-                Text("Use your desktop account with a verified SSH host key, key-based login and Python 3.8 or later.")
+                Text("Use the account logged in to the Linux desktop. SSH key login and Python 3.8 or later are required.")
                     .foregroundStyle(.secondary)
             }
             if state.enabled {
                 HStack(alignment: .firstTextBaseline) {
                     if state.busy { ProgressView().controlSize(.small) }
                     if state.issue { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
-                    Text(state.status).fontWeight(.medium)
+                    VStack(alignment: .leading, spacing: 3) {
+                        if state.issue, let attemptedUser, !attemptedUser.isEmpty {
+                            Text("Last attempt as \(attemptedUser)").fontWeight(.semibold).lineLimit(1)
+                        }
+                        Text(state.status).fontWeight(.medium)
+                    }
                 }
             }
             HStack {
@@ -167,13 +184,32 @@ struct ClipboardPanel: View {
                         .disabled(state.busy || username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-            Text("Plain text up to 32 KiB. Avoid secrets. Clipboard history and Sunshine debug logs can retain text.")
+            if !state.ready {
+                DisclosureGroup("Check SSH in Mac Terminal", isExpanded: $showingSetup) {
+                    if let command = setupCommand {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text("Run this on your Mac. Compare the fingerprint independently on Linux before trusting a new key. Stop if the key changed.")
+                            Text(verbatim: command)
+                                .font(.system(size: 11, design: .monospaced))
+                                .textSelection(.enabled)
+                                .padding(8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                        }
+                        .padding(.top, 5)
+                    } else {
+                        Text("Check the computer address and enter a valid Linux username.")
+                    }
+                }
+            }
+            Text("SSH supports up to 32 KiB of Unicode text. Avoid secrets. Clipboard history may retain text.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .font(.system(size: 12))
         .fixedSize(horizontal: false, vertical: true)
         .frame(width: 322)
         .padding(16)
+        .onChange(of: state.ready) { _, ready in if ready { showingSetup = false } }
     }
 
     private func direction(_ icon: String, _ title: String, _ key: String, _ detail: String, active: Bool) -> some View {

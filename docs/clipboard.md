@@ -2,7 +2,7 @@
 
 [Daylight](../README.md) · [Shortcut profiles](desktop.md) · [Roadmap](roadmap.md)
 
-Daylight 0.9.3 supports Mac text input through Sunshine by default.
+Daylight 0.9.4 supports Mac text input through Sunshine by default.
 For two-way clipboard access, enable an optional SSH connection per stream.
 Click the top handle or hover at the top edge to reveal the session bar.
 Hover over the clipboard icon for status or click to change settings.
@@ -21,27 +21,32 @@ gesture and never retries a failed SSH transfer as typed input.
 
 ## Sunshine text input
 
-1. Copy a short test phrase on the Mac. Click the Linux desktop to capture
-   input and focus a **blank editor document**. Avoid a shell prompt.
-2. Press ⌘V once. **Text queued for Linux** means that the local stream
-   accepted the input. Check the editor for the actual result. No Linux
-   clipboard change, SSH login or helper is needed.
-3. Line breaks and tabs can run commands or move focus. Daylight asks for
-   a second ⌘V within four seconds with the same Mac clipboard. Holding
-   the key down does not confirm. A focus, capture or profile change
-   cancels the pending confirmation.
-4. For incompatible apps, open **Clipboard** and turn off **Type Mac text
-   when SSH is unavailable**. This setting persists on the Mac. If SSH
-   sharing is active, choose **Disable SSH** first. Close the panel and
-   click the desktop to resume control.
+1. Select a US keyboard layout on Linux and turn off Caps Lock. Copy
+   `actual` on the Mac. Click the Linux desktop to capture input and focus
+   **a blank editor document**. Avoid a shell prompt.
+2. Press ⌘V once. Daylight sends physical key presses and releases with
+   Shift when needed. The word should appear on one line. The Linux
+   clipboard stays unchanged. No SSH login or helper is needed.
+3. Line breaks and tabs can run commands or move focus. Daylight requires
+   a second ⌘V within four seconds with the same Mac clipboard. A CRLF
+   pair sends one Return. Holding the key down does not confirm. Changing
+   focus, capture or profile cancels pending confirmation.
+4. To use only Linux shortcuts, choose **Disable SSH** if connected and
+   switch off **Type Mac text when SSH is unavailable**. This setting
+   persists on the Mac. Click the picture to resume control.
 
-[Sunshine text input](moonlight-core.md#clipboard) depends on the Linux
-application and input method. The [Linux libvirtualhid backend](https://github.com/LizardByte/libvirtualhid/blob/master/src/platform/linux/uhid_backend.cpp#L890-L922)
-can generate Ctrl+Shift+U, hexadecimal digits and Enter for each Unicode
-scalar. Apps without Unicode entry support may interpret those keys or
-Enter as actions, even for a single line. Sunshine provides no insertion
-acknowledgement. Avoid sensitive text because Sunshine debug logs may
-include it.
+Typed paste checks the entire input before the first key. It supports up
+to 1,024 UTF-8 bytes of printable US ASCII plus confirmed tabs and line
+breaks. Use SSH for other plain text or if your keyboard layout differs.
+Daylight avoids the [Unicode input path](moonlight-core.md#clipboard)
+that can leave hexadecimal digits and extra Returns in some Linux apps.
+
+**Text queued for Linux** means that local typing started. Sunshine
+provides no insertion acknowledgement. Keep the editor focused and wait
+for typing to finish. A key press, click, profile change, capture loss
+or disconnect can interrupt the sequence. A prefix may have arrived.
+Inspect the destination before trying again. Daylight never automatically
+replays a partial transfer or changes the transfer method mid-gesture.
 
 ## Two-way transport
 
@@ -78,22 +83,45 @@ available and the typed paste preference in effect for new gestures.
 
 ## First-use SSH
 
-Use the computer's actual host name or IP shown in the popover, without
-the Sunshine port. Replace both example values below. In Mac Terminal, use
-the first command only if you need to establish host trust. Independently
-compare the SSH host key fingerprint with the Linux computer or its
-administrator before accepting a new key. Stop on an unexpected change.
+Use the **account currently logged in to the Linux desktop**. A working
+SSH user key proves your identity to Linux. Before that, the Mac must trust
+the Linux host key at the exact address saved in Daylight. A hostname
+and its IP address can have separate known-host entries.
 
-```sh
-ssh -F /dev/null -l linuxuser studio.local
-```
+1. At a trusted terminal on the Linux computer, check the public SSH
+   host key fingerprint. For an ED25519 key, run the following command.
 
-After exiting that shell, check that the same account can run Python 3.8+
-using public-key authentication without a prompt.
+   ```sh
+   ssh-keygen -l -E sha256 -f /etc/ssh/ssh_host_ed25519_key.pub
+   ```
 
-```sh
-ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o PreferredAuthentications=publickey -l linuxuser studio.local python3 --version
-```
+   If the Mac reports another key type, check the matching host **public**
+   key on Linux or obtain its fingerprint from the administrator.
+2. In **Clipboard**, check the username and open **Check SSH in Mac
+   Terminal**. Select the generated command and run it yourself in
+   Terminal on this Mac. The example below uses a fictional account and
+   address. The app never runs this interactive setup step.
+
+   ```sh
+   ssh -F /dev/null -o StrictHostKeyChecking=ask -o PreferredAuthentications=publickey -l linuxuser -- studio.local true
+   ```
+
+3. Compare the key type and entire SHA256 fingerprint independently.
+   Accept a new key only when both match. Stop if the key changed, was
+   revoked or does not match. Investigate with the administrator. Never
+   bypass the check or remove unrelated keys.
+4. Check that the same account can run Python 3.8+ without an interactive
+   password or passphrase prompt. Adapt the account and address here.
+
+   ```sh
+   ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o PreferredAuthentications=publickey -l linuxuser -- studio.local python3 --version
+   ```
+
+5. Choose **Retry**. If account authentication fails, check the username,
+   authorized public key on Linux and default key or SSH agent on the Mac.
+   For a timeout or refusal, verify the exact address and SSH availability
+   on port 22. A missing desktop session requires logging in graphically
+   with the same Linux account.
 
 Daylight uses the system SSH client, standard SSH port, known hosts and
 default identities or keys already in the Mac SSH agent. SSH aliases,
@@ -112,7 +140,7 @@ app bundle. Sunshine pairing and SSH trust are independent. Check the
 ## Trust and lifetime
 
 Only explicit actions transfer text. Connecting, returning to Daylight and
-changing focus do not fetch either clipboard. Sharing accepts nonempty
+changing focus do not fetch either clipboard. SSH sharing accepts nonempty
 UTF-8 plain text up to 32 KiB. Images, file lists and rich formatting are
 outside this version. Clipboard history on either computer can retain
 sensitive information. Avoid copying secrets while sharing.
@@ -153,7 +181,8 @@ desktop. A successful SSH login alone cannot establish clipboard support.
 - Test rejected host keys, unavailable backends, oversized text, delayed
   replies and timeouts. Verify visible errors and no replay via text input.
   Test **Disable SSH** and a fresh **Retry** without interrupting the stream.
-- Separately test Sunshine with SSH off, starting and unavailable. Verify
-  one queued send per confirmed gesture, no Ctrl+V alongside it and no
-  Linux clipboard change. Test expiry, repeats, protected Mac clipboard
-  types, line breaks, tabs, capture loss and the off switch.
+- With SSH off, starting and unavailable, check literal keys for `actual`,
+  capitals, numbers and punctuation. Verify no Ctrl+V, Unicode input
+  sequence, duplicate Return or Linux clipboard change. Test expiry,
+  repeats, protected clipboard types and cancellation during typing.
+  A non-ASCII suffix or a 1,025-byte input must leave the field empty.
