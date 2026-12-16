@@ -1,20 +1,31 @@
 # Daylight
 
-Daylight is a native Mac client for Linux desktops running
-[Sunshine](https://github.com/SunshineStream/Sunshine). Daylight streams
-your desktop with stereo sound, keyboard and pointer input, and
-[Mac paste through Sunshine](#shared-clipboard). Two-way sharing is optional.
+Stream your Linux desktop to your Mac with [Sunshine](https://github.com/SunshineStream/Sunshine).
+Daylight is a native macOS client built for low latency, with stereo audio,
+familiar Mac shortcuts and an optional [two-way text clipboard](#shared-clipboard).
 
-[Download Daylight 1.0.0](https://github.com/purinda/daylight/releases/tag/v1.0.0)
-for Apple silicon on macOS 14 or newer. Quit any earlier copy, unzip
-the download and open Daylight. This build is signed locally and has
-not been notarized, so macOS may show a warning. Existing saved
-computers carry over.
+**[Download Daylight 1.0.0](https://github.com/purinda/daylight/releases/tag/v1.0.0)** · Apple silicon · macOS 14+ · [Build 1.1.1 from source](#build-and-open)
 
-The **1.1.1 source build** remembers two-way clipboard settings per computer.
-It also includes automatic HEVC selection, recovery from an interrupted
-first status check and clean disconnection when the Mac sleeps. See the
-[validation results and remaining checks](docs/roadmap.md#validation-results).
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/controls.jpg">
+  <img src="docs/screenshots/daylight.png" alt="Daylight opens a saved computer, displays a Linux editor, reveals the session toolbar and shows two-way clipboard settings." width="100%">
+</picture>
+
+*A 15-second tour of Daylight 1.1.1. The native Mac test screens use fictional
+computers and a simulated Linux desktop.*
+
+[Discovery](docs/screenshots/discover.jpg) · [Computers](docs/screenshots/computers.jpg) · [Desktop](docs/screenshots/desktop.jpg) · [Session controls](docs/screenshots/controls.jpg) · [Clipboard](docs/screenshots/clipboard.jpg) · [Settings](docs/screenshots/settings.jpg)
+
+## Get started
+
+To run **Daylight 1.0.0**, quit any earlier copy, unzip the download and
+open Daylight. This build is signed locally and has not been notarized,
+so macOS may show a warning. Existing saved computers carry over.
+[Add your Linux computer](#add-a-computer), then [pair with Sunshine](#pair-and-test-a-desktop).
+
+The **1.1.1 source build** shown in the tour remembers clipboard settings
+per computer, selects HEVC when available and handles interrupted startup
+and Mac sleep. See the [test results and remaining checks](docs/roadmap.md#validation-results).
 
 ## Build and open
 
