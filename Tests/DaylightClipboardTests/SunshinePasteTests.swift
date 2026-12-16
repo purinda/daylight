@@ -3,11 +3,12 @@ import XCTest
 
 @MainActor
 final class SunshinePasteTests: XCTestCase {
-    func testSingleGestureSendsExactUnicodeAndLeavesSSHOff() async {
+    func testSingleGestureSendsExactPrintableASCIIAndLeavesSSHOff() async {
         let fixture = Fixture()
         let originalStatus = fixture.link.status
         let sender = Recorder()
-        for text in ["e\u{301} 👩🏽‍💻 東京", String(repeating: "🌅", count: 8192)] {
+        let printable = String(decoding: Array(UInt8(32)...126), as: UTF8.self)
+        for text in ["actual", printable, String(repeating: "A", count: 1024)] {
             fixture.board.change(to: text)
             let before = sender.calls.count
             XCTAssertEqual(fixture.link.pasteViaSunshine(send: sender.send), "Text queued for Linux")
@@ -18,9 +19,26 @@ final class SunshinePasteTests: XCTestCase {
         XCTAssertFalse(fixture.link.ready)
         XCTAssertFalse(fixture.link.busy)
         XCTAssertEqual(fixture.link.status, originalStatus)
-        XCTAssertEqual(fixture.board.reads, 2)
+        XCTAssertEqual(fixture.board.reads, 3)
         XCTAssertEqual(fixture.board.writes, 0)
         XCTAssertTrue(fixture.channel.requests.isEmpty)
+    }
+
+    func testMixedInputIsRejectedInFullBeforeAnyConfirmationOrSend() async {
+        let fixture = Fixture()
+        let sender = Recorder()
+        let prefix = String(repeating: "a", count: 1022)
+        for text in ["abc\n東京", "\tfirst🌅", "e\u{301}", "abc\u{2028}def", "abc\u{2029}def",
+                     prefix + "é", prefix + "ab\r", prefix + "abc"] {
+            fixture.board.change(to: text)
+            for _ in 0..<2 {
+                let message = fixture.link.pasteViaSunshine(send: sender.send)
+                XCTAssertTrue(message.contains("SSH"))
+                XCTAssertFalse(message.contains("⌘V"))
+                XCTAssertTrue(message.contains(text.utf8.count > 1024 ? "1,024" : "ASCII"))
+            }
+        }
+        XCTAssertTrue(sender.calls.isEmpty)
     }
 
     func testRejectsUnsafeEmptyOversizedAndProtectedTextWithoutEchoingIt() async {
@@ -36,14 +54,14 @@ final class SunshinePasteTests: XCTestCase {
         fixture.board.change(to: "")
         XCTAssertEqual(fixture.link.pasteViaSunshine(send: sender.send), ClipboardFailure.not_text.message)
         fixture.board.change(to: String(repeating: "🌅", count: 8192) + "x")
-        XCTAssertEqual(fixture.link.pasteViaSunshine(send: sender.send), ClipboardFailure.too_large.message)
+        XCTAssertTrue(fixture.link.pasteViaSunshine(send: sender.send).contains("32 KiB"))
         fixture.board.deny = true
         XCTAssertEqual(fixture.link.pasteViaSunshine(send: sender.send), ClipboardFailure.protected.message)
         XCTAssertTrue(sender.calls.isEmpty)
     }
 
     func testReturnTabAndLineBreaksNeedFreshSingleUseConfirmation() async {
-        for text in ["\r", "\n", "\r\n", "\t", "\nfirst", "a\rb", "a\nb", "a\tb", "a\u{2028}b", "a\u{2029}b"] {
+        for text in ["\r", "\n", "\r\n", "\t", "\nfirst", "a\rb", "a\nb", "a\tb", "a\r\nb\tc"] {
             let fixture = Fixture()
             let sender = Recorder()
             fixture.board.change(to: text)

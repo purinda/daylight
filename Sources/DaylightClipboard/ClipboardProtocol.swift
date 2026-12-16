@@ -7,19 +7,32 @@ enum ClipboardOperation: String, Codable, Sendable {
 enum ClipboardFailure: String, Error, Sendable {
     case unavailable, session, timeout, unchanged, not_text, too_large, invalid, failed
     case host, user, resource, trust, auth, connection, protocolError, expired, changed, protected, pasteboard
+    case hostKeyChanged, connectionRefused, connectionTimedOut, unreachable, python
+
+    var endsSession: Bool {
+        switch self {
+        case .unchanged, .timeout, .not_text, .too_large, .invalid, .changed, .protected, .pasteboard: return false
+        default: return true
+        }
+    }
 
     var message: String {
         switch self {
         case .host: return "Check the Linux computer address."
-        case .user: return "Enter a valid Linux username."
+        case .user: return "Enter the Linux desktop username only, without a host or spaces."
         case .resource: return "Clipboard helper missing. Rebuild the Daylight app."
-        case .trust: return "Verify the SSH host key in Terminal against the Linux computer before retrying."
-        case .auth: return "Check the Linux username and set up SSH key login in Terminal."
-        case .connection: return "Check SSH on port 22 and Python 3 on Linux."
+        case .trust: return "SSH host key unverified. In Terminal, compare the fingerprint for this exact address with Linux."
+        case .hostKeyChanged: return "SSH host key changed or revoked. Stop and verify the computer independently."
+        case .auth: return "SSH key login failed. Check the username and the default keys or SSH agent on this Mac."
+        case .connectionRefused: return "SSH refused the connection. Check that Linux accepts SSH on port 22."
+        case .connectionTimedOut: return "SSH timed out. Check the network and firewall for port 22."
+        case .unreachable: return "SSH couldn’t reach the computer. Check its address and network."
+        case .python: return "SSH connected but couldn’t find Python 3. Check that python3 is on the SSH login path."
+        case .connection: return "SSH connection closed. Check SSH access on port 22 and reconnect."
         case .protocolError: return "Unexpected clipboard reply. Reconnect sharing."
         case .expired: return "Clipboard connection timed out. Reconnect sharing."
         case .unavailable: return "No supported X11 or Wayland clipboard is available."
-        case .session: return "Log in to a graphical Linux desktop as the SSH user."
+        case .session: return "SSH connected but can’t access the desktop. Log in to Linux graphically as the same user."
         case .timeout: return "Linux clipboard timed out. Try again."
         case .unchanged: return "No new Linux copy. Select text and try again."
         case .not_text: return "Copy some plain text first."

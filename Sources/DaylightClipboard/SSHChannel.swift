@@ -59,10 +59,7 @@ final class SSHChannel: ClipboardChannel, @unchecked Sendable {
                         continuation.resume(throwing: CancellationError())
                     } catch {
                         let failure = error as? ClipboardFailure ?? .connection
-                        switch failure {
-                        case .unchanged, .timeout, .not_text, .too_large, .invalid: break
-                        default: self.finish(failure)
-                        }
+                        if failure.endsSession { self.finish(failure) }
                         continuation.resume(throwing: failure)
                     }
                 }
@@ -95,6 +92,7 @@ private final class Cancellation: @unchecked Sendable {
 
 private final class Child {
     private let process: Process
+    private let processExited = DispatchSemaphore(value: 0)
     private let input: FileHandle
     private let output: FileHandle
     private let errors: FileHandle
@@ -116,7 +114,10 @@ private final class Child {
         process.standardInput = stdin
         process.standardOutput = stdout
         process.standardError = stderr
-        process.terminationHandler = { _ in exited() }
+        process.terminationHandler = { [processExited] _ in
+            processExited.signal()
+            exited()
+        }
         try process.run()
         diagnostics = DispatchSource.makeReadSource(fileDescriptor: errors.fileDescriptor, queue: queue)
         diagnostics.setEventHandler { [weak self] in self?.drainErrors() }
@@ -134,20 +135,56 @@ private final class Child {
             if count == 0 { diagnostics.cancel() }
             guard count > 0 else { return }
             errorTail.append(contentsOf: buffer.prefix(count))
-            let message = String(decoding: errorTail, as: UTF8.self).lowercased()
-            if message.contains("host key verification failed") || message.contains("remote host identification has changed")
-                || message.contains("host key is known") || message.contains("revoked host key") {
-                reason = .trust
-            } else if reason != .trust && (message.contains("permission denied")
-                        || message.contains("too many authentication failures") || message.contains("sign_and_send_pubkey")) {
-                reason = .auth
-            }
+            classify(String(decoding: errorTail, as: UTF8.self).lowercased())
             errorTail = Data(errorTail.suffix(64))
         }
     }
 
+    // OpenSSH emits the generic verification failure *after* the changed
+    // key warning. Keep the most specific diagnosis across separate reads.
+    private func classify(_ message: String) {
+        if message.contains("remote host identification has changed") || message.contains("revoked host key")
+            || message.contains("has changed and you have requested strict checking") {
+            reason = .hostKeyChanged
+        } else if reason == .hostKeyChanged {
+            return
+        } else if message.contains("host key verification failed") || message.contains("host key is known for") {
+            reason = .trust
+        } else if reason == .trust {
+            return
+        } else if message.contains("permission denied") || message.contains("too many authentication failures")
+                    || message.contains("sign_and_send_pubkey") {
+            reason = .auth
+        } else if reason != .connection {
+            return
+        } else if message.contains("connection refused") {
+            reason = .connectionRefused
+        } else if message.contains("timed out") || message.contains("timeout before authentication") {
+            reason = .connectionTimedOut
+        } else if message.contains("could not resolve hostname") || message.contains("no route to host")
+                    || message.contains("network is unreachable") {
+            reason = .unreachable
+        } else if message.contains("python3") && (message.contains("not found") || message.contains("unknown command")
+                    || message.contains("no such file or directory")) {
+            reason = .python
+        }
+    }
+
     func diagnosis() -> ClipboardFailure {
-        drainErrors()
+        // EOF on stdout or EPIPE on stdin does not imply EOF on stderr.
+        // Give SSH a bounded interval to finish its diagnostic on this worker.
+        let deadline = DispatchTime.now() + .milliseconds(250)
+        repeat {
+            drainErrors()
+            if diagnostics.isCancelled || reason == .hostKeyChanged { break }
+            var descriptor = pollfd(fd: errors.fileDescriptor, events: Int16(POLLIN), revents: 0)
+            if poll(&descriptor, 1, 25) < 0 && errno != EINTR { break }
+        } while DispatchTime.now() < deadline
+        // Both pipes can close before Foundation delivers the exit status.
+        // A shell's command-not-found message may be in another language.
+        if reason == .connection, processExited.wait(timeout: deadline) == .success,
+           process.terminationReason == .exit,
+           process.terminationStatus == 127 { return .python }
         return reason
     }
 

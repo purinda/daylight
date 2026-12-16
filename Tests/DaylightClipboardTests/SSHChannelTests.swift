@@ -2,6 +2,22 @@ import XCTest
 @testable import DaylightClipboard
 
 final class SSHChannelTests: XCTestCase {
+    @MainActor
+    func testSetupCommandUsesOnlyValidatedShellSafeValues() async throws {
+        for host in ["studio.local", "192.0.2.1", "2001:db8::1", "fe80::1%en0"] {
+            let command = try XCTUnwrap(SharedClipboard.setupCommand(host: host, user: "linux.user-1"))
+            XCTAssertEqual(command, "ssh -F /dev/null -o StrictHostKeyChecking=ask -o PreferredAuthentications=publickey -l linux.user-1 -- \(host) true")
+        }
+        for value in ["", "-oProxyCommand=cmd", "x;cmd", "$(cmd)", "x\ny", "x\0", "x y",
+                      "x\ty", "user@host", "x|cmd", "x&cmd", "x'cmd", "x`cmd`", "x>file", "*", "$USER"] {
+            XCTAssertNil(SharedClipboard.setupCommand(host: value, user: "linux"))
+            XCTAssertNil(SharedClipboard.setupCommand(host: "studio.local", user: value))
+        }
+        for address in ["192.168.00.1", "127.1", "host:22", "fe80::1%en0;cmd", "a..b"] {
+            XCTAssertNil(SharedClipboard.setupCommand(host: address, user: "linux"))
+        }
+    }
+
     func testSSHArgumentsAndValidation() throws {
         for host in ["workstation", "a-b.lan", "192.0.2.1", "2001:db8::1", "fe80::1%en0"] {
             let command = try SSHCommand(host: host, user: "linux.user-1")
@@ -100,9 +116,17 @@ final class SSHChannelTests: XCTestCase {
     func testSSHFailureCategoriesNeverExposeDiagnostics() async {
         for (line, expected): (String, ClipboardFailure) in [
             ("Host key verification failed.", .trust),
-            ("WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!", .trust),
+            ("WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!", .hostKeyChanged),
+            ("WARNING: REVOKED HOST KEY DETECTED!", .hostKeyChanged),
             ("Permission denied (publickey).", .auth),
-            ("Connection refused.", .connection)
+            ("Too many authentication failures", .auth),
+            ("Connection refused.", .connectionRefused),
+            ("Operation timed out", .connectionTimedOut),
+            ("Could not resolve hostname example.invalid", .unreachable),
+            ("Network is unreachable", .unreachable),
+            ("bash: line 1: python3: command not found", .python),
+            ("sh: 1: python3: not found", .python),
+            ("Connection reset by peer", .connection)
         ] {
             let channel = fixture("import sys; sys.stderr.write('private fixture message \(line)'); sys.exit(255)")
             do {
@@ -114,6 +138,87 @@ final class SSHChannelTests: XCTestCase {
             }
             channel.close()
         }
+    }
+
+    func testChangedKeyTakesPriorityOverGenericFailureAndPermissionMessages() async {
+        let channel = fixture(#"""
+        import os, time
+        os.write(2, b"WARNING: REMOTE HOST IDENTI")
+        time.sleep(0.02)
+        os.write(2, b"FICATION HAS CHANGED!\n")
+        time.sleep(0.02)
+        os.write(2, b"Host key verification failed.\nPermission denied (publickey).\n")
+        sys.exit(255)
+        """#)
+        defer { channel.close() }
+        do {
+            _ = try await channel.request(.hello, text: nil)
+            XCTFail("Expected changed host key")
+        } catch {
+            XCTAssertEqual(error as? ClipboardFailure, .hostKeyChanged)
+        }
+    }
+
+    func testTrustFailureSurvivesStdoutClosingBeforeStderr() async {
+        let channel = fixture(#"""
+        import os, time
+        os.close(1)
+        time.sleep(0.04)
+        os.write(2, b"No ED25519 host key is known for example.invalid and you have requested strict checking.\n")
+        os.write(2, b"Host key verification failed.\n")
+        sys.exit(255)
+        """#)
+        defer { channel.close() }
+        do {
+            _ = try await channel.request(.hello, text: nil)
+            XCTFail("Expected strict host verification failure")
+        } catch {
+            XCTAssertEqual(error as? ClipboardFailure, .trust)
+        }
+    }
+
+    func testMissingPythonExitCodeSurvivesBothPipesClosingEarly() async {
+        // A localized remote shell may emit no recognizable English message.
+        let channel = fixture(#"""
+        import os, time
+        os.close(1)
+        os.close(2)
+        time.sleep(0.04)
+        os._exit(127)
+        """#)
+        defer { channel.close() }
+        do {
+            _ = try await channel.request(.hello, text: nil)
+            XCTFail("Expected missing Python")
+        } catch {
+            XCTAssertEqual(error as? ClipboardFailure, .python)
+        }
+    }
+
+    @MainActor
+    func testStrictHostFailureStaysVisibleAfterOneWayPaste() async throws {
+        let board = MemoryBoard()
+        let link = SharedClipboard(board: board) { _, _, closed in
+            self.fixture(#"""
+            import os
+            os.write(2, b"No ED25519 host key is known for example.invalid and you have requested strict checking.\n")
+            os.write(2, b"Host key verification failed.\n")
+            sys.exit(255)
+            """#, closed: closed)
+        }
+        link.connect(host: "example.invalid", user: "fixture")
+        let deadline = ContinuousClock.now + .seconds(3)
+        while link.busy && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(link.enabled)
+        XCTAssertFalse(link.busy)
+        XCTAssertFalse(link.ready)
+        XCTAssertEqual(link.status, ClipboardFailure.trust.message)
+        XCTAssertTrue(link.status.contains("fingerprint"))
+        XCTAssertFalse(link.status.contains("example.invalid"))
+        XCTAssertEqual(board.reads, 0)
+        XCTAssertEqual(link.pasteViaSunshine { _ in true }, "Text queued for Linux")
+        XCTAssertEqual(link.status, ClipboardFailure.trust.message)
+        link.disconnect()
     }
 
     func testPartialLineDeadlineAndOversizedReply() async throws {
@@ -154,8 +259,9 @@ final class SSHChannelTests: XCTestCase {
 
     // A local Python child runs the exact stdin bootstrap without SSH.
     private func fixture(_ script: String, timeout: Duration = .seconds(4),
-                         launched: XCTestExpectation? = nil, exited: XCTestExpectation? = nil) -> SSHChannel {
-        SSHChannel(timeout: timeout, closed: { _ in }) {
+                         launched: XCTestExpectation? = nil, exited: XCTestExpectation? = nil,
+                         closed: @escaping @Sendable (ClipboardFailure) -> Void = { _ in }) -> SSHChannel {
+        SSHChannel(timeout: timeout, closed: closed) {
             let process = Process()
             let bootstrap = SSHCommand.bootstrap.dropFirst("python3 -u -c '".count).dropLast()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")

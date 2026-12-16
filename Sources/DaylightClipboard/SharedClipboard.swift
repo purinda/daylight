@@ -25,6 +25,14 @@ public final class SharedClipboard: ObservableObject {
         }
     }
 
+    /// For display in setup help only. The user must compare the host
+    /// fingerprint independently before accepting a new key in Terminal.
+    public static func setupCommand(host: String, user: String) -> String? {
+        // Require the same bare, shell-safe address and account used by SSH.
+        guard (try? SSHCommand(host: host, user: user)) != nil else { return nil }
+        return "ssh -F /dev/null -o StrictHostKeyChecking=ask -o PreferredAuthentications=publickey -l \(user) -- \(host) true"
+    }
+
     init(board: any MacClipboard, now: @escaping () -> ContinuousClock.Instant = { .now },
          factory: @escaping Factory) {
         self.board = board
@@ -118,7 +126,7 @@ public final class SharedClipboard: ObservableObject {
         transfer(.fetch, send: nil)
     }
 
-    /// Call once per fresh, non-repeating ⌘V when Sunshine text input is
+    /// Call once per fresh, non-repeating ⌘V when typed paste is
     /// enabled. Never call this as a retry of an SSH clipboard operation.
     /// The returned HUD message is independent of the SSH connection status.
     public func pasteViaSunshine(send: @escaping @MainActor (String) -> Bool) -> String {
@@ -138,12 +146,18 @@ public final class SharedClipboard: ObservableObject {
             // survive a confirmation prompt, never the clipboard string.
             let text = try board.readNow(ifUnchanged: count)
             try ClipboardProtocol.validate(text)
+            // Match the physical US key map in DaylightDesktop. Validate
+            // the entire string, including any suffix after a Return or Tab,
+            // before asking for confirmation or allowing even one key-down.
+            guard text.utf8.count <= 1024 else {
+                return "Typed paste is limited to 1,024 bytes. Use SSH for up to 32 KiB."
+            }
             var needsConfirmation = false
-            for scalar in text.unicodeScalars {
-                switch scalar.value {
-                case 9, 10, 13, 0x2028, 0x2029: needsConfirmation = true
-                case 0...31, 127...159: return "Control characters can’t be sent to Linux."
-                default: break
+            for byte in text.utf8 {
+                switch byte {
+                case 9, 10, 13: needsConfirmation = true
+                case 32...126: break
+                default: return "Typed paste requires printable US ASCII. Use SSH for other plain text."
                 }
             }
             guard board.changeCount == count else { throw ClipboardFailure.changed }
@@ -158,7 +172,12 @@ public final class SharedClipboard: ObservableObject {
                 // A second press must never approve unrelated replacement text.
                 throw ClipboardFailure.changed
             }
-            return send(text) ? "Text queued for Linux" : "Couldn’t send text. Check desktop focus and try again."
+            // The desktop maps CRLF to one Return and balances key releases.
+            return send(text) ? "Text queued for Linux" : "Couldn’t queue text. Check desktop focus and input."
+        } catch ClipboardFailure.too_large {
+            return "Select less text. SSH supports up to 32 KiB and typed paste up to 1,024 bytes."
+        } catch ClipboardFailure.invalid {
+            return "Remove NUL characters before pasting text, even over SSH."
         } catch {
             return (error as? ClipboardFailure ?? .pasteboard).message
         }
@@ -219,11 +238,8 @@ public final class SharedClipboard: ObservableObject {
             } catch {
                 guard let self, self.generation == generation else { return }
                 let failure = error as? ClipboardFailure ?? .connection
-                switch failure {
-                case .protocolError, .connection, .expired, .session, .unavailable, .failed, .trust, .auth:
-                    self.fail(failure)
-                default: self.status = failure.message
-                }
+                if failure.endsSession { self.fail(failure) }
+                else { self.status = failure.message }
             }
         }
     }

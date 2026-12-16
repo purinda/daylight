@@ -55,6 +55,19 @@ final class SharedClipboardTests: XCTestCase {
         XCTAssertEqual(fixture.board.writes, 0)
     }
 
+    func testReadySSHStillSendsFull32KiBOfUnicode() async throws {
+        let fixture = Fixture()
+        try await fixture.connect()
+        let text = String(repeating: "🌅", count: 8192)
+        fixture.board.change(to: text)
+        XCTAssertTrue(fixture.link.handleShortcut(paste: true, send: fixture.send))
+        let outbound = try await fixture.channel.waitFor(.write)
+        XCTAssertTrue(outbound?.utf8.elementsEqual(text.utf8) == true)
+        fixture.channel.respond(nil)
+        try await fixture.idle()
+        XCTAssertEqual(fixture.sent, [true])
+    }
+
     func testCancelAndDisconnectSuppressLateACKsAndCopies() async throws {
         for op: ClipboardOperation in [.arm, .read, .write, .fetch] {
             for disconnect in [true, false] {
