@@ -136,6 +136,7 @@ final class InputTests: XCTestCase {
         XCTAssertFalse(view.inputEnabled)
         XCTAssertFalse(view.acceptsFirstResponder)
         XCTAssertFalse(view.sendClipboardShortcut(paste: false))
+        XCTAssertFalse(view.sendClipboardText("unfocused"))
         var released = 0
         view.onReleaseInput = { released += 1 }
         view.onClipboardShortcut = { _ in
@@ -146,10 +147,12 @@ final class InputTests: XCTestCase {
         XCTAssertTrue(view.acceptsFirstResponder)
         // An enabled but unattached view has no focused session.
         XCTAssertFalse(view.sendClipboardShortcut(paste: true))
+        XCTAssertFalse(view.sendClipboardText("unfocused"))
         XCTAssertFalse(view.performKeyEquivalent(with: try key(kVK_ANSI_V, .keyDown, .command)))
         _ = view.resignFirstResponder()
         XCTAssertFalse(view.inputEnabled)
         XCTAssertFalse(view.sendClipboardShortcut(paste: true))
+        XCTAssertFalse(view.sendClipboardText("unfocused"))
         XCTAssertEqual(released, 1)
         view.inputEnabled = true
         view.releaseInput()
@@ -162,6 +165,7 @@ final class InputTests: XCTestCase {
         XCTAssertNil(view.onReleaseInput)
         XCTAssertNil(view.onClipboardShortcut)
         XCTAssertFalse(view.sendClipboardShortcut(paste: false))
+        XCTAssertFalse(view.sendClipboardText("unfocused"))
         XCTAssertFalse(view.submit(Data()))
         XCTAssertEqual(view.presentedFPS, 0)
         XCTAssertEqual(view.frameSize, .zero)
@@ -320,5 +324,94 @@ extension InputTests {
         input.releaseAll()
         XCTAssertEqual(events.suffix(2), [.key(RemoteKey(0x56), down: true, modifiers: 0),
                                           .key(RemoteKey(0x56), down: false, modifiers: 0)])
+    }
+}
+
+extension InputTests {
+    func testSunshineTextUsesOneEntryInBothProfilesEvenAtScalarBoundary() async throws {
+        let text = String(repeating: "a", count: 31) + "🧩e\u{301}文字\t\r\n"
+        let down = try key(kVK_ANSI_V, .keyDown, .command)
+        let repeated = try key(kVK_ANSI_V, .keyDown, .command, repeating: true)
+        let up = try key(kVK_ANSI_V, .keyUp)
+        for terminal in [false, true] {
+            for rejected in [false, true] {
+                let input = recordingInput(reject: rejected ? 0 : nil)
+                input.beginCapture(session: 101)
+                var requests = 0
+                let handler: (Bool) -> Bool = { paste in
+                    requests += 1
+                    XCTAssertTrue(paste)
+                    let accepted = input.sendClipboardText(text)
+                    XCTAssertEqual(accepted, !rejected)
+                    // Even if the sender rejected the bytes, don't replay or
+                    // paste stale Linux clipboard contents as a fallback.
+                    XCTAssertFalse(input.sendClipboardText(text))
+                    XCTAssertFalse(input.sendClipboardShortcut(paste: true, terminal: terminal))
+                    return accepted
+                }
+                XCTAssertEqual(input.keyboard(down, terminal: terminal, onClipboardShortcut: handler), .remote)
+                XCTAssertEqual(input.keyboard(repeated, terminal: terminal, onClipboardShortcut: handler), .remote)
+                XCTAssertEqual(input.keyboard(up, terminal: terminal), .remote)
+                input.releaseAll()
+                XCTAssertEqual(requests, 1)
+                XCTAssertEqual(events, [.text(session: 101, utf8: Data(text.utf8))])
+            }
+        }
+    }
+
+    func testTextSizeIsInBytesAndOnlyConfirmedWhitespaceControlsAreAllowed() {
+        let input = recordingInput()
+        input.beginCapture(session: 202)
+        let limit = String(repeating: "🧩", count: 8192)
+        for invalid in ["", limit + "a", "a\0b", "\u{1b}", "\u{1f}", "\u{7f}", "\u{80}", "\u{9f}"] {
+            XCTAssertFalse(input.sendClipboardText(invalid))
+        }
+        XCTAssertTrue(events.isEmpty)
+        XCTAssertTrue(input.sendClipboardText(limit))
+        XCTAssertTrue(input.sendClipboardText("\r\n\t"))
+        XCTAssertEqual(events, [.text(session: 202, utf8: Data(limit.utf8)),
+                                .text(session: 202, utf8: Data([13, 10, 9]))])
+    }
+
+    func testTextRejectsConflictingKeysWithoutChangingTheirState() async throws {
+        let input = recordingInput()
+        input.beginCapture(session: 303)
+        for (code, flag) in [(kVK_Shift, NSEvent.ModifierFlags.shift),
+                             (kVK_RightControl, .control), (kVK_Option, .option)] {
+            _ = input.keyboard(try key(code, .flagsChanged, flag), terminal: true)
+            XCTAssertFalse(input.sendClipboardText("fixture"))
+            _ = input.keyboard(try key(code, .flagsChanged), terminal: true)
+            let modifier = try XCTUnwrap(RemoteKey.modifiers[code]?.key)
+            XCTAssertEqual(events, [.key(modifier, down: true, modifiers: modifier.modifier),
+                                    .key(modifier, down: false, modifiers: 0)])
+            events.removeAll()
+        }
+        _ = input.keyboard(try key(kVK_ANSI_C, .keyDown, .command), terminal: true)
+        XCTAssertFalse(input.sendClipboardText("fixture"))
+        _ = input.keyboard(try key(kVK_ANSI_C, .keyUp), terminal: true)
+        XCTAssertEqual(events, expectedShortcut(paste: false, terminal: true))
+        XCTAssertTrue(input.sendClipboardText("fixture"))
+    }
+
+    func testTextRequiresCaptureOfTheSameLiveSession() async throws {
+        let input = recordingInput()
+        XCTAssertFalse(input.sendClipboardText("fixture"))
+        input.beginCapture(session: 0)
+        XCTAssertFalse(input.sendClipboardText("fixture"))
+        input.beginCapture(session: 404)
+        let down = try key(kVK_ANSI_V, .keyDown, .command)
+        _ = input.keyboard(down, terminal: false) { _ in
+            input.releaseAll()
+            input.beginCapture(session: 404)
+            XCTAssertFalse(input.sendClipboardText("interrupted"))
+            return false
+        }
+        XCTAssertTrue(events.isEmpty)
+        XCTAssertTrue(input.sendClipboardText("fixture"))
+        input.releaseAll()
+        XCTAssertFalse(input.sendClipboardText("released"))
+        input.beginCapture(session: 405)
+        XCTAssertFalse(input.sendClipboardText("different connection"))
+        XCTAssertEqual(events, [.text(session: 404, utf8: Data("fixture".utf8))])
     }
 }

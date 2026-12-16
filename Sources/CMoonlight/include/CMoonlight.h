@@ -11,6 +11,13 @@ static const int DL_AUDIO_STEREO = AUDIO_CONFIGURATION_STEREO;
 
 AUDIO_RENDERER_CALLBACKS DLAudioCallbacks(void);
 
+// StreamSession registers the core's queue function only while the stream is
+// running. A captured view must use the same session number for its lifetime.
+typedef int (*DLTextSender)(const char *text, unsigned int length);
+void DLSetTextSender(DLTextSender sender);
+uint64_t DLCurrentTextSession(void);
+bool DLQueueText(uint64_t session, const char *bytes, unsigned int length);
+
 // Single-producer Opus decoder and single-consumer 48 kHz stereo PCM queue.
 // Independent of the output device so the media path can be tested offline.
 typedef struct DLPlayback DLPlayback;

@@ -200,3 +200,62 @@ private final class FrameCapture: @unchecked Sendable {
     var data: Data? { lock.withLock { bytes } }
     func store(_ data: Data) { lock.withLock { bytes = data } }
 }
+
+extension StreamTests {
+    func testTextQueueIsBoundToAStartedNonterminatedSession() throws {
+        var driver = StreamDriver()
+        var terminate: ConnListenerConnectionTerminated?
+        driver.start = { _, _, listener, _, _, _, _, _, _ in
+            XCTAssertEqual(DLCurrentTextSession(), 0)
+            terminate = listener?.pointee.connectionTerminated
+            return 0
+        }
+        driver.stop = { XCTAssertEqual(DLCurrentTextSession(), 0) }
+        driver.sendText = { bytes, length in
+            guard let bytes, length == 32768 else { return -1 }
+            let data = Data(bytes: bytes, count: Int(length))
+            return data == Data(String(repeating: "🧩", count: 8192).utf8) ? 0 : -1
+        }
+        func queue(_ session: UInt64, _ text: String) -> Bool {
+            text.withCString { DLQueueText(session, $0, UInt32(text.utf8.count)) }
+        }
+
+        let first = StreamSession(driver: driver)
+        let fixture = String(repeating: "🧩", count: 8192)
+        XCTAssertFalse(queue(0, fixture))
+        try begin(first, terminated: { _ in })
+        defer { first.stop() }
+        let token = DLCurrentTextSession()
+        XCTAssertNotEqual(token, 0)
+        XCTAssertTrue(queue(token, fixture))
+        XCTAssertFalse(queue(token, "rejected by queue"))
+        XCTAssertFalse(queue(token, fixture + "a"))
+        terminate?(-4)
+        XCTAssertEqual(DLCurrentTextSession(), 0)
+        XCTAssertFalse(queue(token, fixture))
+        first.stop()
+
+        let second = StreamSession(driver: driver)
+        try begin(second)
+        defer { second.stop() }
+        let next = DLCurrentTextSession()
+        XCTAssertNotEqual(next, token)
+        XCTAssertFalse(queue(token, fixture))
+        XCTAssertTrue(queue(next, fixture))
+        second.stop()
+        XCTAssertFalse(queue(next, fixture))
+    }
+
+    func testTerminationDuringStartNeverEnablesTextInput() throws {
+        var driver = StreamDriver()
+        driver.start = { _, _, listener, _, _, _, _, _, _ in
+            listener?.pointee.connectionTerminated?(-4)
+            return 0
+        }
+        driver.stop = {}
+        let session = StreamSession(driver: driver)
+        try begin(session, terminated: { _ in })
+        defer { session.stop() }
+        XCTAssertEqual(DLCurrentTextSession(), 0)
+    }
+}

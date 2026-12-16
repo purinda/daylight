@@ -133,6 +133,7 @@ public final class DesktopView: NSView, Sendable {
         set {
             guard !stopped, newValue != inputEnabled else { return }
             if newValue {
+                remote.beginCapture()
                 // Intercept before performKeyEquivalent and menu dispatch. A consumed
                 // event must never also trigger a local copy or paste.
                 monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) {
@@ -164,6 +165,13 @@ public final class DesktopView: NSView, Sendable {
     public func sendClipboardShortcut(paste: Bool) -> Bool {
         guard hasInputFocus else { return false }
         return remote.sendClipboardShortcut(paste: paste, terminal: terminalProfile)
+    }
+
+    /// Queue the confirmed text once on the captured stream. Success means
+    /// Moonlight accepted the bytes, not that the Linux app inserted them.
+    public func sendClipboardText(_ text: String) -> Bool {
+        guard hasInputFocus else { return false }
+        return remote.sendClipboardText(text)
     }
 
     private func relinquish() {

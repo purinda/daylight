@@ -7,6 +7,7 @@ struct StreamDriver {
     var interrupt = LiInterruptConnection
     var stop = LiStopConnection
     var rtt = LiGetEstimatedRttInfo
+    var sendText: DLTextSender = LiSendUtf8TextEvent
 }
 
 /// One connection attempt. Run start and stop on a serial worker. Interrupt
@@ -108,7 +109,11 @@ public final class StreamSession: @unchecked Sendable {
             }
             phase = .running
             if cancelled { return true }
-            if let terminationCode { notifyLocked(terminationCode) }
+            if let terminationCode {
+                notifyLocked(terminationCode)
+            } else {
+                DLSetTextSender(driver.sendText)
+            }
             return false
         }
         if shouldStop {
@@ -127,6 +132,7 @@ public final class StreamSession: @unchecked Sendable {
                 cancelStartupLocked()
                 return false
             }
+            DLSetTextSender(nil)
             phase = .stopping
             return true
         }
@@ -174,7 +180,10 @@ public final class StreamSession: @unchecked Sendable {
             guard alternate == alternateTermination, let session = active, session.terminationCode == nil,
                   session.phase == .starting || session.phase == .running else { return }
             session.terminationCode = code
-            if session.phase == .running { session.notifyLocked(code) }
+            if session.phase == .running {
+                DLSetTextSender(nil)
+                session.notifyLocked(code)
+            }
         }
     }
 
