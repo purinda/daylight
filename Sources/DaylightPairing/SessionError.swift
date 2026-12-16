@@ -23,7 +23,7 @@ enum SessionError: LocalizedError, Equatable {
         case .keychain: return "Couldn’t access the pairing in Keychain. Check that your login keychain is unlocked."
         case .crypto: return "Couldn’t verify the pairing credentials. Try pairing again."
         case .unavailable: return "Couldn’t reach Sunshine. Check the computer, network and port."
-        case .localNetworkDenied: return "Check Daylight’s Local Network access in System Settings under Privacy & Security."
+        case .localNetworkDenied: return "macOS blocked local network access. Allow Daylight in System Settings → Privacy & Security → Local Network, then try again."
         case .nameLookup: return "Couldn’t find the saved computer. Check its name and your network connection."
         case .connectionLost: return "The connection to Sunshine closed unexpectedly. Check the network and try again."
         case .timedOut: return "Sunshine didn’t respond in time. Check the connection and try again."
@@ -56,10 +56,38 @@ struct StartupFailure: LocalizedError {
             case .resume: return "/resume"
             }
         }
+
+        var code: String {
+            switch self {
+            case .lookup: return "LOOKUP"
+            case .verify: return "VERIFY"
+            case .applications: return "APPS"
+            case .launch: return "LAUNCH"
+            case .resume: return "RESUME"
+            }
+        }
     }
 
     let step: Step
     let cause: SessionError
+
+    // Allowlisted codes stay useful in a screenshot without exposing request
+    // URLs, addresses, credentials, or server-provided messages.
+    private var code: String {
+        let reason: String
+        switch cause {
+        case .localNetworkDenied: reason = "LAN"
+        case .nameLookup: reason = "DNS"
+        case .unavailable: reason = "NET"
+        case .connectionLost: reason = "LOST"
+        case .timedOut: reason = "TIMEOUT"
+        case .tls: reason = "TLS"
+        case .invalidResponse: reason = "REPLY"
+        case .rejected(let status): reason = String(status)
+        default: return step.code
+        }
+        return "\(step.code)-\(reason)"
+    }
 
     var errorDescription: String? {
         let detail: String
@@ -75,6 +103,6 @@ struct StartupFailure: LocalizedError {
         default:
             detail = cause.errorDescription ?? "Check Sunshine and try again."
         }
-        return "\(step.rawValue) failed. \(detail)"
+        return "\(step.rawValue) failed (\(code)). \(detail)"
     }
 }

@@ -157,7 +157,7 @@ final class SessionModel: ObservableObject {
                 phase = .starting
                 try await start(stream, surface: view, id: id)
             } catch {
-                report("Couldn’t connect to \(computer.name)", error)
+                report("Couldn’t connect to Sunshine", error)
                 finish()
                 return
             }

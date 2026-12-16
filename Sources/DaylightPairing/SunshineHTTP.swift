@@ -2,6 +2,7 @@ import DaylightHosts
 import Foundation
 import Network
 import Security
+import dnssd
 
 struct SunshineHTTP: Sendable {
     // SecIdentity is an immutable certificate/private-key pair.
@@ -30,7 +31,8 @@ struct SunshineHTTP: Sendable {
         var message = Data((headers + "\r\n").utf8)
         if let post { message.append(post) }
         let connection = try Exchange(host: endpoint.host, port: port, trust: trust)
-        return try await connection.run(message, timeout: timeout)
+        let publicProbe = trust == nil && path == "/serverinfo" && query.isEmpty && post == nil
+        return try await connection.run(message, timeout: timeout, publicProbe: publicProbe)
     }
 }
 
@@ -39,17 +41,40 @@ struct SunshineHTTP: Sendable {
 struct RequestProgress {
     private var sent = false
     private var waiting: SessionError?
+    private var extended = false
 
     var deadlineError: SessionError { waiting ?? .timedOut }
 
+    mutating func observedLocalNetworkBlock() {
+        if !sent { waiting = .localNetworkDenied }
+    }
+
+    // The permission sheet can outlive the normal five-second lookup.
+    // Keep this same unsent connection alive through one decision window.
+    mutating func extendForPermission(publicProbe: Bool) -> Bool {
+        guard publicProbe, !sent, waiting == .localNetworkDenied, !extended else { return false }
+        extended = true
+        return true
+    }
+
     mutating func shouldSend(_ state: NWConnection.State, localNetworkDenied: Bool = false) throws -> Bool {
+        // Network.framework can drop currentPath before delivering the final
+        // route error. Retain an explicit policy signal until the route works.
+        func reason(_ error: NWError) -> SessionError {
+            switch error {
+            case .posix(.ENETDOWN), .posix(.ENETUNREACH), .posix(.EHOSTUNREACH), .dns:
+                if waiting == .localNetworkDenied { return .localNetworkDenied }
+            default: break
+            }
+            return Self.failure(error, localNetworkDenied: localNetworkDenied)
+        }
         switch state {
         case .waiting(let error):
-            let problem = Self.failure(error, localNetworkDenied: localNetworkDenied)
+            let problem = reason(error)
             guard !sent, problem != .tls else { throw problem }
             waiting = problem
         case .failed(let error):
-            throw Self.failure(error, localNetworkDenied: localNetworkDenied)
+            throw reason(error)
         case .ready where !sent:
             waiting = nil
             sent = true
@@ -63,6 +88,7 @@ struct RequestProgress {
         if case .tls = error { return .tls }
         if localNetworkDenied { return .localNetworkDenied }
         switch error {
+        case .dns(let code) where code == kDNSServiceErr_PolicyDenied: return .localNetworkDenied
         case .dns: return .nameLookup
         case .posix(.ECONNRESET), .posix(.ECONNABORTED), .posix(.ENETRESET), .posix(.EPIPE):
             return .connectionLost
@@ -119,12 +145,17 @@ private final class Exchange: @unchecked Sendable {
                                   using: NWParameters(tls: tls, tcp: NWProtocolTCP.Options()))
     }
 
-    func run(_ message: Data, timeout: TimeInterval) async throws -> Data {
+    func run(_ message: Data, timeout: TimeInterval, publicProbe: Bool) async throws -> Data {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { completion in
                 queue.async {
                     self.completion = completion
                     guard !self.cancelled else { return self.finish(.failure(CancellationError())) }
+                    self.connection.pathUpdateHandler = { [weak self = self] path in
+                        if path.unsatisfiedReason == .localNetworkDenied {
+                            self?.progress.observedLocalNetworkBlock()
+                        }
+                    }
                     self.connection.stateUpdateHandler = { state in
                         guard self.completion != nil else { return }
                         do {
@@ -146,16 +177,27 @@ private final class Exchange: @unchecked Sendable {
                         }
                     }
                     self.connection.start(queue: self.queue)
-                    self.queue.asyncAfter(deadline: .now() + timeout) { [weak self = self] in
-                        guard let self else { return }
-                        self.finish(.failure(self.progress.deadlineError))
-                    }
+                    self.scheduleDeadline(after: timeout, publicProbe: publicProbe)
                 }
             }
         } onCancel: {
             self.queue.async {
                 self.cancelled = true
                 self.finish(.failure(CancellationError()))
+            }
+        }
+    }
+
+    private func scheduleDeadline(after interval: TimeInterval, publicProbe: Bool) {
+        queue.asyncAfter(deadline: .now() + interval) { [weak self] in
+            guard let self, self.completion != nil else { return }
+            if self.progress.extendForPermission(publicProbe: publicProbe) {
+                // Re-evaluate the route if an Allow decision did not trigger
+                // a network change. restart() acts only in the waiting state.
+                self.connection.restart()
+                self.scheduleDeadline(after: 15, publicProbe: publicProbe)
+            } else {
+                self.finish(.failure(self.progress.deadlineError))
             }
         }
     }
@@ -185,6 +227,7 @@ private final class Exchange: @unchecked Sendable {
         guard let completion else { return }
         self.completion = nil
         connection.stateUpdateHandler = nil
+        connection.pathUpdateHandler = nil
         connection.cancel()
         completion.resume(with: result)
     }

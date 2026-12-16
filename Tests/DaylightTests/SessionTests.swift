@@ -250,9 +250,12 @@ final class SessionTests: XCTestCase {
         await model.refreshPairing(for: host)
         model.connect(host)
         await model.operation?.value
+        XCTAssertEqual(model.failure?.title, "Couldn’t connect to Sunshine")
         XCTAssertEqual(model.failure?.message, "Check the fixture host.")
         XCTAssertFalse(model.busy)
         XCTAssertNil(model.surface)
+        await model.refreshPairing(for: host)
+        XCTAssertNotNil(model.failure, "Refreshing the picker must not clear the connection alert")
     }
 
     func testCancelledLaunchCannotStartAStreamAfterReturningLate() async throws {

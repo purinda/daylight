@@ -1,4 +1,5 @@
 import DaylightHosts
+import dnssd
 import Network
 import XCTest
 @testable import DaylightPairing
@@ -6,7 +7,7 @@ import XCTest
 /// Script responses at the HTTP boundary. No sockets, Keychain or user credentials.
 private actor StartupScript {
     enum Reply {
-        case status(Int), apps, success, rejected(Int), error(SessionError)
+        case status(Int), apps, success, rejected(Int), error(SessionError), pendingPermission
     }
 
     nonisolated let id = UUID()
@@ -33,7 +34,7 @@ private actor StartupScript {
                                        width: 1920, height: 1080, fps: 60, bitrateKbps: 20_000)
     }
 
-    private func reply(_ path: String, secure: Bool, anonymous: Bool) throws -> Data {
+    private func reply(_ path: String, secure: Bool, anonymous: Bool) async throws -> Data {
         history.append(secure ? path : "public " + path)
         if history.count == 1 { first?.fulfill() }
         XCTAssertEqual(secure, !anonymous)
@@ -43,6 +44,9 @@ private actor StartupScript {
         }
         let fields: String
         switch replies.removeFirst() {
+        case .pendingPermission:
+            try await Task.sleep(for: .seconds(5))
+            throw SessionError.localNetworkDenied
         case .error(let error): throw error
         case .rejected(let status):
             return Data("<root status_code=\"\(status)\" status_message=\"sensitive fixture\"/>".utf8)
@@ -62,6 +66,68 @@ private actor StartupScript {
 }
 
 final class StartupTests: XCTestCase {
+    func testColdPermissionWaitIsBoundedAndOnlyOneSendFollowsAllow() throws {
+        var cold = RequestProgress()
+        XCTAssertFalse(try cold.shouldSend(.waiting(.posix(.ENETDOWN))))
+        XCTAssertFalse(cold.extendForPermission(publicProbe: true))
+        cold.observedLocalNetworkBlock()
+        XCTAssertFalse(cold.extendForPermission(publicProbe: false))
+        XCTAssertTrue(cold.extendForPermission(publicProbe: true))
+        XCTAssertFalse(cold.extendForPermission(publicProbe: true))
+        XCTAssertEqual(cold.deadlineError, .localNetworkDenied)
+        XCTAssertFalse(try cold.shouldSend(.preparing))
+        XCTAssertTrue(try cold.shouldSend(.ready))
+        XCTAssertFalse(try cold.shouldSend(.ready))
+        XCTAssertEqual(cold.deadlineError, .timedOut)
+
+        var warm = RequestProgress()
+        XCTAssertFalse(warm.extendForPermission(publicProbe: true))
+        XCTAssertTrue(try warm.shouldSend(.ready))
+        warm.observedLocalNetworkBlock()
+        XCTAssertFalse(warm.extendForPermission(publicProbe: true))
+        XCTAssertEqual(warm.deadlineError, .timedOut)
+    }
+
+    func testCancellingColdPermissionWaitDoesNotLaunchAndWarmAttemptSucceeds() async throws {
+        let first = expectation(description: "Waiting for Local Network access")
+        let script = StartupScript([.pendingPermission, .status(0), .status(0), .apps, .success], first: first)
+        let client = try script.client()
+        let task = Task { try await script.connect(client) }
+        await fulfillment(of: [first], timeout: 2)
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Cancelled startup continued")
+        } catch is CancellationError {}
+        _ = try await script.connect(client)
+        let history = await script.history
+        XCTAssertEqual(history, ["public /serverinfo", "public /serverinfo", "/serverinfo", "/applist", "/launch"])
+    }
+
+    func testDNSPolicyFailureSurvivesMissingCurrentPath() throws {
+        var progress = RequestProgress()
+        XCTAssertFalse(try progress.shouldSend(.waiting(.dns(DNSServiceErrorType(kDNSServiceErr_PolicyDenied)))))
+        XCTAssertEqual(progress.deadlineError, .localNetworkDenied)
+        XCTAssertThrowsError(try progress.shouldSend(.failed(.posix(.ENETDOWN)))) {
+            XCTAssertEqual($0 as? SessionError, .localNetworkDenied)
+        }
+        XCTAssertEqual(RequestProgress.failure(.dns(DNSServiceErrorType(kDNSServiceErr_NoSuchRecord))), .nameLookup)
+    }
+
+    func testDeniedLookupKeepsStageAndDoesNotReplayOrExposeAddress() async throws {
+        let script = StartupScript([.error(.localNetworkDenied)])
+        do {
+            _ = try await script.connect(script.client())
+            XCTFail("Connected without a usable route")
+        } catch let error as StartupFailure {
+            XCTAssertTrue(error.localizedDescription.contains("LOOKUP-LAN"))
+            XCTAssertTrue(error.localizedDescription.contains("Local Network"))
+            XCTAssertFalse(error.localizedDescription.contains("studio.invalid"))
+        }
+        let history = await script.history
+        XCTAssertEqual(history, ["public /serverinfo"])
+    }
+
     func testWaitingForRouteCanRecoverButNeverSendsTwice() throws {
         var progress = RequestProgress()
         XCTAssertFalse(try progress.shouldSend(.waiting(.posix(.ENETDOWN))))
