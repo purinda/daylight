@@ -64,6 +64,7 @@ protocol SessionSurface: AnyObject, Sendable {
     var terminalProfile: Bool { get set }
     var onReleaseInput: (() -> Void)? { get set }
     var onClipboardShortcut: ((Bool) -> Bool)? { get set }
+    var onClipboardTextInterrupted: (() -> Void)? { get set }
     func sendClipboardShortcut(paste: Bool) -> Bool
     func sendClipboardText(_ text: String) -> Bool
     var frameSize: CGSize { get }

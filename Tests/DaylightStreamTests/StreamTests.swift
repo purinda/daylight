@@ -64,10 +64,18 @@ final class StreamTests: XCTestCase {
         for _ in 0..<2 {
             let session = StreamSession(driver: driver)
             XCTAssertThrowsError(try begin(session)) { error in
-                XCTAssertEqual(error.localizedDescription, "Could not start the stream during RTSP handshake (error -23).")
+                XCTAssertTrue(error.localizedDescription.contains("RTSP handshake (error -23)"))
+                XCTAssertTrue(error.localizedDescription.contains("Connect again"))
             }
             session.stop()
         }
+    }
+
+    func testTerminationAdviceDistinguishesTrafficFromCaptureFailure() {
+        XCTAssertTrue(StreamSession.terminationMessage(for: ML_ERROR_NO_VIDEO_TRAFFIC).contains("UDP"))
+        XCTAssertTrue(StreamSession.terminationMessage(for: ML_ERROR_NO_VIDEO_FRAME).contains("720p"))
+        XCTAssertTrue(StreamSession.terminationMessage(for: ML_ERROR_UNEXPECTED_EARLY_TERMINATION).contains("encoder"))
+        XCTAssertTrue(StreamSession.terminationMessage(for: -900).contains("Connection code -900"))
     }
 
     func testCancellationRacingCoreResetAndSuccessfulStart() {

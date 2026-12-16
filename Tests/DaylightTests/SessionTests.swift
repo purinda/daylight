@@ -61,6 +61,7 @@ private final class TestSurface: SessionSurface {
     var terminalProfile = false
     var onReleaseInput: (() -> Void)?
     var onClipboardShortcut: ((Bool) -> Bool)?
+    var onClipboardTextInterrupted: (() -> Void)?
     var canSend = true
     var sent: [String] = []
     func sendClipboardShortcut(paste: Bool) -> Bool {
@@ -351,6 +352,31 @@ final class SessionTests: XCTestCase {
         XCTAssertFalse(model.busy)
     }
 
+    func testStartFailureThenExplicitConnectUsesFreshSurfaceAndIgnoresLateTermination() async throws {
+        let host = try studio()
+        let first = TestStream(), second = TestStream()
+        let hosts = TestHosts(requests: [first.prepare(.failure), second.prepare(.success)])
+        let old = TestSurface(first)
+        var surfaces = [old, TestSurface(second)]
+        let model = SessionModel(client: hosts) { surfaces.removeFirst() }
+        await model.refreshPairing(for: host)
+        model.connect(host)
+        await model.operation?.value
+        XCTAssertEqual(first.events, ["start", "shutdown"])
+        XCTAssertTrue(second.events.isEmpty)
+        XCTAssertNil(old.onClipboardTextInterrupted)
+        XCTAssertNotNil(model.failure)
+        model.connect(host)
+        await model.operation?.value
+        first.end()
+        await Task.yield()
+        XCTAssertEqual(model.phase, .playing)
+        XCTAssertNil(model.failure)
+        model.disconnect()
+        await model.operation?.value
+        XCTAssertEqual(Array(second.events.suffix(2)), ["stop", "shutdown"])
+    }
+
     func testTerminationAndReconnectIgnoreOldCallbacks() async throws {
         let host = try studio()
         let first = TestStream(), second = TestStream()
@@ -537,6 +563,48 @@ final class SessionTests: XCTestCase {
         XCTAssertFalse(shortcut(true))
         XCTAssertNil(model.pasteNotice)
         XCTAssertEqual(surface.sent.count, 4)
+        model.disconnect()
+        await model.operation?.value
+    }
+
+    func testInterruptedTypingWarnsOnceForAnAcceptedPasteInThisSessionOnly() async throws {
+        let host = try studio()
+        let first = TestStream(), second = TestStream()
+        let surface = TestSurface(first), next = TestSurface(second)
+        var surfaces = [surface, next]
+        let hosts = TestHosts(requests: [first.prepare(.success), second.prepare(.success)])
+        let model = SessionModel(client: hosts, clipboard: TestClipboard()) { surfaces.removeFirst() }
+        await model.refreshPairing(for: host)
+        model.connect(host)
+        await model.operation?.value
+        let shortcut = try XCTUnwrap(surface.onClipboardShortcut)
+        let interrupted = try XCTUnwrap(surface.onClipboardTextInterrupted)
+        surface.canSend = false
+        XCTAssertTrue(shortcut(true))
+        interrupted()
+        XCTAssertEqual(model.pasteNotice?.message, "Rejected")
+        surface.canSend = true
+        XCTAssertTrue(shortcut(true))
+        interrupted()
+        XCTAssertEqual(model.pasteNotice?.message, "Paste stopped. Check the text before retrying.")
+        XCTAssertEqual(surface.sent.count, 2)
+        model.dismissPasteNotice()
+        interrupted()
+        XCTAssertNil(model.pasteNotice)
+        XCTAssertTrue(shortcut(true))
+        model.releaseInput()
+        model.captureInput()
+        interrupted()
+        XCTAssertNil(model.pasteNotice)
+        model.disconnect()
+        await model.operation?.value
+        XCTAssertNil(surface.onClipboardTextInterrupted)
+        model.connect(host)
+        await model.operation?.value
+        XCTAssertTrue(try XCTUnwrap(next.onClipboardShortcut)(true))
+        interrupted()
+        XCTAssertEqual(model.pasteNotice?.message, "Queued")
+        XCTAssertEqual(next.sent.count, 1)
         model.disconnect()
         await model.operation?.value
     }

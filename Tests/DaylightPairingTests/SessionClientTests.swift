@@ -135,7 +135,7 @@ final class SessionClientTests: XCTestCase {
         XCTAssertEqual(fixture.history, [
             "/serverinfo", "/pair", "/pair", "/pair", "/pair", "TLS /pair", "TLS /serverinfo",
             "/serverinfo", "TLS /serverinfo", "TLS /applist", "TLS /launch",
-            "/serverinfo", "TLS /serverinfo", "TLS /applist", "TLS /resume"
+            "/serverinfo", "TLS /serverinfo", "TLS /applist", "TLS /serverinfo", "TLS /resume"
         ])
         try await fixture.client.forget(id: fixture.id)
         let forgotten = await fixture.client.isPaired(id: fixture.id)

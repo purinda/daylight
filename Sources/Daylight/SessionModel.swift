@@ -1,6 +1,7 @@
 import Combine
 import DaylightDesktop
 import DaylightPairing
+import DaylightStream
 import Foundation
 
 @MainActor
@@ -50,6 +51,7 @@ final class SessionModel: ObservableObject {
     private let preferences: UserDefaults?
     let clipboard: (any ClipboardLink)?
     private var inputGeneration = UUID()
+    private var pendingTextGeneration: UUID?
     private let makeSurface: @MainActor () -> any SessionSurface
     private let worker = DispatchQueue(label: "app.daylight.stream", qos: .userInitiated)
     private var control: (any StreamControl)?
@@ -143,6 +145,13 @@ final class SessionModel: ObservableObject {
                     guard let self, self.attempt == id else { return false }
                     return self.requestClipboard(paste: paste)
                 }
+                view.onClipboardTextInterrupted = { [weak self, weak view] in
+                    guard let self, self.attempt == id, let view, self.surface === view,
+                          self.phase == .playing, self.captured,
+                          self.pendingTextGeneration == self.inputGeneration else { return }
+                    self.pendingTextGeneration = nil
+                    self.pasteNotice = PasteNotice(message: "Paste stopped. Check the text before retrying.")
+                }
                 control = stream.control
                 surface = view
                 phase = .starting
@@ -170,7 +179,7 @@ final class SessionModel: ObservableObject {
                 guard let self, self.attempt == id, self.phase == .starting || self.phase == .playing else { return }
                 self.failure = Failure(
                     title: "Stream ended",
-                    message: "Check that Sunshine is running and the network is available, then reconnect. Connection code \(code)."
+                    message: StreamSession.terminationMessage(for: code)
                 )
                 self.disconnect()
             }
@@ -207,12 +216,14 @@ final class SessionModel: ObservableObject {
 
     func disableClipboard() {
         inputGeneration = UUID()
+        pendingTextGeneration = nil
         pasteNotice = nil
         clipboard?.disconnect()
     }
 
     func cancelClipboard() {
         inputGeneration = UUID()
+        pendingTextGeneration = nil
         pasteNotice = nil
         clipboard?.cancelPending()
     }
@@ -237,7 +248,11 @@ final class SessionModel: ObservableObject {
                 guard let self, let surface, self.surface === surface, self.sunshinePaste,
                       self.inputGeneration == generation, self.phase == .playing, self.captured,
                       self.terminal == profile, surface.inputEnabled, self.clipboard?.ready == false else { return false }
-                return surface.sendClipboardText(text)
+                let accepted = surface.sendClipboardText(text)
+                if self.inputGeneration == generation {
+                    self.pendingTextGeneration = accepted ? generation : nil
+                }
+                return accepted
             }
             // Reading a promised pasteboard item can re-enter the app.
             if generation == inputGeneration, !clipboard.ready {
@@ -304,6 +319,8 @@ final class SessionModel: ObservableObject {
         attempt = nil
         surface?.onReleaseInput = nil
         surface?.onClipboardShortcut = nil
+        surface?.onClipboardTextInterrupted = nil
+        pendingTextGeneration = nil
         surface?.shutdown()
         surface = nil
         control = nil

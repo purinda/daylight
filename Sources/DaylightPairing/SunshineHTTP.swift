@@ -34,6 +34,44 @@ struct SunshineHTTP: Sendable {
     }
 }
 
+/// A waiting connection can still become ready, for example when a route
+/// first becomes available. Never send a state-changing GET twice.
+struct RequestProgress {
+    private var sent = false
+    private var waiting: SessionError?
+
+    var deadlineError: SessionError { waiting ?? .timedOut }
+
+    mutating func shouldSend(_ state: NWConnection.State, localNetworkDenied: Bool = false) throws -> Bool {
+        switch state {
+        case .waiting(let error):
+            let problem = Self.failure(error, localNetworkDenied: localNetworkDenied)
+            guard !sent, problem != .tls else { throw problem }
+            waiting = problem
+        case .failed(let error):
+            throw Self.failure(error, localNetworkDenied: localNetworkDenied)
+        case .ready where !sent:
+            waiting = nil
+            sent = true
+            return true
+        default: break
+        }
+        return false
+    }
+
+    static func failure(_ error: NWError, localNetworkDenied: Bool = false) -> SessionError {
+        if case .tls = error { return .tls }
+        if localNetworkDenied { return .localNetworkDenied }
+        switch error {
+        case .dns: return .nameLookup
+        case .posix(.ECONNRESET), .posix(.ECONNABORTED), .posix(.ENETRESET), .posix(.EPIPE):
+            return .connectionLost
+        case .posix(.ETIMEDOUT): return .timedOut
+        default: return .unavailable
+        }
+    }
+}
+
 /// One connection per request. No redirects, credential cache, TLS resumption,
 /// or automatic GET retries (a launch request changes state on the host).
 private final class Exchange: @unchecked Sendable {
@@ -43,6 +81,7 @@ private final class Exchange: @unchecked Sendable {
     private var completion: CheckedContinuation<Data, Error>?
     private var cancelled = false
     private var response = HTTPResponse()
+    private var progress = RequestProgress()
     private var pinMatched = false
     private var identityRequested = false
     private let secure: Bool
@@ -88,21 +127,28 @@ private final class Exchange: @unchecked Sendable {
                     guard !self.cancelled else { return self.finish(.failure(CancellationError())) }
                     self.connection.stateUpdateHandler = { state in
                         guard self.completion != nil else { return }
-                        switch state {
-                        case .ready:
+                        do {
+                            if case .waiting = state {
+                                // A new path must complete its own TLS checks.
+                                self.pinMatched = false
+                                self.identityRequested = false
+                            }
+                            let denied = self.connection.currentPath?.unsatisfiedReason == .localNetworkDenied
+                            guard try self.progress.shouldSend(state, localNetworkDenied: denied) else { return }
                             guard !self.secure || (self.pinMatched && self.identityRequested) else {
                                 return self.finish(.failure(SessionError.tls))
                             }
                             self.connection.send(content: message, completion: .contentProcessed { error in
                                 if let error { self.fail(error) } else { self.receive() }
                             })
-                        case .failed(let error), .waiting(let error): self.fail(error)
-                        default: break
+                        } catch {
+                            self.finish(.failure(error))
                         }
                     }
                     self.connection.start(queue: self.queue)
                     self.queue.asyncAfter(deadline: .now() + timeout) { [weak self = self] in
-                        self?.finish(.failure(SessionError.timedOut))
+                        guard let self else { return }
+                        self.finish(.failure(self.progress.deadlineError))
                     }
                 }
             }
@@ -132,8 +178,7 @@ private final class Exchange: @unchecked Sendable {
     }
 
     private func fail(_ error: NWError) {
-        if case .tls = error { finish(.failure(SessionError.tls)) }
-        else { finish(.failure(SessionError.unavailable)) }
+        finish(.failure(RequestProgress.failure(error)))
     }
 
     private func finish(_ result: Result<Data, Error>) {

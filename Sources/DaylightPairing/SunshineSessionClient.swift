@@ -4,11 +4,18 @@ import Foundation
 import Security
 
 public actor SunshineSessionClient {
+    typealias SendRequest = @Sendable (SunshineHTTP, String, String, TimeInterval) async throws -> Data
+    private let send: SendRequest
     private let store: any PairingStore
     private var busy = false
 
-    public init() { store = KeychainStore() }
-    init(store: any PairingStore) { self.store = store }
+    public init() { self.init(store: KeychainStore()) }
+    init(store: any PairingStore, send: @escaping SendRequest = { http, path, query, timeout in
+        try await http.request(path, query: query, timeout: timeout)
+    }) {
+        self.store = store
+        self.send = send
+    }
 
     /// Local credentials only. Sunshine may since have disallowed this client.
     public func isPaired(id: UUID) async -> Bool {
@@ -54,20 +61,20 @@ public actor SunshineSessionClient {
               (1...240).contains(fps), (1...500_000).contains(bitrateKbps)
         else { throw SessionError.unsupportedMode }
         guard let pairing = try store.load(id) else { throw SessionError.missingPairing }
-        let (port, _) = try await publicInfo(id, at: endpoint)
-        let (http, server) = try await authenticate(id, at: endpoint, port: port, pairing: pairing)
-        let version = try server.appVersion()
-        guard let codecs = UInt32(server.fields["ServerCodecModeSupport"] ?? ""),
-              let current = Int32(server.fields["currentgame"] ?? ""), current >= 0,
-              server.fields["state"] == (current == 0 ? "SUNSHINE_SERVER_FREE" : "SUNSHINE_SERVER_BUSY")
-        else { throw SessionError.invalidResponse }
-        guard codecs & UInt32(SCM_H264) != 0 else { throw SessionError.noH264 }
-
+        let (port, _) = try await publicInfo(id, at: endpoint, recover: true)
+        let (http, initial) = try await authenticate(id, at: endpoint, port: port, pairing: pairing)
         let client = pairing.client
-        let apps = try await http.request("/applist", query: client.query)
-        let desktop = try SunshineResponse(apps).desktopID()
-        guard current == 0 || current == desktop else { throw SessionError.otherApp }
-        let resume = current == desktop
+        var server = try DesktopStatus(initial)
+        let desktop = try await request(.applications, http, query: client.query) { try $0.desktopID() }
+        if server.current != 0 {
+            guard server.current == desktop else { throw SessionError.otherApp }
+            // Sunshine resumes the running app regardless of the appid in the
+            // query. Check again after the app list, before sending any keys.
+            let fresh = try await verifiedInfo(id, http: http, port: port, client: client)
+            server = try DesktopStatus(fresh)
+            guard server.current == 0 || server.current == desktop else { throw SessionError.otherApp }
+        }
+        let resume = server.current == desktop
 
         var key = Data(count: 16)
         guard key.withUnsafeMutableBytes({ SecRandomCopyBytes(kSecRandomDefault, $0.count, $0.baseAddress!) })
@@ -82,32 +89,84 @@ public actor SunshineSessionClient {
             + "&localAudioPlayMode=0&surroundAudioInfo=196610&hdrMode=0"
             + "&remoteControllersBitmap=0&gcmap=0&gcpersist=0"
             + String(cString: LiGetLaunchUrlQueryParameters())
-        let url: String?
-        do {
-            let body = try await http.request(resume ? "/resume" : "/launch", query: query, timeout: 30)
-            url = try SunshineResponse(body).sessionURL(resumed: resume)
-        } catch SessionError.rejected(503) {
-            throw SessionError.launchFailed
+        let url = try await request(resume ? .resume : .launch, http, query: query) {
+            try $0.sessionURL(resumed: resume)
         }
         try Task.checkCancellation()
-        return StreamLaunch(host: endpoint.host, appVersion: version, gfeVersion: server.fields["GfeVersion"],
-                            codecSupport: codecs, sessionURL: url, inputKey: key, inputIV: iv,
+        return StreamLaunch(host: endpoint.host, appVersion: server.version, gfeVersion: server.gfeVersion,
+                            codecSupport: server.codecs, sessionURL: url, inputKey: key, inputIV: iv,
                             width: width, height: height, fps: fps, bitrateKbps: bitrateKbps)
     }
 
-    private func publicInfo(_ id: UUID, at endpoint: HostEndpoint) async throws -> (Int, SunshineResponse) {
+    private func publicInfo(_ id: UUID, at endpoint: HostEndpoint, recover: Bool = false) async throws -> (Int, SunshineResponse) {
         let http = SunshineHTTP(endpoint: endpoint, trust: nil)
-        let info = try await SunshineResponse(http.request("/serverinfo", query: ""))
-        return (try info.checkHost(id, authenticated: false), info)
+        return try await request(.lookup, http, query: "", recover: recover) {
+            (try $0.checkHost(id, authenticated: false), $0)
+        }
     }
 
     private func authenticate(_ id: UUID, at endpoint: HostEndpoint, port: Int,
                               pairing: Pairing) async throws -> (SunshineHTTP, SunshineResponse) {
         let trust = try SunshineHTTP.Trust(port: port, identity: pairing.client.identity(), serverDER: pairing.serverDER)
         let http = SunshineHTTP(endpoint: endpoint, trust: trust)
-        let server = try await SunshineResponse(http.request("/serverinfo", query: pairing.client.query))
-        guard try server.checkHost(id, authenticated: true) == port else { throw SessionError.invalidResponse }
+        let server = try await verifiedInfo(id, http: http, port: port, client: pairing.client)
         return (http, server)
+    }
+
+    private func verifiedInfo(_ id: UUID, http: SunshineHTTP, port: Int, client: ClientCredentials) async throws -> SunshineResponse {
+        try await request(.verify, http, query: client.query) {
+            guard try $0.checkHost(id, authenticated: true) == port else { throw SessionError.invalidResponse }
+            return $0
+        }
+    }
+
+    private func request<T>(_ step: StartupFailure.Step, _ http: SunshineHTTP, query: String,
+                            recover: Bool = false, decode: (SunshineResponse) throws -> T) async throws -> T {
+        let timeout: TimeInterval = step == .resume || step == .launch ? 30 : 5
+        // Only Connect's initial, anonymous status check is replayable.
+        var retry = recover && step == .lookup && http.trust == nil && query.isEmpty
+        while true {
+            try Task.checkCancellation()
+            do {
+                let data = try await send(http, step.path, query, timeout)
+                try Task.checkCancellation()
+                return try decode(SunshineResponse(data))
+            } catch let error as SessionError {
+                try Task.checkCancellation()
+                if retry && (error == .connectionLost || error == .timedOut) {
+                    retry = false
+                    try await Task.sleep(for: .milliseconds(250))
+                    continue
+                }
+                switch error {
+                case .changedCertificate, .changedHost, .unauthorized, .noDesktop: throw error
+                // The PIN meanings of these XML statuses only apply to /pair.
+                case .pinExpired: throw StartupFailure(step: step, cause: .rejected(408))
+                case .pairingBusy: throw StartupFailure(step: step, cause: .rejected(409))
+                default: throw StartupFailure(step: step, cause: error)
+                }
+            }
+        }
+    }
+}
+
+private struct DesktopStatus {
+    let version: String
+    let gfeVersion: String?
+    let codecs: UInt32
+    let current: Int32
+
+    init(_ server: SunshineResponse) throws {
+        guard let version = try? server.appVersion(),
+              let codecs = UInt32(server.fields["ServerCodecModeSupport"] ?? ""),
+              let current = Int32(server.fields["currentgame"] ?? ""), current >= 0,
+              server.fields["state"] == (current == 0 ? "SUNSHINE_SERVER_FREE" : "SUNSHINE_SERVER_BUSY")
+        else { throw StartupFailure(step: .verify, cause: .invalidResponse) }
+        guard codecs & UInt32(SCM_H264) != 0 else { throw SessionError.noH264 }
+        self.version = version
+        self.gfeVersion = server.fields["GfeVersion"]
+        self.codecs = codecs
+        self.current = current
     }
 }
 

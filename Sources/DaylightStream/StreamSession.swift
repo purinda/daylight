@@ -104,8 +104,7 @@ public final class StreamSession: @unchecked Sendable {
                 // LiStartConnection already unwound the failed connection.
                 finishLocked()
                 if cancelled { throw StreamError.cancelled }
-                let description = stage == STAGE_NONE ? "connection setup" : String(cString: LiGetStageName(stage))
-                throw StreamError.connection(stage: description, code: result)
+                throw StreamError.connection(stage: stage, code: result)
             }
             phase = .running
             if cancelled { return true }

@@ -5,6 +5,7 @@ enum SessionError: LocalizedError, Equatable {
     case busy, missingPairing, pairingRejected, wrongPIN, pairingBusy
     case changedHost, changedCertificate, invalidResponse, unauthorized
     case keychain, crypto, unavailable, timedOut, pinExpired, tls
+    case connectionLost, localNetworkDenied, nameLookup
     case unsupportedMode, noDesktop, otherApp, noH264, launchFailed
     case rejected(Int)
 
@@ -22,6 +23,9 @@ enum SessionError: LocalizedError, Equatable {
         case .keychain: return "Couldn’t access the pairing in Keychain. Check that your login keychain is unlocked."
         case .crypto: return "Couldn’t verify the pairing credentials. Try pairing again."
         case .unavailable: return "Couldn’t reach Sunshine. Check the computer, network and port."
+        case .localNetworkDenied: return "Check Daylight’s Local Network access in System Settings under Privacy & Security."
+        case .nameLookup: return "Couldn’t find the saved computer. Check its name and your network connection."
+        case .connectionLost: return "The connection to Sunshine closed unexpectedly. Check the network and try again."
         case .timedOut: return "Sunshine didn’t respond in time. Check the connection and try again."
         case .pinExpired: return "The pairing PIN expired. Pair again to get a new PIN."
         case .tls: return "Couldn’t establish a secure connection. Check that Sunshine still allows Daylight."
@@ -32,5 +36,45 @@ enum SessionError: LocalizedError, Equatable {
         case .launchFailed: return "Sunshine couldn’t start Desktop. Check the host display and Sunshine log."
         case .rejected(let code): return "Sunshine declined the request (code \(code)). Check its settings and try again."
         }
+    }
+}
+
+/// Only locally defined stages and errors can appear in a connection alert.
+struct StartupFailure: LocalizedError {
+    enum Step: String {
+        case lookup = "Checking Sunshine"
+        case verify = "Verifying the saved pairing"
+        case applications = "Reading Sunshine’s application list"
+        case launch = "Starting Desktop"
+        case resume = "Resuming Desktop"
+
+        var path: String {
+            switch self {
+            case .lookup, .verify: return "/serverinfo"
+            case .applications: return "/applist"
+            case .launch: return "/launch"
+            case .resume: return "/resume"
+            }
+        }
+    }
+
+    let step: Step
+    let cause: SessionError
+
+    var errorDescription: String? {
+        let detail: String
+        switch (step, cause) {
+        case (.resume, .rejected(503)):
+            detail = "Desktop may have closed or video capture failed (503). Check the Linux display, then choose Connect to check the session again."
+        case (.launch, .rejected(503)):
+            detail = "Sunshine couldn’t start Desktop (503). Check the Linux display and Sunshine’s video encoder."
+        case (.launch, .rejected(400)):
+            detail = "Sunshine declined the launch (400). Check which application is running, then choose Connect to refresh its status."
+        case (.launch, .timedOut), (.resume, .timedOut), (.launch, .connectionLost), (.resume, .connectionLost):
+            detail = "No confirmation arrived. Desktop may already be running. Choose Connect to check Sunshine’s current session."
+        default:
+            detail = cause.errorDescription ?? "Check Sunshine and try again."
+        }
+        return "\(step.rawValue) failed. \(detail)"
     }
 }
