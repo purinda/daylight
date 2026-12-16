@@ -15,12 +15,24 @@ final class SessionModel: ObservableObject {
         let message: String
     }
 
+    struct PasteNotice: Identifiable {
+        let id = UUID()
+        let message: String
+    }
+
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var host: SavedComputer?
     @Published private(set) var pin: String?
     @Published private(set) var pairing: [UUID: Bool] = [:]
     @Published private(set) var captured = false
-    @Published private(set) var clipboardReminder = UUID()
+    @Published private(set) var pasteNotice: PasteNotice?
+    @Published var sunshinePaste: Bool {
+        didSet {
+            guard oldValue != sunshinePaste else { return }
+            cancelClipboard()
+            preferences?.set(sunshinePaste, forKey: Self.pasteKey)
+        }
+    }
     @Published var mode = DesktopMode.fullHD
     @Published var failure: Failure?
     @Published var terminal = false {
@@ -34,6 +46,8 @@ final class SessionModel: ObservableObject {
     }
 
     private let client: any HostSessions
+    private static let pasteKey = "sunshinePaste"
+    private let preferences: UserDefaults?
     let clipboard: (any ClipboardLink)?
     private var inputGeneration = UUID()
     private let makeSurface: @MainActor () -> any SessionSurface
@@ -50,10 +64,13 @@ final class SessionModel: ObservableObject {
     init(
         client: any HostSessions = SunshineSessionClient(),
         clipboard: (any ClipboardLink)? = nil,
+        preferences: UserDefaults? = nil,
         makeSurface: @escaping @MainActor () -> any SessionSurface = { DesktopView(frame: .zero) }
     ) {
         self.client = client
         self.clipboard = clipboard
+        self.preferences = preferences
+        sunshinePaste = preferences?.object(forKey: Self.pasteKey) as? Bool ?? true
         self.makeSurface = makeSurface
     }
 
@@ -190,21 +207,46 @@ final class SessionModel: ObservableObject {
 
     func disableClipboard() {
         inputGeneration = UUID()
+        pasteNotice = nil
         clipboard?.disconnect()
     }
 
     func cancelClipboard() {
         inputGeneration = UUID()
+        pasteNotice = nil
         clipboard?.cancelPending()
     }
 
+    func dismissPasteNotice() { pasteNotice = nil }
+
     private func requestClipboard(paste: Bool) -> Bool {
         guard let clipboard, phase == .playing, captured, let surface, surface.inputEnabled else { return false }
-        if clipboard.enabled && !clipboard.ready { clipboardReminder = UUID() }
         let generation = inputGeneration
         let profile = terminal
         var consumed = false
-        return clipboard.handleShortcut(paste: paste) { [weak self, weak surface] requested in
+        // Choose exactly one route for this key-down. An ambiguous or failed
+        // SSH write must never be followed by a second paste through Sunshine.
+        if !clipboard.ready {
+            guard paste, sunshinePaste else {
+                cancelClipboard()
+                return false
+            }
+            let message = clipboard.pasteViaSunshine { [weak self, weak surface] text in
+                guard !consumed else { return false }
+                consumed = true
+                guard let self, let surface, self.surface === surface, self.sunshinePaste,
+                      self.inputGeneration == generation, self.phase == .playing, self.captured,
+                      self.terminal == profile, surface.inputEnabled, self.clipboard?.ready == false else { return false }
+                return surface.sendClipboardText(text)
+            }
+            // Reading a promised pasteboard item can re-enter the app.
+            if generation == inputGeneration, !clipboard.ready {
+                pasteNotice = PasteNotice(message: message)
+            }
+            return true
+        }
+        pasteNotice = nil
+        _ = clipboard.handleShortcut(paste: paste) { [weak self, weak surface] requested in
             // Acknowledgements are single-use. Even release followed by immediate
             // recapture, or switching profiles twice, invalidates the old action.
             guard !consumed else { return false }
@@ -215,6 +257,7 @@ final class SessionModel: ObservableObject {
                   self.clipboard?.enabled == true, self.clipboard?.ready == true else { return false }
             return surface.sendClipboardShortcut(paste: paste)
         }
+        return true
     }
 
     func disconnect() {

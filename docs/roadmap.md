@@ -25,8 +25,9 @@ in both directions using the Editor and Terminal profiles. Verify Unicode and
 multiline text, rapid successive copies, conflicting changes, focus switches,
 failed transfers and zero echoes. Require one paste per successful gesture
 and none after cancellation or timeout. Reject oversized data, replayed
-messages and untrusted peers. Confirm no synthetic typing or content in logs.
-Choose **Disable** in Shared Clipboard and verify separate clipboards,
+messages and untrusted peers. Confirm no clipboard content in Daylight logs
+and no automatic retry of an SSH transfer. Test typed paste separately in a
+blank editor. Choose **Disable SSH** and turn off typed paste, then verify
 Linux-only shortcuts and uninterrupted input, video and audio.
 
 ## Desktop checks

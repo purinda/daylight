@@ -65,6 +65,7 @@ protocol SessionSurface: AnyObject, Sendable {
     var onReleaseInput: (() -> Void)? { get set }
     var onClipboardShortcut: ((Bool) -> Bool)? { get set }
     func sendClipboardShortcut(paste: Bool) -> Bool
+    func sendClipboardText(_ text: String) -> Bool
     var frameSize: CGSize { get }
     var presentedFPS: Int { get }
     func releaseInput()
@@ -84,6 +85,7 @@ protocol ClipboardLink: AnyObject {
     func disconnect()
     func cancelPending()
     func handleShortcut(paste: Bool, send: @escaping @MainActor (Bool) -> Bool) -> Bool
+    func pasteViaSunshine(send: @escaping @MainActor (String) -> Bool) -> String
 }
 
 extension SharedClipboard: ClipboardLink {}

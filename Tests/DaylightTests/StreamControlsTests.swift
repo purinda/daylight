@@ -3,31 +3,54 @@ import XCTest
 @testable import Daylight
 
 @MainActor
-final class FullScreenTests: XCTestCase {
-    func testTopEdgeRevealsWithoutChangingVideoGeometry() {
-        let controls = FullScreenControls()
-        XCTAssertEqual(controls.reservedHeight, 53)
-        controls.pointer(distance: 0)
-        XCTAssertFalse(controls.revealed)
-        controls.update(fullScreen: true, inset: 36)
-        XCTAssertEqual(controls.reservedHeight, 0)
-        controls.pointer(distance: 40)
-        XCTAssertFalse(controls.revealed)
-        controls.pointer(distance: 2)
-        XCTAssertTrue(controls.revealed)
-        controls.pointer(distance: 68)
-        XCTAssertTrue(controls.revealed)
-        XCTAssertEqual(controls.reservedHeight, 0)
+final class StreamControlsTests: XCTestCase {
+    func testOnlyTopEdgeRevealsAndBothLayoutsHide() async throws {
+        let controls = StreamControls(grace: .milliseconds(15))
+        for full in [false, true] {
+            controls.update(fullScreen: full, inset: 36)
+            XCTAssertEqual(controls.topInset, full ? 36 : 0)
+            controls.pointer(distance: 22)
+            XCTAssertFalse(controls.revealed)
+            controls.pointer(distance: 2)
+            XCTAssertTrue(controls.revealed)
+            controls.pointer(distance: controls.topInset + StreamControls.height)
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertTrue(controls.revealed)
+            controls.pointer(distance: controls.topInset + 60)
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertFalse(controls.revealed)
+        }
         controls.update(fullScreen: true, inset: 43)
         XCTAssertEqual(controls.topInset, 43)
-        XCTAssertEqual(controls.reservedHeight, 0)
-        controls.update(fullScreen: false, inset: 36)
+        controls.update(fullScreen: false, inset: 43)
+        XCTAssertEqual(controls.topInset, 0)
         XCTAssertFalse(controls.revealed)
-        XCTAssertEqual(controls.reservedHeight, 53)
+    }
+
+    func testClickIsDistinctFromDraggingAcrossDisplaysOrInFullScreen() {
+        var gesture = HandleGesture()
+        gesture.begin(at: .zero)
+        XCTAssertEqual(gesture.drag(to: CGPoint(x: 1, y: -1), fullScreen: false), .none)
+        XCTAssertEqual(gesture.end(), .expand)
+        for full in [false, true] {
+            gesture.begin(at: .zero)
+            XCTAssertEqual(gesture.drag(to: CGPoint(x: -4, y: 2), fullScreen: full), full ? .none : .move)
+            XCTAssertEqual(gesture.drag(to: CGPoint(x: 10, y: 9), fullScreen: full), .none)
+            XCTAssertEqual(gesture.end(), .none)
+        }
+    }
+
+    func testWindowedHandleDoesNotStealKeyboardFocus() {
+        let controls = StreamControls()
+        let handle = ControlBackdrop.Backdrop(controls: controls, handle: true)
+        XCTAssertFalse(handle.acceptsFirstResponder)
+        XCTAssertTrue(handle.accessibilityPerformPress())
+        XCTAssertTrue(controls.revealed)
+        XCTAssertFalse(controls.fullScreen)
     }
 
     func testLeavingWithMenuOrSheetOpenDefersDismissal() async throws {
-        let controls = FullScreenControls(grace: .milliseconds(15))
+        let controls = StreamControls(grace: .milliseconds(15))
         controls.update(fullScreen: true, inset: 36)
         controls.pointer(distance: 3)
         controls.hold(.menu, true)
@@ -45,7 +68,7 @@ final class FullScreenTests: XCTestCase {
     }
 
     func testReturningWithinGraceCancelsHideAndExitingResetsState() async throws {
-        let controls = FullScreenControls(grace: .milliseconds(15))
+        let controls = StreamControls(grace: .milliseconds(15))
         controls.update(fullScreen: true, inset: 36)
         controls.pointer(distance: 0)
         controls.pointer(distance: 160)
@@ -63,9 +86,9 @@ final class FullScreenTests: XCTestCase {
     }
 
     func testClipboardPopoverKeepsOverlayDuringFocusChangeThenDismisses() async throws {
-        let controls = FullScreenControls(grace: .milliseconds(15))
-        controls.update(fullScreen: true, inset: 44)
-        for distance: CGFloat in [2, 24, 50, 95] {
+        let controls = StreamControls(grace: .milliseconds(15))
+        controls.update(fullScreen: false, inset: 0)
+        for distance: CGFloat in [2, 14, 30] {
             controls.pointer(distance: distance)
         }
         controls.hold(.popover, true)
@@ -78,12 +101,13 @@ final class FullScreenTests: XCTestCase {
     }
 
     func testObserverNeverInterceptsDesktopEvents() {
-        let observer = StreamWindowObserver.Observer(controls: FullScreenControls())
+        let observer = StreamWindowObserver.Observer(controls: StreamControls())
         observer.frame = NSRect(x: 0, y: 0, width: 1280, height: 720)
         XCTAssertNil(observer.hitTest(NSPoint(x: 100, y: 2)))
         XCTAssertNil(observer.hitTest(NSPoint(x: 400, y: 250)))
         XCTAssertFalse(observer.acceptsFirstResponder)
-        let strip = ControlBackdrop.Backdrop(frame: NSRect(x: 0, y: 0, width: 1280, height: 52))
+        let strip = ControlBackdrop.Backdrop(controls: observer.controls, handle: false)
+        strip.frame = NSRect(x: 0, y: 0, width: 1280, height: StreamControls.height)
         XCTAssertNotNil(strip.hitTest(NSPoint(x: 120, y: 10)))
         XCTAssertNil(strip.hitTest(NSPoint(x: 120, y: 75)))
         XCTAssertFalse(strip.acceptsFirstResponder)

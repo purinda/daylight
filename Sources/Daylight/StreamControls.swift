@@ -1,23 +1,25 @@
 import AppKit
 import SwiftUI
 
-/// The video keeps the entire fullscreen viewport even when controls are visible.
+/// Windowed and fullscreen sessions share the same overlay. It reserves no video space.
 @MainActor
-final class FullScreenControls: ObservableObject {
-    enum Hold: Hashable { case menu, sheet, popover }
-    static let height: CGFloat = 52
-    static let edge: CGFloat = 10
+final class StreamControls: ObservableObject {
+    enum Hold: Hashable { case menu, sheet, popover, handle }
+    static let height: CGFloat = 32
+    static let edge: CGFloat = 4
+    static let handleWidth: CGFloat = 64
+    static let minimumWidth: CGFloat = 490
+    // Leave the centre grip clear even with the Terminal label and SSH warning.
+    static let compactBelow: CGFloat = 720
     @Published private(set) var fullScreen = false
     @Published private(set) var revealed = false
-    @Published private(set) var topInset: CGFloat = 36
+    @Published private(set) var topInset: CGFloat = 0
     private var holds: Set<Hold> = []
     private var nearTop = false
     private var hideTask: Task<Void, Never>?
     private let grace: Duration
 
-    var reservedHeight: CGFloat { fullScreen ? 0 : Self.height + 1 }
-
-    init(grace: Duration = .milliseconds(400)) {
+    init(grace: Duration = .milliseconds(450)) {
         self.grace = grace
     }
 
@@ -30,23 +32,24 @@ final class FullScreenControls: ObservableObject {
             revealed = false
             self.fullScreen = fullScreen
         }
-        if topInset != inset { topInset = inset }
+        let offset = fullScreen ? inset : 0
+        if topInset != offset { topInset = offset }
+    }
+
+    func reveal() {
+        if !revealed { revealed = true }
+        scheduleHide()
     }
 
     func pointer(distance: CGFloat?) {
-        guard fullScreen else { return }
-        // Track the edge, gap and controls as one region. Hover exit events
-        // on individual controls can be lost when a popover takes focus.
         let threshold = revealed ? topInset + Self.height + 6 : Self.edge
         let inside = distance.map { $0 >= 0 && $0 <= threshold } ?? false
         guard nearTop != inside else { return }
         nearTop = inside
-        if inside && !revealed { revealed = true }
-        scheduleHide()
+        if inside { reveal() } else { scheduleHide() }
     }
 
     func hold(_ reason: Hold, _ active: Bool) {
-        guard fullScreen else { return }
         if active { holds.insert(reason) } else { holds.remove(reason) }
         scheduleHide()
     }
@@ -63,19 +66,17 @@ final class FullScreenControls: ObservableObject {
 
 /// Observe the existing window without replacing SwiftUI's delegate or taking first responder.
 struct StreamWindowObserver: NSViewRepresentable {
-    let controls: FullScreenControls
+    @ObservedObject var controls: StreamControls
 
-    func makeNSView(context: Context) -> Observer {
-        Observer(controls: controls)
-    }
-    func updateNSView(_ nsView: Observer, context: Context) {}
+    func makeNSView(context: Context) -> Observer { Observer(controls: controls) }
+    func updateNSView(_ nsView: Observer, context: Context) { nsView.syncButtons() }
 
     final class Observer: NSView {
-        let controls: FullScreenControls
+        let controls: StreamControls
         private var hiddenButtons: [NSButton] = []
         private var menuDepth = 0
 
-        init(controls: FullScreenControls) {
+        init(controls: StreamControls) {
             self.controls = controls
             super.init(frame: .zero)
             addTrackingArea(NSTrackingArea(rect: .zero, options: [
@@ -110,24 +111,27 @@ struct StreamWindowObserver: NSViewRepresentable {
             for name in [NSMenu.didBeginTrackingNotification, NSMenu.didEndTrackingNotification] {
                 center.addObserver(self, selector: #selector(changed), name: name, object: nil)
             }
-            // A session can also start in an already-fullscreen picker.
             DispatchQueue.main.async { [weak self] in self?.synchronize() }
         }
 
         private func synchronize() {
             guard let window else { return }
-            let full = window.styleMask.contains(.fullScreen)
-            let inset = max(36, (window.screen?.safeAreaInsets.top ?? 0) + 6)
-            controls.update(fullScreen: full, inset: inset)
-            if full {
+            let inset = max(34, (window.screen?.safeAreaInsets.top ?? 0) + 5)
+            controls.update(fullScreen: window.styleMask.contains(.fullScreen), inset: inset)
+            syncButtons()
+        }
+
+        func syncButtons() {
+            guard let window else { return }
+            if controls.revealed && !controls.fullScreen {
+                restoreButtons()
+            } else {
                 for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
                     if let button = window.standardWindowButton(kind), !button.isHidden {
                         button.isHidden = true
-                        hiddenButtons.append(button)
+                        if !hiddenButtons.contains(button) { hiddenButtons.append(button) }
                     }
                 }
-            } else {
-                restoreButtons()
             }
         }
 
@@ -158,31 +162,96 @@ struct StreamWindowObserver: NSViewRepresentable {
 
         override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
         override func mouseMoved(with event: NSEvent) {
-            guard controls.fullScreen else { return }
             controls.pointer(distance: convert(event.locationInWindow, from: nil).y)
         }
         override func mouseExited(with event: NSEvent) { controls.pointer(distance: nil) }
     }
 }
 
-/// Cover only the visible control strip. Its empty space must never click or scroll Linux.
+/// Avoid starting a native window drag on small movements during a click.
+struct HandleGesture {
+    enum Action { case none, move, expand }
+    private var origin: CGPoint?
+    mutating func begin(at point: CGPoint) { origin = point }
+
+    mutating func drag(to point: CGPoint, fullScreen: Bool) -> Action {
+        guard let origin, hypot(point.x - origin.x, point.y - origin.y) >= 3 else { return .none }
+        self.origin = nil
+        return fullScreen ? .none : .move
+    }
+
+    mutating func end() -> Action {
+        defer { origin = nil }
+        return origin == nil ? .none : .expand
+    }
+}
+
+/// The only hit target when collapsed is the small grab handle.
 struct ControlBackdrop: NSViewRepresentable {
-    func makeNSView(context: Context) -> Backdrop { Backdrop() }
+    let controls: StreamControls
+    var handle = false
+
+    func makeNSView(context: Context) -> Backdrop { Backdrop(controls: controls, handle: handle) }
     func updateNSView(_ nsView: Backdrop, context: Context) {}
 
     final class Backdrop: NSView {
-        override init(frame: NSRect) {
-            super.init(frame: frame)
+        private let controls: StreamControls
+        private let handle: Bool
+        private var gesture = HandleGesture()
+        private var press: NSEvent?
+
+        init(controls: StreamControls, handle: Bool) {
+            self.controls = controls
+            self.handle = handle
+            super.init(frame: .zero)
             addTrackingArea(NSTrackingArea(rect: .zero, options: [
                 .activeInKeyWindow, .inVisibleRect, .cursorUpdate, .mouseEnteredAndExited
             ], owner: self, userInfo: nil))
+            if handle {
+                setAccessibilityElement(true)
+                setAccessibilityRole(.button)
+                setAccessibilityLabel("Show session controls")
+            }
         }
+
         @available(*, unavailable)
         required init?(coder: NSCoder) { fatalError() }
-        override func resetCursorRects() { addCursorRect(bounds, cursor: .arrow) }
-        override func cursorUpdate(with event: NSEvent) { NSCursor.arrow.set() }
-        override func mouseEntered(with event: NSEvent) { NSCursor.arrow.set() }
-        override func mouseDown(with event: NSEvent) {}
+
+        override func accessibilityPerformPress() -> Bool {
+            guard handle else { return false }
+            controls.reveal()
+            return true
+        }
+
+        private var cursor: NSCursor { handle && !controls.fullScreen ? .openHand : .arrow }
+        override func resetCursorRects() { addCursorRect(bounds, cursor: cursor) }
+        override func cursorUpdate(with event: NSEvent) { cursor.set() }
+        override func mouseEntered(with event: NSEvent) { cursor.set() }
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func mouseDown(with event: NSEvent) {
+            press = event
+            gesture.begin(at: event.locationInWindow)
+            controls.hold(.handle, true)
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let press, gesture.drag(to: event.locationInWindow, fullScreen: controls.fullScreen) == .move else { return }
+            self.press = nil
+            // AppKit can consume the mouse-up while performing the native drag.
+            controls.hold(.handle, false)
+            window?.performDrag(with: press)
+            controls.pointer(distance: nil)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            press = nil
+            controls.hold(.handle, false)
+            if gesture.end() == .expand && handle {
+                controls.reveal()
+                controls.pointer(distance: convert(event.locationInWindow, from: nil).y)
+            }
+        }
+
         override func rightMouseDown(with event: NSEvent) {}
         override func otherMouseDown(with event: NSEvent) {}
         override func scrollWheel(with event: NSEvent) {}

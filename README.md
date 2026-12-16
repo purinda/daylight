@@ -1,13 +1,13 @@
 # Daylight
 
 Daylight is a native Mac client for Linux desktops running
-[Sunshine](https://github.com/SunshineStream/Sunshine). **0.9.2** streams
-your desktop with stereo sound, keyboard and pointer input, fullscreen
-controls that hide and optional [two-way text sharing](#shared-clipboard).
+[Sunshine](https://github.com/SunshineStream/Sunshine). **0.9.3** streams
+your desktop with stereo sound, keyboard and pointer input, and
+[Mac paste through Sunshine](#shared-clipboard). Two-way sharing is optional.
 
 The [0.9.0 download](https://github.com/purinda/daylight/releases/tag/v0.9.0)
-supports discovery and saving computers only. Build 0.9.2 locally. When
-ready to switch, disconnect and quit the older copy before opening 0.9.2.
+supports discovery and saving computers only. Build 0.9.3 locally. When
+ready to switch, disconnect and quit the older copy before opening 0.9.3.
 Saved computers carry over.
 
 ## Build and open
@@ -18,7 +18,7 @@ Run from the project root with the Xcode toolchain selected for this shell.
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 ./Scripts/build-app.sh
-open build/0.9.2/Daylight.app
+open build/0.9.3/Daylight.app
 ```
 
 The first build uses [the dependency script](Scripts/prepare-dependencies.sh)
@@ -63,17 +63,17 @@ addresses never silently replace entries.
    for slower links. Click **Connect**. Each connection verifies the paired
    identity and launches or resumes Desktop. If another application is
    running, finish it in Sunshine first.
-4. Type in a Linux editor, move the pointer, scroll and check stereo playback.
-   **Editor** maps common Command shortcuts to Linux Ctrl shortcuts. In a
-   terminal, choose **Terminal** to send Ctrl-Shift-C/V for ⌘C/⌘V. Physical
-   Ctrl-C still interrupts. The clipboards stay separate until you opt in.
-5. Press **⌃⌥Esc** or click **Release Input** to return control to macOS.
-   Click the picture to capture again. Use the full-screen button or
-   resize the window to fit the picture. In fullscreen, move the pointer
-   to the top edge to reveal the controls over the picture. **Statistics**
-   shows decoded size, presented frame rate and estimated network round
+4. Type in a blank Linux editor, move the pointer, scroll and check stereo
+   playback. Click the small top handle or hover at the top edge for the
+   session controls. Drag the handle to move the window. The controls hide
+   in both windowed and fullscreen sessions without resizing the picture.
+5. The keyboard menu selects **Editor** for Linux Ctrl shortcuts or
+   **Terminal** for Ctrl+Shift+C/V. Physical Ctrl+C can interrupt a process.
+   See [clipboard routing](#shared-clipboard) for ⌘V. Press **⌃⌥Esc** or
+   click the pointer button to release input. Click the picture to recapture.
+   **Statistics** shows decoded size, presented frame rate and network round
    trip when available.
-6. **Disconnect**, close the window or quit to end the Mac stream. Daylight
+6. Click the power button, close the window or quit to disconnect. Daylight
    leaves Desktop running on Linux. Click **Connect** again to resume.
 
 Use **… → Pair Again** only after verifying a changed server independently.
@@ -82,27 +82,31 @@ Mac. To revoke the Mac on Linux, remove it from Sunshine’s paired devices.
 
 ## Shared Clipboard
 
-Sharing is off for every new stream. It needs the logged-in Linux desktop
-user’s **existing SSH key login**, Python 3.8+ and a supported X11 or Wayland
-session. Sunshine pairing cannot grant clipboard access. Daylight runs its
-bundled helper through SSH without installing files or a service on Linux.
+**Mac → Linux works through Sunshine by default.** Copy a short piece of
+plain text on the Mac, click into a blank Linux editor and press ⌘V.
+Daylight queues text input for the focused app. The Linux clipboard stays
+unchanged. No SSH setup or Linux helper is needed. For line breaks or tabs,
+press ⌘V again within four seconds only if you intend to send them.
 
-1. In Mac Terminal, verify the SSH host key for the exact address saved in
-   Daylight against a fingerprint from the Linux computer. Check that
-   key-based login works without a password. [Setup and limitations](docs/clipboard.md)
-   cover unrecognized keys and unsupported desktops.
-2. While streaming, choose **Clipboard**, enter your Linux username and
-   select **Enable for This Session**. Wait for **Ready**. Close the panel
-   and click the desktop to control it again.
-3. Select Linux text and press ⌘C. Wait for **Copied to Mac**, then switch
-   to a Mac app and paste. For the other direction, copy text on the Mac,
-   return to Daylight, focus the Linux destination and press ⌘V.
-4. Use **Get Linux Clipboard** for text copied with a Linux menu. Choose
-   **Disable** to restore Linux-only shortcuts. An enabled but unavailable
-   connection blocks ⌘C/V so a failed transfer cannot paste stale text.
+The app must support Linux Unicode input. Some apps may treat input as
+shortcuts or Enter. Avoid secrets because Sunshine debug logs and clipboard
+history can retain text. [Read the input limitations](docs/clipboard.md#sunshine-text-input)
+before testing in a terminal. Without SSH, ⌘C copies within Linux.
 
-Only plain text up to 32 KiB is supported. Clipboard managers on either
-computer may retain copied text. Avoid transferring secrets.
+Hover over **Clipboard** in the session bar to check both directions. A
+solid arrow is available, a dashed arrow is inactive and a warning triangle
+explains an SSH issue on hover or click. To keep shortcuts on Linux, disable
+SSH and turn off **Type Mac text when SSH is unavailable**. Daylight remembers
+this preference.
+
+**Linux → Mac and two-way sharing** require an existing trusted SSH key login,
+Python 3.8+ and a supported X11 or Wayland session. No Linux installation is
+needed. Follow [first-use SSH setup](docs/clipboard.md#first-use-ssh), then
+open **Clipboard**, enter the Linux desktop username and choose **Enable for
+This Session**. Once ready, close the panel and click the desktop. Press ⌘C
+on selected Linux text and wait for **Copied to Mac**. ⌘V now uses the
+Linux clipboard and the selected keyboard profile. Both paths accept up to
+32 KiB of plain text.
 
 ## Troubleshooting
 
@@ -140,7 +144,10 @@ through Add, server lookup, saving, reopening and forgetting.
 
 ## Mockups and plans
 
-The [offline prototype](docs/mockups/index.html) illustrates the design
+Try the [session controls mockup](docs/mockups/session-controls/index.html)
+to explore the handle, keyboard menu and clipboard directions offline.
+
+The [original prototype](docs/mockups/index.html) illustrates the design
 with fictional data. Open it locally in a browser. The [host picker](docs/mockups/01-hosts.png),
 [Linux desktop](docs/mockups/02-desktop.png) and [simple statistics](docs/mockups/03-statistics.png)
 are design references. The [developer mockup](docs/mockups/README.md)

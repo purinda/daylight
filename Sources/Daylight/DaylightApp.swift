@@ -5,7 +5,7 @@ import SwiftUI
 
 @MainActor
 final class DaylightDelegate: NSObject, NSApplicationDelegate {
-    let session = SessionModel(clipboard: SharedClipboard())
+    let session = SessionModel(clipboard: SharedClipboard(), preferences: .standard)
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard session.busy else { return .terminateNow }

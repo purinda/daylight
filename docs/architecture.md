@@ -70,13 +70,18 @@ for sample preparation.
 
 ## Session services
 
-**Shared Clipboard** in 0.9.2 uses an optional, temporary Linux helper
-over a separate authenticated SSH channel. After session opt-in,
-route ⌘C from the Linux selection through the host clipboard to NSPasteboard.
+**Clipboard routing** in 0.9.3 chooses one path per explicit gesture in a
+captured stream. When SSH is unavailable, ⌘C follows the Linux profile.
+⌘V reads eligible Mac text only if typed paste is enabled. A confirmed
+[Sunshine text input](clipboard.md#sunshine-text-input) queues UTF-8 in
+the same focused session without a Linux paste chord. Only queue acceptance
+is observable. Store confirmation metadata without retaining clipboard text.
+
+With SSH ready, route ⌘C through the temporary helper to NSPasteboard.
 Route ⌘V from NSPasteboard to the Linux clipboard and wait for acknowledgement
 before forwarding paste. Serialise [clipboard transactions](clipboard.md)
-off the media queues. Cancel on focus loss. If the helper fails, keep
-streaming and block shared shortcuts until retry or explicit disable.
+off the media queues. Cancel on focus loss. An SSH write failure must never
+trigger typed input for the same gesture.
 
 **[Session statistics](performance.md)** read the decoded size, presented
 frame count and estimated network round trip while the panel is visible.

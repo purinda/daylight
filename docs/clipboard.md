@@ -2,11 +2,53 @@
 
 [Daylight](../README.md) · [Shortcut profiles](desktop.md) · [Roadmap](roadmap.md)
 
-Daylight 0.9.2 can transfer plain text in either direction during a stream.
-Sharing starts **off**. The [stock streaming protocol](moonlight-core.md#clipboard)
-has no clipboard transport. Daylight runs a temporary helper as the Linux
-desktop user over a separate SSH connection. No Linux service, package
-installation or new listening port is part of the app.
+Daylight 0.9.3 supports Mac text input through Sunshine by default.
+For two-way clipboard access, enable an optional SSH connection per stream.
+Click the top handle or hover at the top edge to reveal the session bar.
+Hover over the clipboard icon for status or click to change settings.
+
+| Current state | ⌘C in Daylight | ⌘V in Daylight |
+| --- | --- | --- |
+| SSH off, connecting or unavailable | Copy within Linux | Type Mac text via Sunshine |
+| SSH unavailable and typed paste switched off | Copy within Linux | Paste the Linux clipboard |
+| SSH ready | Copy Linux text to the Mac | Set the Linux clipboard from the Mac and send one Linux paste shortcut |
+
+The right arrow points from Mac to Linux, the left from Linux to Mac.
+A solid arrow indicates an available route and a dashed arrow indicates an
+inactive one. An amber warning marks an SSH failure. Open the panel for
+the reason. A fresh ⌘V can still use Sunshine. Daylight chooses once per
+gesture and never retries a failed SSH transfer as typed input.
+
+## Sunshine text input
+
+1. Copy a short test phrase on the Mac. Click the Linux desktop to capture
+   input and focus a **blank editor document**. Avoid a shell prompt.
+2. Press ⌘V once. **Text queued for Linux** means that the local stream
+   accepted the input. Check the editor for the actual result. No Linux
+   clipboard change, SSH login or helper is needed.
+3. Line breaks and tabs can run commands or move focus. Daylight asks for
+   a second ⌘V within four seconds with the same Mac clipboard. Holding
+   the key down does not confirm. A focus, capture or profile change
+   cancels the pending confirmation.
+4. For incompatible apps, open **Clipboard** and turn off **Type Mac text
+   when SSH is unavailable**. This setting persists on the Mac. If SSH
+   sharing is active, choose **Disable SSH** first. Close the panel and
+   click the desktop to resume control.
+
+[Sunshine text input](moonlight-core.md#clipboard) depends on the Linux
+application and input method. The [Linux libvirtualhid backend](https://github.com/LizardByte/libvirtualhid/blob/master/src/platform/linux/uhid_backend.cpp#L890-L922)
+can generate Ctrl+Shift+U, hexadecimal digits and Enter for each Unicode
+scalar. Apps without Unicode entry support may interpret those keys or
+Enter as actions, even for a single line. Sunshine provides no insertion
+acknowledgement. Avoid sensitive text because Sunshine debug logs may
+include it.
+
+## Two-way transport
+
+The [stock streaming protocol](moonlight-core.md#clipboard) has no shared
+clipboard endpoint. Daylight sends a temporary helper to the Linux desktop
+user over a separate SSH connection. It requires no new service, installed
+files or listening port.
 
 The draft [Sunshine change for X11](https://github.com/SunshineStream/Sunshine/pull/5782)
 depends on the open [common-c clipboard proposal](https://github.com/moonlight-stream/moonlight-common-c/pull/155).
@@ -29,11 +71,10 @@ host and client support and a way to negotiate it before use.
 | Linux to Mac | Select Linux text and press ⌘C. Wait for **Copied to Mac** before switching apps and pasting with ⌘V. |
 | Mac to Linux | Copy in the Mac app. Return to Daylight, click to recapture, focus the destination and press ⌘V. |
 | Copy from a Linux menu | Choose **Get Linux Clipboard** in the sharing panel. Wait for confirmation before closing it. |
-| Keep both shortcuts on Linux | Choose **Disable**. The keyboard profile still applies. |
+| Keep both shortcuts on Linux | Choose **Disable SSH** and turn off typed Mac text. The keyboard profile still applies. |
 
-If sharing is enabled but unavailable, Daylight consumes the shortcuts and
-shows the error. Choose **Retry** after fixing access or **Disable** to
-restore ordinary Linux shortcuts. Video and input remain independent of SSH.
+Choose **Retry** after fixing an SSH issue. SSH failure leaves streaming
+available and the typed paste preference in effect for new gestures.
 
 ## First-use SSH
 
@@ -76,12 +117,12 @@ UTF-8 plain text up to 32 KiB. Images, file lists and rich formatting are
 outside this version. Clipboard history on either computer can retain
 sensitive information. Avoid copying secrets while sharing.
 
-For ⌘C the helper records the current Linux selection generation before the
-Mac sends the remote copy shortcut. A later read waits for a change. For ⌘V,
-Daylight reads the Mac text, waits for Linux to acknowledge clipboard
+With SSH ready, the helper records the current Linux selection generation
+before the Mac sends a remote copy shortcut for ⌘C. A later read waits
+for a change. For ⌘V, Daylight reads the Mac text, waits for Linux to acknowledge clipboard
 ownership, then sends one paste shortcut. Acknowledgement does not prove
 which Linux application received the paste. Keep the destination focused
-until the action finishes. Daylight never falls back to simulated typing.
+until the action finishes.
 
 The Mac checks its pasteboard change count during transfer. There is no
 continuous mirroring or echo of incoming writes. A second shortcut while
@@ -110,5 +151,9 @@ desktop. A successful SSH login alone cannot establish clipboard support.
 - Blur, release and recapture, switch profiles, or reconnect while waiting.
   A stale acknowledgement must not cause a paste. Reconnect with sharing off.
 - Test rejected host keys, unavailable backends, oversized text, delayed
-  replies and timeouts. Verify visible errors and no automatic typing.
-  Test **Disable** and a fresh **Retry** without interrupting the stream.
+  replies and timeouts. Verify visible errors and no replay via text input.
+  Test **Disable SSH** and a fresh **Retry** without interrupting the stream.
+- Separately test Sunshine with SSH off, starting and unavailable. Verify
+  one queued send per confirmed gesture, no Ctrl+V alongside it and no
+  Linux clipboard change. Test expiry, repeats, protected Mac clipboard
+  types, line breaks, tabs, capture loss and the off switch.

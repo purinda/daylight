@@ -1,38 +1,96 @@
 import DaylightClipboard
 import SwiftUI
 
+/// A transport issue does not mean both directions are unavailable.
+struct ClipboardAvailability {
+    let enabled: Bool
+    let ready: Bool
+    let busy: Bool
+    let status: String
+    let sunshinePaste: Bool
+
+    var canSend: Bool { ready || sunshinePaste }
+    var issue: Bool { enabled && !ready && !busy }
+    var outbound: String { ready ? "Shared clipboard" : (sunshinePaste ? "Sunshine text input" : "Off") }
+    var inbound: String { ready ? "Shared clipboard" : "Requires SSH" }
+    var help: String {
+        var lines = ["Mac → Linux · \(outbound)", "Linux → Mac · \(inbound)"]
+        if enabled { lines.append(status) }
+        return lines.joined(separator: "\n")
+    }
+}
+
+struct ClipboardGlyph: View {
+    let state: ClipboardAvailability
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "clipboard").font(.system(size: 14, weight: .medium))
+            VStack(spacing: 0) {
+                arrow(active: state.canSend)
+                arrow(active: state.ready).scaleEffect(x: -1, y: 1)
+            }
+            if state.issue {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 10)).foregroundStyle(.orange)
+            } else if state.busy && !state.ready {
+                Image(systemName: "clock").font(.system(size: 10))
+            }
+        }
+        .padding(.horizontal, 5).frame(height: 24)
+    }
+
+    private func arrow(active: Bool) -> some View {
+        Path { path in
+            path.move(to: CGPoint(x: 1, y: 4.5))
+            if !active {
+                path.addLine(to: CGPoint(x: 2, y: 4.5))
+                path.move(to: CGPoint(x: 5, y: 4.5))
+                path.addLine(to: CGPoint(x: 6, y: 4.5))
+                path.move(to: CGPoint(x: 9, y: 4.5))
+            }
+            path.addLine(to: CGPoint(x: 12, y: 4.5))
+            path.move(to: CGPoint(x: 9, y: 1.5))
+            path.addLine(to: CGPoint(x: 12, y: 4.5))
+            path.addLine(to: CGPoint(x: 9, y: 7.5))
+        }
+        .stroke(active ? Color.mint : Color.white.opacity(0.55),
+                style: StrokeStyle(lineWidth: active ? 1.6 : 1.1, lineCap: .round, lineJoin: .round))
+        .frame(width: 13, height: 9)
+    }
+}
+
 @MainActor
 struct ClipboardControls: View {
     @ObservedObject var link: SharedClipboard
-    let session: SessionModel
+    @ObservedObject var session: SessionModel
     let host: SavedComputer
-    let controls: FullScreenControls
+    let controls: StreamControls
+    let panelScheme: ColorScheme
     @Binding var username: String
     @State private var showing = false
 
-    private var icon: String {
-        if link.ready { return "checkmark.circle.fill" }
-        if link.enabled && !link.busy { return "exclamationmark.triangle" }
-        return "doc.on.clipboard"
-    }
-
     var body: some View {
+        let state = ClipboardAvailability(enabled: link.enabled, ready: link.ready, busy: link.busy,
+                                          status: link.status, sunshinePaste: session.sunshinePaste)
         Button {
-            // Editing an SSH username must use macOS text editing, including ⌘C/V.
             session.releaseInput()
             controls.hold(.popover, true)
             showing = true
         } label: {
-            Label(link.ready ? "Sharing" : "Clipboard", systemImage: icon)
-                .fixedSize()
+            ClipboardGlyph(state: state)
         }
-        .buttonStyle(.borderless)
-        .foregroundStyle(link.ready ? Color.accentColor : .primary)
-        .help("Shared Clipboard · \(link.enabled ? link.status : "Off")")
-        .accessibilityLabel("Shared Clipboard")
-        .accessibilityValue(link.enabled ? link.status : "Off")
+        .buttonStyle(StreamButtonStyle(active: showing))
+        .help(state.help)
+        .accessibilityLabel("Clipboard")
+        .accessibilityValue(state.help)
         .popover(isPresented: $showing, arrowEdge: .bottom) {
-            panel
+            ClipboardPanel(state: state, host: host.endpoint.host, username: $username,
+                           sunshinePaste: $session.sunshinePaste, close: { showing = false },
+                           connect: { session.enableClipboard(user: username) },
+                           disable: session.disableClipboard, fetch: link.fetch)
+                .foregroundStyle(.primary)
+                .environment(\.colorScheme, panelScheme)
         }
         .onChange(of: showing) { _, visible in
             if !visible {
@@ -41,102 +99,138 @@ struct ClipboardControls: View {
             }
         }
     }
+}
 
-    private var panel: some View {
-        VStack(alignment: .leading, spacing: 13) {
+struct ClipboardPanel: View {
+    let state: ClipboardAvailability
+    let host: String
+    @Binding var username: String
+    @Binding var sunshinePaste: Bool
+    let close: () -> Void
+    let connect: () -> Void
+    let disable: () -> Void
+    let fetch: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 11) {
             HStack {
-                Text("Shared Clipboard").font(.headline)
+                Text("Clipboard").font(.headline)
                 Spacer()
-                Button("Done") { showing = false }.keyboardShortcut(.cancelAction)
+                Button(action: close) { Image(systemName: "xmark.circle.fill").font(.title3) }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .keyboardShortcut(.cancelAction).accessibilityLabel("Close")
             }
-            Text("⌘C copies selected Linux text to this Mac. ⌘V pastes text from this Mac into Linux. Sharing lasts for this session only.")
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 9) {
-                GridRow {
-                    Text("Computer").foregroundStyle(.secondary)
-                    Text(host.endpoint.host).fixedSize(horizontal: false, vertical: true)
-                }
-                if !link.ready {
-                    GridRow {
-                        Text("Linux username").foregroundStyle(.secondary)
-                        TextField("Linux username", text: $username)
-                            .labelsHidden()
-                            .textFieldStyle(.roundedBorder)
-                            .disabled(link.busy)
-                    }
-                }
+            VStack(spacing: 9) {
+                direction("arrow.right", "Mac → Linux", "⌘V", state.outbound, active: state.canSend)
+                direction("arrow.left", "Linux → Mac", "⌘C", state.inbound, active: state.ready)
             }
-            if !link.ready {
-                Text("Use your Linux desktop account. First verify the SSH host key in Terminal and check that key-based login works without a password. The helper needs Python 3.8 or later.")
-                    .font(.callout).foregroundStyle(.secondary)
+            .padding(11)
+            .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
+            if !state.ready {
+                Toggle("Type Mac text when SSH is unavailable", isOn: $sunshinePaste)
+                    .toggleStyle(.switch).controlSize(.small)
+                Text(sunshinePaste
+                     ? "Sunshine types into the focused app. Requires Linux Unicode input. Try a blank editor first."
+                     : "⌘C and ⌘V use the Linux clipboard while SSH is unavailable.")
+                    .foregroundStyle(.secondary)
             }
-            if link.enabled {
-                HStack {
-                    if link.busy { ProgressView().controlSize(.small) }
-                    Text(link.status)
-                        .foregroundStyle(link.ready || link.busy ? Color.primary : .orange)
-                }
-            }
-            Text("Plain text only, up to 32 KiB. Clipboard history on either computer may keep sensitive text.")
-                .font(.callout).foregroundStyle(.secondary)
             Divider()
             HStack {
-                if link.enabled {
-                    Button("Disable") { session.disableClipboard() }
-                }
+                Label("Two-way SSH", systemImage: "lock").fontWeight(.semibold)
                 Spacer()
-                if link.ready {
-                    Button("Get Linux Clipboard") { link.fetch() }
-                        .disabled(link.busy)
-                        .help("Bring the current Linux clipboard to this Mac once.")
-                } else {
-                    Button(link.enabled ? "Retry" : "Enable for This Session") {
-                        session.enableClipboard(user: username)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(link.busy || username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Text(host).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
+            }
+            if !state.ready {
+                LabeledContent("Linux username") {
+                    TextField("Linux username", text: $username)
+                        .labelsHidden().textFieldStyle(.roundedBorder)
+                        .disabled(state.busy)
+                }
+                Text("Use your desktop account with a verified SSH host key, key-based login and Python 3.8 or later.")
+                    .foregroundStyle(.secondary)
+            }
+            if state.enabled {
+                HStack(alignment: .firstTextBaseline) {
+                    if state.busy { ProgressView().controlSize(.small) }
+                    if state.issue { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+                    Text(state.status).fontWeight(.medium)
                 }
             }
+            HStack {
+                if state.enabled { Button("Disable SSH", action: disable) }
+                Spacer()
+                if state.ready {
+                    Button("Get Linux Clipboard", action: fetch).disabled(state.busy)
+                } else {
+                    Button(state.enabled ? "Retry" : "Enable for This Session", action: connect)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(state.busy || username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            Text("Plain text up to 32 KiB. Avoid secrets. Clipboard history and Sunshine debug logs can retain text.")
+                .font(.caption).foregroundStyle(.secondary)
         }
+        .font(.system(size: 12))
         .fixedSize(horizontal: false, vertical: true)
-        .frame(width: 340)
-        .padding(18)
+        .frame(width: 322)
+        .padding(16)
+    }
+
+    private func direction(_ icon: String, _ title: String, _ key: String, _ detail: String, active: Bool) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon).fontWeight(active ? .bold : .regular)
+                .foregroundStyle(active ? Color.accentColor : .secondary)
+            Text(title).fontWeight(.medium)
+            Spacer()
+            Text(detail).foregroundStyle(active ? .primary : .secondary)
+            Text(key).font(.caption.monospaced()).foregroundStyle(.secondary)
+        }
     }
 }
 
 @MainActor
 struct ClipboardStatus: View {
     @ObservedObject var link: SharedClipboard
-    let reminder: UUID
+    @ObservedObject var session: SessionModel
     @State private var message: String?
 
     private struct Notice: Equatable {
         let status: String
         let busy: Bool
-        let reminder: UUID
     }
 
     var body: some View {
         ZStack {
-            if let message {
-                Label(message, systemImage: "doc.on.clipboard")
-                    .font(.callout.weight(.medium))
-                    .multilineTextAlignment(.center)
+            if let text = session.pasteNotice?.message ?? message {
+                Label(text, systemImage: "clipboard")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 16).padding(.vertical, 10)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-                    .shadow(color: .black.opacity(0.2), radius: 8)
+                    .padding(.horizontal, 16).padding(.vertical, 12)
+                    .background(Color.black.opacity(0.86), in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.22)))
+                    .shadow(color: .black.opacity(0.3), radius: 8)
             }
         }
         .frame(maxWidth: 420)
         .allowsHitTesting(false)
-        .task(id: Notice(status: link.status, busy: link.busy, reminder: reminder)) {
+        .onChange(of: link.ready) { _, ready in
+            if ready { session.dismissPasteNotice() }
+        }
+        .task(id: session.pasteNotice?.id) {
+            guard let notice = session.pasteNotice else { return }
+            message = nil
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            if session.pasteNotice?.id == notice.id { session.dismissPasteNotice() }
+        }
+        .task(id: Notice(status: link.status, busy: link.busy)) {
             message = nil
             guard link.enabled, !link.status.isEmpty else { return }
             if link.busy {
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
             }
             message = link.status
-            do { try await Task.sleep(for: .seconds(link.ready ? 3 : 6)) } catch { return }
+            do { try await Task.sleep(for: .seconds(link.ready ? 3 : 5)) } catch { return }
             message = nil
         }
     }

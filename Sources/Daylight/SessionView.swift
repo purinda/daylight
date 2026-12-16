@@ -8,7 +8,8 @@ struct SessionView: View {
     @ObservedObject var session: SessionModel
     let desktop: DesktopView
     let host: SavedComputer
-    @StateObject private var controls = FullScreenControls()
+    @Environment(\.colorScheme) private var panelScheme
+    @StateObject private var controls = StreamControls()
     @State private var showStats = false
     @State private var waitingForPicture = false
     @State private var username = NSUserName()
@@ -44,28 +45,31 @@ struct SessionView: View {
                         SessionStatistics(size: desktop.frameSize, fps: desktop.presentedFPS, rtt: session.roundTrip)
                     }
                     .onTapGesture { showStats = false }
-                    .padding(.top, controls.revealed ? controls.topInset + FullScreenControls.height : 0)
+                    .padding(.top, controls.revealed ? controls.topInset + StreamControls.height : 0)
                     .padding(14)
                 }
             }
             .overlay(alignment: .bottom) {
                 if let link = session.clipboard as? SharedClipboard, session.phase == .playing {
-                    ClipboardStatus(link: link, reminder: session.clipboardReminder)
+                    ClipboardStatus(link: link, session: session)
                         .padding(.bottom, session.captured ? 26 : 85)
                 }
             }
-            .padding(.top, controls.reservedHeight)
-            if !controls.fullScreen || controls.revealed {
-                VStack(spacing: 0) {
-                    toolbar
-                        .disabled(session.phase != .playing)
-                        .background(ControlBackdrop())
-                    Divider()
+            GeometryReader { area in
+                ZStack(alignment: .top) {
+                    if controls.revealed {
+                        toolbar(width: area.size.width)
+                            .disabled(session.phase != .playing)
+                            .padding(.top, controls.topInset)
+                    }
+                    if !controls.fullScreen || !controls.revealed {
+                        handle
+                    }
                 }
-                .padding(.top, controls.fullScreen ? controls.topInset : 0)
+                .frame(maxWidth: .infinity, alignment: .top)
             }
         }
-        .frame(minWidth: 785, minHeight: 490)
+        .frame(minWidth: StreamControls.minimumWidth, minHeight: 310)
         .background(StreamWindowObserver(controls: controls))
         .ignoresSafeArea(.container, edges: .top)
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { event in
@@ -99,46 +103,118 @@ struct SessionView: View {
         }
     }
 
-    private var toolbar: some View {
-        HStack(spacing: 12) {
-            Text(host.name).font(.headline).lineLimit(1).truncationMode(.middle)
-            Spacer(minLength: 0)
+    private var handle: some View {
+        ControlBackdrop(controls: controls, handle: true)
+            .frame(width: StreamControls.handleWidth, height: controls.revealed ? StreamControls.height : 20)
+            .overlay {
+                Capsule()
+                    .fill(.ultraThinMaterial)
+                    .overlay(Capsule().fill(.white.opacity(controls.revealed ? 0.30 : 0.68)))
+                    .overlay(Capsule().strokeBorder(.black.opacity(0.32), lineWidth: 0.7))
+                    .frame(width: 46, height: 5)
+                    .shadow(color: .black.opacity(0.5), radius: 2, y: 1)
+                    .offset(y: controls.revealed ? 0 : -4)
+                    .allowsHitTesting(false)
+            }
+            .help(controls.fullScreen ? "Show session controls" : "Click to show controls or drag to move the window.")
+    }
+
+    private func profileMenu(compact: Bool) -> some View {
+        Menu {
             Picker("Keyboard profile", selection: $session.terminal) {
-                Text("Editor").tag(false)
-                Text("Terminal").tag(true)
+                Text("Editor    Ctrl+C / Ctrl+V").tag(false)
+                Text("Terminal    Ctrl+Shift+C / Ctrl+Shift+V").tag(true)
             }
-            .labelsHidden().pickerStyle(.segmented).frame(width: 152)
-            .help("⌘C / ⌘V send Ctrl+C / Ctrl+V in Editor and Ctrl+Shift+C / Ctrl+Shift+V in Terminal. Physical Ctrl+C still interrupts.")
+            .pickerStyle(.inline)
+            Divider()
+            Text("Physical Ctrl+C still interrupts.")
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: session.terminal ? "terminal" : "keyboard")
+                if !compact { Text(session.terminal ? "Terminal" : "Editor") }
+            }
+            .fixedSize()
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.visible)
+        .fixedSize()
+        .padding(.horizontal, 5)
+        .accessibilityLabel("Keyboard profile")
+        .accessibilityValue(session.terminal ? "Terminal" : "Editor")
+        .help("Linux shortcuts use Ctrl+C/V in Editor and Ctrl+Shift+C/V in Terminal. Physical Ctrl+C still interrupts.")
+    }
+
+    private func toolbar(width: CGFloat) -> some View {
+        let compact = width < StreamControls.compactBelow
+        return HStack(spacing: 3) {
+            Text(host.name)
+                .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1).truncationMode(.middle)
+                .frame(maxWidth: width / 2 - (controls.fullScreen ? 52 : 124) - (compact ? 50 : 0), alignment: .leading)
+                .allowsHitTesting(false)
+            if compact { profileMenu(compact: true) }
+            Spacer(minLength: 0)
+            if !compact { profileMenu(compact: false) }
             if let link = session.clipboard as? SharedClipboard {
-                ClipboardControls(link: link, session: session, host: host, controls: controls, username: $username)
+                ClipboardControls(link: link, session: session, host: host, controls: controls,
+                                  panelScheme: panelScheme, username: $username)
             }
-            Button(session.captured ? "Release Input" : "Capture Input") {
+            divider
+            tool(session.captured ? "Release input (⌃⌥Esc)" : "Capture input",
+                 icon: session.captured ? "cursorarrow" : "cursorarrow.click") {
                 if session.captured { session.releaseInput() } else { session.captureInput() }
             }
-            .help("Release input with ⌃⌥Esc. Click the picture to resume.")
-            Button {
-                showStats.toggle()
-            } label: {
-                Label("Statistics", systemImage: "chart.bar")
-            }
-            .buttonStyle(.borderless).labelStyle(.iconOnly)
-            .foregroundStyle(showStats ? Color.accentColor : .primary)
-            .accessibilityValue(showStats ? "Shown" : "Hidden")
-            .help("Session statistics")
-            Button {
+            tool("Session statistics", icon: "chart.bar", active: showStats) { showStats.toggle() }
+            tool(controls.fullScreen ? "Exit full screen" : "Full screen",
+                 icon: controls.fullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
                 desktop.window?.toggleFullScreen(nil)
-            } label: {
-                Label(controls.fullScreen ? "Exit Full Screen" : "Full Screen",
-                      systemImage: controls.fullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
             }
-            .buttonStyle(.borderless).labelStyle(.iconOnly)
-            .help("Toggle full screen")
-            Button("Disconnect") { session.disconnect() }
-                .help("Disconnect and leave Desktop running in Sunshine.")
+            divider
+            tool("Disconnect and leave Linux running", icon: "power") { session.disconnect() }
         }
-        .padding(.leading, controls.fullScreen ? 16 : 88).padding(.trailing, 16)
-        .frame(height: FullScreenControls.height)
-        .background(.bar)
+        .font(.system(size: 12, weight: .medium))
+        .foregroundStyle(.white)
+        .padding(.leading, controls.fullScreen ? 12 : 84)
+        .padding(.trailing, 8)
+        .frame(height: StreamControls.height)
+        // The Linux panel can have its own white clock and status icons here.
+        // A stable backing keeps those pixels out of the Mac controls.
+        .background(LinearGradient(colors: [
+            Color(red: 0.16, green: 0.17, blue: 0.19),
+            Color(red: 0.115, green: 0.125, blue: 0.145)
+        ], startPoint: .top, endPoint: .bottom))
+        .overlay(alignment: .bottom) { Color.white.opacity(0.16).frame(height: 0.5).allowsHitTesting(false) }
+        .environment(\.colorScheme, .dark)
+        .background(ControlBackdrop(controls: controls))
+    }
+
+    private var divider: some View {
+        Color.white.opacity(0.2).frame(width: 1, height: 14).padding(.horizontal, 3)
+            .allowsHitTesting(false)
+    }
+
+    private func tool(_ name: String, icon: String, active: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 13, weight: .medium))
+                .frame(width: 26, height: 24)
+        }
+        .buttonStyle(StreamButtonStyle(active: active))
+        .accessibilityLabel(name)
+        .help(name)
+    }
+}
+
+struct StreamButtonStyle: ButtonStyle {
+    var active = false
+    @State private var hovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .contentShape(Rectangle())
+            .background(.white.opacity(configuration.isPressed ? 0.26 : (hovered || active ? 0.16 : 0)),
+                        in: RoundedRectangle(cornerRadius: 6))
+            .onHover { hovered = $0 }
     }
 }
 

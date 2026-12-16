@@ -16,18 +16,18 @@ get normal Mac editing keys.
 | ⌘C, ⌘X, ⌘V, ⌘A, ⌘Z, ⇧⌘Z, ⌘S, ⌘F in **Editor** | Replace Command with Linux Ctrl and preserve Shift. Only [copy and paste](clipboard.md) can transfer text across devices. |
 | ⌘C and ⌘V in **Terminal** | Send Ctrl+Shift+C/V by default. Physical Ctrl+C still interrupts. Disable the other Editor translations here. |
 
-Daylight starts in Editor. Switch profiles manually in the toolbar or the
-fullscreen overlay. The stream cannot reliably identify the active Linux
+Daylight starts in Editor. Switch profiles manually in the keyboard menu. The stream cannot reliably identify the active Linux
 app. Hover over the switch for a reminder. Choose Terminal before copying
 in a shell because Editor sends Ctrl+C, which can interrupt a command.
 Unmapped Command chords stay local. Editable bindings and a menu for
 reserved Linux shortcuts are future work.
 
-**Shared Clipboard.** With [sharing enabled](clipboard.md#using-the-shared-clipboard),
-copy in Linux with ⌘C and paste in a Mac app with ⌘V, or copy in a Mac app
-with ⌘C and paste in Linux with ⌘V. Both profiles support both directions.
-Use **Get Linux Clipboard** after copying through a Linux menu. Disable
-sharing to keep both shortcuts entirely on Linux.
+**Clipboard.** Plain ⌘V defaults to [typing Mac text through Sunshine](clipboard.md#sunshine-text-input)
+when SSH is unavailable. ⌘C still uses the Linux profile. Enable
+[two-way SSH](clipboard.md#using-the-shared-clipboard) for Linux to Mac
+copy and clipboard-based paste. **Get Linux Clipboard** fetches text
+copied through a Linux menu. Disable SSH and turn off typed paste to keep
+both shortcuts on Linux.
 
 **Typing.** Start with physical key positions and a matching Linux layout.
 Test US and a non-US layout for punctuation, dead keys and AltGr. Later, try
@@ -58,9 +58,10 @@ send both the composing keystrokes and the committed text.
 
 ## Leaving and returning
 
-In 0.9.2 the fullscreen Space keeps the remote picture at a constant size.
-Hover at the top to reveal controls. They hide after the pointer leaves,
-once any menus and panels close. macOS can reveal its own menu bar there.
+In 0.9.3, click the top handle or hover at the top edge to reveal controls
+in windowed or fullscreen mode. The overlay keeps the picture at a constant
+size. Drag the handle to move the window. Controls hide after the pointer
+leaves and any menus and panels close. macOS can reveal its own menu bar.
 Focus loss or a Space switch releases input and cancels pending transfers.
 Click the picture to recapture. Sleep or disconnect ends clipboard sharing.
 

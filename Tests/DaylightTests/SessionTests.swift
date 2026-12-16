@@ -67,6 +67,10 @@ private final class TestSurface: SessionSurface {
         sent.append((terminalProfile ? "terminal-" : "editor-") + (paste ? "paste" : "copy"))
         return canSend
     }
+    func sendClipboardText(_ text: String) -> Bool {
+        sent.append("sunshine-" + text)
+        return canSend
+    }
     var frameSize: CGSize { .zero }
     var presentedFPS: Int { 0 }
     func focus() { stream.record("focus") }
@@ -89,6 +93,13 @@ private final class TestClipboard: ClipboardLink {
     var host: String?
     var user: String?
     var cancellations = 0
+    var fallbackCalls = 0
+    var onPaste: ((@escaping @MainActor (String) -> Bool) -> String)?
+    func pasteViaSunshine(send: @escaping @MainActor (String) -> Bool) -> String {
+        fallbackCalls += 1
+        if let onPaste { return onPaste(send) }
+        return send("sample") ? "Queued" : "Rejected"
+    }
     var pending: (@MainActor (Bool) -> Bool)?
 
     func connect(host: String, user: String) {
@@ -401,14 +412,14 @@ final class SessionTests: XCTestCase {
         model.connect(host)
         await model.operation?.value
         let shortcut = try XCTUnwrap(surface.onClipboardShortcut)
+        model.sunshinePaste = false
         XCTAssertFalse(shortcut(false))
         XCTAssertFalse(shortcut(true))
         model.enableClipboard(user: " studio ")
         XCTAssertEqual(link.host, host.endpoint.host)
         XCTAssertEqual(link.user, "studio")
-        let reminder = model.clipboardReminder
-        XCTAssertTrue(shortcut(true))
-        XCTAssertNotEqual(reminder, model.clipboardReminder)
+        XCTAssertFalse(shortcut(true))
+        XCTAssertFalse(shortcut(false))
         XCTAssertNil(link.pending)
         link.ready = true
         XCTAssertTrue(shortcut(false))
@@ -464,6 +475,7 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(shortcut(true))
         let beforeDisable = try XCTUnwrap(link.pending)
         model.disableClipboard()
+        model.sunshinePaste = false
         XCTAssertFalse(shortcut(true))
         model.enableClipboard(user: "studio")
         link.ready = true
@@ -482,5 +494,107 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(surface.sent.isEmpty)
         model.disconnect()
         await model.operation?.value
+    }
+
+    func testOnlyFreshPasteUsesSunshineWhenSSHIsUnavailable() async throws {
+        let host = try studio()
+        let stream = TestStream()
+        let surface = TestSurface(stream)
+        let hosts = TestHosts(requests: [stream.prepare(.success)])
+        let link = TestClipboard()
+        let model = SessionModel(client: hosts, clipboard: link) { surface }
+        await model.refreshPairing(for: host)
+        model.connect(host)
+        await model.operation?.value
+        let shortcut = try XCTUnwrap(surface.onClipboardShortcut)
+        XCTAssertTrue(model.sunshinePaste)
+        XCTAssertFalse(shortcut(false))
+        XCTAssertEqual(link.fallbackCalls, 0)
+        XCTAssertTrue(shortcut(true))
+        XCTAssertEqual(model.pasteNotice?.message, "Queued")
+        model.terminal = true
+        model.enableClipboard(user: "studio")
+        XCTAssertFalse(shortcut(false))
+        surface.canSend = false
+        XCTAssertTrue(shortcut(true))
+        XCTAssertEqual(model.pasteNotice?.message, "Rejected")
+        XCTAssertEqual(surface.sent, ["sunshine-sample", "sunshine-sample"])
+        XCTAssertEqual(link.fallbackCalls, 2)
+        link.ready = true
+        XCTAssertTrue(shortcut(true))
+        let attempt = try XCTUnwrap(link.pending)
+        XCTAssertFalse(attempt(true))
+        link.ready = false
+        XCTAssertFalse(attempt(true))
+        XCTAssertEqual(link.fallbackCalls, 2)
+        XCTAssertEqual(surface.sent.last, "terminal-paste")
+        XCTAssertEqual(surface.sent.count, 3)
+        // A subsequent gesture can choose a new route. Never retry the SSH write.
+        surface.canSend = true
+        XCTAssertTrue(shortcut(true))
+        XCTAssertEqual(link.fallbackCalls, 3)
+        model.sunshinePaste = false
+        XCTAssertFalse(shortcut(true))
+        XCTAssertNil(model.pasteNotice)
+        XCTAssertEqual(surface.sent.count, 4)
+        model.disconnect()
+        await model.operation?.value
+    }
+
+    func testSunshineDeliveryGuardsProfileSessionReadinessAndRepeats() async throws {
+        let host = try studio()
+        let stream = TestStream()
+        let surface = TestSurface(stream)
+        let hosts = TestHosts(requests: [stream.prepare(.success)])
+        let link = TestClipboard()
+        let model = SessionModel(client: hosts, clipboard: link) { surface }
+        await model.refreshPairing(for: host)
+        model.connect(host)
+        await model.operation?.value
+        let shortcut = try XCTUnwrap(surface.onClipboardShortcut)
+        var pending: (@MainActor (String) -> Bool)?
+        link.onPaste = { pending = $0; return "Confirm" }
+        XCTAssertTrue(shortcut(true))
+        XCTAssertEqual(model.pasteNotice?.message, "Confirm")
+        model.releaseInput()
+        XCTAssertNil(model.pasteNotice)
+        model.captureInput()
+        XCTAssertFalse(try XCTUnwrap(pending)("old capture"))
+        XCTAssertTrue(shortcut(true))
+        model.terminal = true
+        XCTAssertFalse(try XCTUnwrap(pending)("old profile"))
+        model.enableClipboard(user: "studio")
+        XCTAssertTrue(shortcut(true))
+        link.ready = true
+        XCTAssertFalse(try XCTUnwrap(pending)("old route"))
+        model.disableClipboard()
+        XCTAssertTrue(shortcut(true))
+        let queued = try XCTUnwrap(pending)
+        XCTAssertTrue(queued("once"))
+        XCTAssertFalse(queued("again"))
+        XCTAssertTrue(shortcut(true))
+        model.disconnect()
+        await model.operation?.value
+        XCTAssertFalse(try XCTUnwrap(pending)("ended"))
+        XCTAssertEqual(surface.sent, ["sunshine-once"])
+    }
+
+    func testDirectionIndicatorSeparatesDisabledConnectingUnavailableAndReady() {
+        let off = ClipboardAvailability(enabled: false, ready: false, busy: false, status: "", sunshinePaste: true)
+        XCTAssertTrue(off.canSend)
+        XCTAssertFalse(off.issue)
+        XCTAssertTrue(off.help.contains("Sunshine"))
+        XCTAssertTrue(off.help.contains("Requires SSH"))
+        let connecting = ClipboardAvailability(enabled: true, ready: false, busy: true, status: "Waiting", sunshinePaste: true)
+        XCTAssertFalse(connecting.issue)
+        let failed = ClipboardAvailability(enabled: true, ready: false, busy: false, status: "Check SSH", sunshinePaste: true)
+        XCTAssertTrue(failed.issue)
+        XCTAssertTrue(failed.canSend)
+        XCTAssertTrue(failed.help.contains("Check SSH"))
+        let disabled = ClipboardAvailability(enabled: false, ready: false, busy: false, status: "", sunshinePaste: false)
+        XCTAssertFalse(disabled.canSend)
+        let ready = ClipboardAvailability(enabled: true, ready: true, busy: false, status: "X11", sunshinePaste: false)
+        XCTAssertTrue(ready.canSend)
+        XCTAssertEqual(ready.inbound, ready.outbound)
     }
 }
