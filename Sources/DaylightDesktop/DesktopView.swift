@@ -22,6 +22,10 @@ public final class DesktopView: NSView, Sendable {
 
     public override var isFlipped: Bool { true }
     public override var acceptsFirstResponder: Bool { inputEnabled }
+    /// Display-only sharpening. Zero bypasses the filter.
+    public var sharpening: Double = 0 {
+        didSet { sharpening = VideoPresenter.clampedSharpening(sharpening) }
+    }
     public var terminalProfile = false {
         didSet { if oldValue != terminalProfile { remote.cancelPaste() } }
     }
@@ -98,7 +102,7 @@ public final class DesktopView: NSView, Sendable {
             picture = frame.size
             resizeVideo()
         }
-        presenter?.present(frame)
+        presenter?.present(frame, sharpening: sharpening)
     }
 
     public override func layout() {
