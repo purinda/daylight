@@ -3,7 +3,7 @@
 </h1>
 
 <p align="center">
-  <a href="https://github.com/purinda/daylight/releases/tag/v1.2.0"><img src="https://img.shields.io/badge/release-v1.2.0-117D87?logo=github&amp;logoColor=white" alt="Release 1.2.0"></a>
+  <a href="https://github.com/purinda/daylight/releases/tag/v1.2.1"><img src="https://img.shields.io/badge/release-v1.2.1-117D87?logo=github&amp;logoColor=white" alt="Release 1.2.1"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-176FA4?logo=apple&amp;logoColor=white" alt="macOS 14 or later">
   <img src="https://img.shields.io/badge/Apple%20silicon-arm64-245B73" alt="Apple silicon, arm64">
   <a href="https://github.com/SunshineStream/Sunshine"><img src="https://img.shields.io/badge/host-Sunshine-CC603C" alt="Host running Sunshine"></a>
@@ -16,19 +16,19 @@
 </p>
 
 <h3 align="center">
-  <a href="https://github.com/purinda/daylight/releases/download/v1.2.0/Daylight-1.2.0-arm64.zip"><ins>Download Daylight 1.2.0</ins></a>
+  <a href="https://github.com/purinda/daylight/releases/download/v1.2.1/Daylight-1.2.1-arm64.zip"><ins>Download Daylight 1.2.1</ins></a>
   &nbsp;·&nbsp; <a href="#get-started"><ins>Get started →</ins></a>
 </h3>
 
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/controls.jpg">
-    <img src="docs/screenshots/daylight.png" alt="Daylight opens a saved computer, displays a remote text editor, reveals the session toolbar and shows two-way clipboard settings." width="100%">
+    <img src="docs/screenshots/daylight.png" alt="An earlier Daylight build opens a saved computer, displays a remote text editor, reveals the previous session toolbar and shows two-way clipboard settings." width="100%">
   </picture>
 </p>
 
 <p align="center">
-  <sub>15-second tour · Native Daylight screens with sample computers and a simulated remote desktop</sub><br>
+  <sub>15-second tour and screenshots from an earlier build · Sample computers and a simulated desktop with the previous toolbar</sub><br>
   <a href="docs/screenshots/discover.jpg">Discovery</a> ·
   <a href="docs/screenshots/computers.jpg">Computers</a> ·
   <a href="docs/screenshots/desktop.jpg">Desktop</a> ·
@@ -46,14 +46,14 @@ for [two-way clipboard sharing](#shared-clipboard).
 
 1. Start Sunshine on the remote computer. On an Apple silicon Mac running
    macOS 14 or later,
-   [download the ZIP](https://github.com/purinda/daylight/releases/download/v1.2.0/Daylight-1.2.0-arm64.zip).
+   [download the ZIP](https://github.com/purinda/daylight/releases/download/v1.2.1/Daylight-1.2.1-arm64.zip).
 2. Quit any earlier copy, unzip the download and open **Daylight**. The app
    is signed locally and has not been notarized, so macOS may show a warning.
 3. [Add your computer](#add-a-computer) and [pair with Sunshine](#pair-and-test-a-desktop).
    If you're upgrading, select your saved computer and click **Connect**.
 
-[Release notes](https://github.com/purinda/daylight/releases/tag/v1.2.0) ·
-[SHA-256 checksum](https://github.com/purinda/daylight/releases/download/v1.2.0/Daylight-1.2.0-arm64.zip.sha256) ·
+[Release notes](https://github.com/purinda/daylight/releases/tag/v1.2.1) ·
+[SHA-256 checksum](https://github.com/purinda/daylight/releases/download/v1.2.1/Daylight-1.2.1-arm64.zip.sha256) ·
 [Build from source](#build-and-open) · [Test results](docs/roadmap.md#validation-results)
 
 ## Build and open
@@ -64,7 +64,7 @@ Run from the project root with the Xcode toolchain selected for this shell.
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 ./Scripts/build-app.sh
-open build/1.2.0/Daylight.app
+open build/1.2.1/Daylight.app
 ```
 
 The first build uses [the dependency script](Scripts/prepare-dependencies.sh)
@@ -112,12 +112,12 @@ addresses never silently replace entries.
    paired computer and launch or resume Desktop. If another application
    is running, finish it in Sunshine first.
 4. Type in a blank document on the remote desktop, move the pointer,
-   scroll and check stereo playback. Click the handle at the top centre to
-   show session controls. Drag it to move the window. In **1.2.0**, hovering
-   near the top edge also opens the bar. In **unreleased builds**, rest the
-   pointer on the handle for half a second to open the compact controls.
-   The rest of the edge stays available for resizing remote windows.
-   Resizing follows the shape of the received video.
+   scroll and check stereo playback. Rest the pointer on the handle at the
+   top centre for half a second or click it to open the controls immediately.
+   The rest of the top edge stays available for resizing remote windows.
+   Drag the handle to move the Daylight window outside fullscreen.
+   In narrow windows, use **…** for more controls.
+   The Daylight window keeps the video’s aspect ratio when resized.
    Fullscreen fits the whole picture, adding black bars if needed.
 5. The keyboard menu selects **Editor** for Ctrl shortcuts or
    **Terminal** for Ctrl+Shift+C/V. Physical Ctrl+C can interrupt a process.
@@ -136,7 +136,7 @@ Mac. To revoke access, remove the Mac from Sunshine’s paired devices.
 
 ## Sharper desktop text
 
-Daylight 1.2.0 saves picture settings for each computer. Select a computer
+Daylight saves picture settings for each computer. Select a computer
 and click the size beside **Picture**.
 
 - Choose **1440p** or **4K** at 60 fps, use **Match Mac Display** for the

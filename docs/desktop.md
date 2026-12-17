@@ -40,7 +40,7 @@ send both the composing keystrokes and the committed text.
 
 ## Picture settings
 
-In Daylight 1.2.0, select a saved computer and click the size next to **Picture**.
+Select a saved computer and click the size next to **Picture**.
 The summary shows the requested pixels, frame rate and video budget.
 Daylight remembers the resolution, bitrate choice, codec preference and
 sharpening for that computer. **Forget Computer** clears them.
@@ -102,9 +102,10 @@ Windowed resizing locks to the decoded picture once known.
 The window adjusts to changes in aspect ratio and available display space.
 Fullscreen fits the entire picture with black bars as needed.
 
-**Session controls in unreleased builds.** Click the light tab at the top
-centre or rest the pointer on it for half a second. The tab pulls down and
-buttons appear on either side. Moving away early cancels the reveal.
+**Session controls.** Rest the pointer on the light tab at the top centre
+for half a second, or click it to open the controls immediately. The tab
+pulls down and buttons appear on either side. Moving away early cancels
+the reveal.
 You can resize a remote window along the rest of the top edge and drag
 across the tab without opening the controls. Drag the tab itself to move
 the Daylight window when outside fullscreen.
@@ -113,8 +114,7 @@ On narrow windows, use **…** for the keyboard profile, input, statistics,
 fullscreen and disconnect. Menus and panels keep the controls open.
 After you leave the controls and close any panels, they hide after 450 ms.
 Reduce Motion skips the animation. Video size and position stay the same.
-Daylight **1.2.0** still shows a full-width bar when you approach the top
-edge. The macOS menu bar may also appear.
+In fullscreen, moving to the top edge can still reveal the macOS menu bar.
 
 After fullscreen exit, Daylight reapplies the current
 video aspect ratio or restores the picker’s geometry if the session ended.

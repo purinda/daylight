@@ -4,6 +4,18 @@
 
 ## Validation results
 
+### Daylight 1.2.1
+
+On 17 December 2026, all 250 Swift tests passed in both debug and release
+builds on Apple silicon. All 18 Python tests for the Linux helper passed.
+
+Tests with hidden macOS windows and simulated pointer events covered the
+half-second hover, immediate click and auto-hide timing. They checked that
+dragging across the handle leaves the controls closed and that the rest of
+the top edge stays available to the remote desktop. Local fixtures covered
+windowed and simulated fullscreen sessions, including a narrow window.
+Live resizing over a Sunshine connection remains unverified for this release.
+
 ### Daylight 1.2.0
 
 All 240 Swift tests passed in both debug and release builds. All 18 Linux

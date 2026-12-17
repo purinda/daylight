@@ -5,11 +5,10 @@
 Daylight supports Mac text input through Sunshine by default.
 Two-way clipboard access requires a Linux host. Enable SSH once per
 computer or just for the current stream.
-Click the top-centre handle to reveal the session controls. In unreleased
-builds, you can also rest the pointer on the handle for half a second.
-The clipboard button appears to its left. In Daylight 1.2.0, hovering
-anywhere along the top edge opens the full-width bar.
-Hover over the clipboard icon for status or click to change settings.
+
+Click the top-centre handle or rest the pointer on it for half a second.
+The **Clipboard** button appears to the left of the handle, even in narrow
+windows. Hover over it for status or click to change settings.
 
 | Current state | ⌘C in Daylight | ⌘V in Daylight |
 | --- | --- | --- |
