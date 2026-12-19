@@ -162,3 +162,9 @@ loopback baseline, not a LAN latency guarantee. The per-run median input
 time ranged from 2.2 to 3.7 ms. Clipboard medians ranged from 12 to 19 ms,
 with the slowest samples reaching 42–52 ms. Investigate how much bulk data
 is queued ahead of clipboard frames before setting a performance target.
+
+## 00:09 AEDT · Storage limits
+
+All 11 native file tests passed. The new preallocation checks inject a
+full-disk error and a short reservation. Both paths deny the transfer and
+remove only their own incomplete file. No disk was filled for testing.

@@ -130,6 +130,38 @@ final class SharedFileTests: XCTestCase {
         XCTAssertEqual(try contents(root), ["saved"])
     }
 
+    func testInsufficientStorageRejectsTransferAndRemovesOnlyItsOwnStagingFile() throws {
+        let root = try directory()
+        let target = root.appending(path: "incoming")
+        let saved = root.appending(path: "saved")
+        let sibling = root.appending(path: ".daylight-unrelated.partial")
+        try Data([7]).write(to: saved)
+        try Data([8]).write(to: sibling)
+        let original = try contents(root)
+
+        for partial in [false, true] {
+            var attempts = 0
+            XCTAssertThrowsError(try SharedFileDestination(url: target, size: 8192) { descriptor, length in
+                attempts += 1
+                XCTAssertEqual(length, 8192)
+                let added = try self.contents(root).filter { !original.contains($0) }
+                XCTAssertEqual(added.count, 1)
+                XCTAssertTrue(added.first?.hasSuffix(".partial") == true)
+                var info = stat()
+                XCTAssertEqual(fstat(descriptor, &info), 0)
+                XCTAssertEqual(info.st_size, 0)
+                if partial { return 4096 }
+                throw POSIXError(.ENOSPC)
+            }) {
+                XCTAssertEqual(($0 as? POSIXError)?.code, .ENOSPC)
+            }
+            XCTAssertEqual(attempts, 1)
+            XCTAssertEqual(try contents(root), original)
+            XCTAssertEqual(try Data(contentsOf: saved), Data([7]))
+            XCTAssertEqual(try Data(contentsOf: sibling), Data([8]))
+        }
+    }
+
     func testInvalidChunksShortTransfersCancelAndDeinitCleanUp() throws {
         let root = try directory()
         let url = root.appending(path: "never-published")

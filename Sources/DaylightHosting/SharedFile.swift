@@ -180,14 +180,23 @@ final class SharedFileDestination {
     private var offset: UInt64 = 0
     private var syncedOffset: UInt64?
 
-    init(url: URL, size: UInt64) throws {
+    private static func reserve(_ descriptor: Int32, length: off_t) throws -> off_t {
+        var storage = fstore_t(fst_flags: UInt32(F_ALLOCATEALL), fst_posmode: F_PEOFPOSMODE,
+                               fst_offset: 0, fst_length: length, fst_bytesalloc: 0)
+        guard fcntl(descriptor, F_PREALLOCATE, &storage) == 0 else { throw ioError() }
+        return storage.fst_bytesalloc
+    }
+
+    convenience init(url: URL, size: UInt64) throws {
+        try self.init(url: url, size: size, reserve: Self.reserve)
+    }
+
+    init(url: URL, size: UInt64, reserve: (Int32, off_t) throws -> off_t) throws {
         guard size <= maxFileSize else { throw SharedFileError.tooLarge }
         let target = try SelectedFile(url: url, receiving: true)
         if size > 0 {
-            var storage = fstore_t(fst_flags: UInt32(F_ALLOCATEALL), fst_posmode: F_PEOFPOSMODE,
-                                   fst_offset: 0, fst_length: off_t(size), fst_bytesalloc: 0)
-            guard fcntl(target.descriptor, F_PREALLOCATE, &storage) == 0 else { throw ioError() }
-            guard storage.fst_bytesalloc >= off_t(size) else { throw POSIXError(.ENOSPC) }
+            let allocated = try reserve(target.descriptor, off_t(size))
+            guard allocated >= off_t(size) else { throw POSIXError(.ENOSPC) }
         }
         self.version = try target.metadata()
         self.file = target

@@ -42,7 +42,8 @@ service starts as part of this milestone.
 - [x] Bind an encrypted extension to one verified controller and stream. Test expiry, ticket reuse, wrong identities, protocol confusion and a stream without extensions.
 - [x] Connect both clipboard directions to a pasteboard adapter. Test consent, change counts and sensitive types using isolated pasteboards.
 - [x] Connect file offers to explicit URLs, bounded queues and private staging. Verify no overwrite, source changes, cancellation, receiver acknowledgement and cleanup.
-- [ ] Exercise insufficient storage and a stock Moonlight client without extensions.
+- [x] Inject full-disk and partial-reservation failures. Verify staging cleanup and preservation of other files.
+- [ ] Exercise a stock Moonlight client without extensions.
 - [x] Run two Daylight endpoints under load. Measure input and clipboard latency while transferring a large file in each direction.
 - [ ] Reduce clipboard delay under load and repeat the measurements across a real network.
 
