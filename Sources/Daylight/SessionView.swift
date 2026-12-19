@@ -49,7 +49,7 @@ struct SessionView: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                if let link = session.clipboard as? SharedClipboard, session.phase == .playing {
+                if !desktop.macHost, let link = session.clipboard as? SharedClipboard, session.phase == .playing {
                     ClipboardStatus(link: link, session: session)
                         .padding(.bottom, session.captured ? 26 : 85)
                 }

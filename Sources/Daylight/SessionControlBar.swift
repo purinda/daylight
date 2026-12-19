@@ -90,7 +90,12 @@ struct SessionControlBar: View {
         HStack(spacing: 0) {
             HStack(spacing: 0) {
                 if !layout.narrow { keyboardProfile }
-                if let link = session.clipboard as? SharedClipboard {
+#if arch(arm64)
+                if let sharing = session.sharing {
+                    NativeSharingControls(sharing: sharing, session: session, host: host, controls: controls)
+                }
+#endif
+                if session.surface?.macHost != true, let link = session.clipboard as? SharedClipboard {
                     ClipboardControls(link: link, session: session, host: host, controls: controls)
                 }
                 if !layout.narrow {

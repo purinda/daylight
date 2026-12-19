@@ -1,4 +1,7 @@
 import DaylightClipboard
+#if arch(arm64)
+import DaylightHosting
+#endif
 import SwiftUI
 
 /// A transport issue does not mean both directions are unavailable.
@@ -21,19 +24,22 @@ struct ClipboardAvailability {
 }
 
 struct ClipboardGlyph: View {
-    let state: ClipboardAvailability
+    let canSend: Bool
+    let canReceive: Bool
+    let busy: Bool
+    let issue: Bool
 
     var body: some View {
         HStack(spacing: 2) {
             Image(systemName: "clipboard").font(.system(size: 14, weight: .medium))
             VStack(spacing: 0) {
-                arrow(active: state.canSend)
-                arrow(active: state.ready).scaleEffect(x: -1, y: 1)
+                arrow(active: canSend)
+                arrow(active: canReceive).scaleEffect(x: -1, y: 1)
             }
-            if state.issue {
+            if issue {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 10)).foregroundStyle(.orange)
-            } else if state.busy && !state.ready {
+            } else if busy {
                 Image(systemName: "clock").font(.system(size: 10))
             }
         }
@@ -60,6 +66,41 @@ struct ClipboardGlyph: View {
     }
 }
 
+#if arch(arm64)
+@MainActor
+struct NativeSharingControls: View {
+    @ObservedObject var sharing: ClientSharing
+    let session: SessionModel
+    let host: SavedComputer
+    let controls: StreamControls
+    @State private var showing = false
+
+    var body: some View {
+        Button {
+            session.releaseInput()
+            controls.hold(.popover, true)
+            showing = true
+        } label: {
+            ClipboardGlyph(canSend: sharing.canSend, canReceive: sharing.canReceive,
+                           busy: sharing.state == .connecting, issue: sharing.state == .unavailable)
+        }
+        .buttonStyle(StreamButtonStyle(active: showing))
+        .help(sharing.summary)
+        .accessibilityLabel("Clipboard & Files")
+        .accessibilityValue(sharing.summary)
+        .popover(isPresented: $showing, arrowEdge: .bottom) {
+            ClientSharingPanel(sharing: sharing, host: host.name, window: (session.surface as? NSView)?.window) {
+                showing = false
+            }
+            .presentationBackground(PanelStyle.background)
+        }
+        .onChange(of: showing) { _, visible in
+            if !visible { controls.hold(.popover, false) }
+        }
+    }
+}
+#endif
+
 @MainActor
 struct ClipboardControls: View {
     @ObservedObject var link: SharedClipboard
@@ -79,7 +120,8 @@ struct ClipboardControls: View {
             username = session.clipboardUser ?? saved?.user ?? NSUserName()
             showing = true
         } label: {
-            ClipboardGlyph(state: state)
+            ClipboardGlyph(canSend: state.canSend, canReceive: state.ready,
+                           busy: state.busy && !state.ready, issue: state.issue)
         }
         .buttonStyle(StreamButtonStyle(active: showing))
         .help(state.help)

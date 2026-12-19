@@ -62,8 +62,14 @@ private final class ApplicationSurface: SessionSurface {
 
 @MainActor
 final class ApplicationSessionTests: LoopbackTestCase {
+    private func renderSharing(_ sharing: ClientSharing, _ name: String) throws {
+        let panel = ClientSharingPanel(sharing: sharing, host: "Harbor", window: nil) {}
+        try renderHostView(panel, named: name, width: 362, maxHeight: 500)
+    }
+
     func testSharingCanRetryAnUnavailableInvitationAndCancelWhileWaiting() async throws {
         let sharing = ClientSharing()
+        try renderSharing(sharing, "10-client-joining")
         var requests = 0
         sharing.start {
             requests += 1
@@ -73,6 +79,7 @@ final class ApplicationSessionTests: LoopbackTestCase {
             return nil
         }
         try await waitUntil { sharing.state == .unavailable }
+        try renderSharing(sharing, "10-client-retry")
         XCTAssertFalse(sharing.canSend)
         XCTAssertFalse(sharing.canReceive)
         sharing.retry()
@@ -83,6 +90,7 @@ final class ApplicationSessionTests: LoopbackTestCase {
         sharing.retry()
         XCTAssertEqual(requests, 2)
         XCTAssertEqual(sharing.state, .ended)
+        try renderSharing(sharing, "10-client-ended")
     }
 
     func testAutomaticSharingOnRealAppStreamWithPrivateClipboardsAndDownloads() async throws {
@@ -131,6 +139,7 @@ final class ApplicationSessionTests: LoopbackTestCase {
             XCTAssertEqual(localBoard.changeCount, initial)
             XCTAssertEqual(remoteBoard.changeCount, previous)
             if grants == all {
+                try renderSharing(sharing, "10-client-sharing")
                 let clientChange = try localBoard.write("Mac → Mac ☀️", ifUnchanged: initial)
                 try await fixture.wait { fixture.clipboard.string(forType: .string) == "Mac → Mac ☀️" }
                 let hostChange = try remoteBoard.write("Return\ntext", ifUnchanged: remoteBoard.changeCount)
@@ -147,9 +156,11 @@ final class ApplicationSessionTests: LoopbackTestCase {
                     XCTAssertEqual(try Data(contentsOf: to.appending(path: "Daylight/Sample.txt")), content)
                 }
                 XCTAssertEqual(remoteBoard.changeCount, hostChange)
+                try renderSharing(sharing, "11-client-delivered")
                 sharing.stop()
                 try await fixture.wait { host.sharing.permissions.isEmpty }
             } else if !grants.isEmpty {
+                try renderSharing(sharing, "10-client-limited")
                 XCTAssertEqual(sharing.model.permissions, [.sendText])
                 XCTAssertTrue(sharing.canSend)
                 XCTAssertFalse(sharing.canReceive)
@@ -157,6 +168,8 @@ final class ApplicationSessionTests: LoopbackTestCase {
                 workspace.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
                 XCTAssertEqual(sharing.state, .ended)
                 XCTAssertTrue(sharing.model.permissions.isEmpty)
+            } else {
+                try renderSharing(sharing, "10-client-denied")
             }
             XCTAssertEqual(app.phase, .playing)
             app.disconnect()
