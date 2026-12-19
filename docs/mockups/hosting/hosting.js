@@ -137,16 +137,12 @@ function waitingDetails() {
     ${approved ? button('Cancel Approval','cancelApproval','btn large push') :
        host.paired ? button('Allow Session…','access','primary large push') : '<small class="push">Waiting for a pairing request…</small>'}</footer>`;
 }
-function direction(key) {
-  const send = host.grants['send' + key], receive = host.grants['receive' + key];
-  return send && receive ? 'Both directions' : send ? 'Send only' : receive ? 'Receive only' : 'Off';
-}
 function liveDetails() {
   const {sendText,sendFile} = host.grants;
   return `<section class="options sharing">
     ${row('laptop', device(), escapeHTML(sampleDeviceIP()))}
-    ${row('clipboard','Clipboard', direction('Text') + (sendText ? button('Send Text…','sendText','btn') : ''))}
-    ${row('folder','Files', direction('File') + (sendFile ? button('Send File…','sendFile','btn') : ''))}
+    ${row('clipboard','Clipboard', sharingDirection(host.grants,'Text') + (sendText ? button('Send Text…','sendText','btn') : ''))}
+    ${row('folder','Files', sharingDirection(host.grants,'File') + (sendFile ? button('Send File…','sendFile','btn') : ''))}
     <div id="transfer"></div></section>
     <footer class="foot">${button('Stop Hosting','stopHosting','btn large')}
     ${button('Session Details…','details','btn push')}${button('End Session','endSession','danger large')}</footer>`;
@@ -253,11 +249,6 @@ function verifyPIN() {
     showHost();
   });
 }
-function permissionRow(iconName, label, key) {
-  return `<div class="grant-row"><span class="label">${icon(iconName)}${label}</span>
-    <input type="checkbox" id="send${key}" aria-label="Send ${label} to Orchid">
-    <input type="checkbox" id="receive${key}" aria-label="Receive ${label} from Orchid"></div>`;
-}
 function accessPrompt() {
   if (!host.paired || host.phase !== 'waiting') return;
   modal('Allow a Session', `<div class="identity">${icon('laptop',32)}
@@ -268,8 +259,7 @@ function accessPrompt() {
       ${toggle('input','Keyboard and mouse')}</label>
     <label class="spread"><span class="label">${icon('speaker')}System audio</span>${toggle('sound','System audio')}</label>
     <div class="section">${host.moonlight ? '<p>Clipboard and file sharing require Daylight on both devices.</p>' :
-      `<div class="grant-row grant-head"><b>Sharing</b><span>Mac → Orchid</span><span>Orchid → Mac</span></div>
-        ${permissionRow('clipboard','Clipboard','Text')}${permissionRow('folder','Files','File')}
+      `${sharingPermissions('Orchid')}
         <small>Each transfer needs confirmation. No clipboard history is shared.</small>`}</div>`,
     '<small>Valid for one connection within 60 seconds.</small>' +
     button('Cancel','cancel','btn') + button('Allow Once','approve','primary'), 'access');
@@ -306,8 +296,8 @@ function details() {
     ${row('display','Display',displayName())}
     ${row('keyboard','Keyboard and mouse',g.input ? 'On' : 'Off')}
     ${row('speaker','System audio',g.sound ? 'On' : 'Off')}
-    ${row('clipboard','Clipboard',direction('Text'))}
-    ${row('folder','Files',direction('File'))}
+    ${row('clipboard','Clipboard',sharingDirection(host.grants,'Text'))}
+    ${row('folder','Files',sharingDirection(host.grants,'File'))}
     <small>End the session to change permissions. Stopping sharing leaves the desktop connected.</small>`,
     (permissionNames.slice(2).some(key => g[key]) ? button('Stop Sharing','stopSharing','btn') : '') +
     button('Done','cancel','primary'));
@@ -363,45 +353,20 @@ sheet.addEventListener('close', () => {
   if (!sheet.open && host.phase === 'pairing' && hostVisible()) actions.decline();
 });
 
-// Clipboard contents and file names are fixed examples, never read from macOS.
-const sampleFiles = {
-  incoming: {name:'Trail guide.pdf', size:'18.4 MB', folder:'Downloads'},
-  outgoing: {name:'Lake study.png', size:'6.2 MB', folder:'Pictures'}
-};
 const mayShare = key => active() && host.grants[key];
 function clipboardRequest(incoming) {
-  if (!mayShare(incoming ? 'receiveText' : 'sendText')) return;
-  modal(incoming ? 'Copy Text from Orchid?' : 'Send Text to Orchid?',
-    `<p>${incoming ? 'Replace the text on this Mac’s clipboard with the text offered by Orchid.' :
-      'Share the current clipboard text with Orchid once. Check it for sensitive information first.'}</p>
-      <div class="text-sample">${incoming ? 'Meet at the trailhead at 8 am.' : 'Lake walk · Saturday morning'}</div>`,
-    button(incoming ? 'Decline' : 'Cancel','cancel','btn') +
-    button(incoming ? 'Copy to Mac' : 'Send Text','shareText','primary'));
-  actions.shareText = () => {
-    sheet.close();
-    if (mayShare(incoming ? 'receiveText' : 'sendText')) notice(incoming ? 'Copied text from Orchid' : 'Text sent to Orchid');
-  };
+  const key = incoming ? 'receiveText' : 'sendText';
+  if (!mayShare(key)) return;
+  reviewText('Orchid', incoming, incoming ? sampleText.incoming : sampleText.outgoing, () => {
+    if (mayShare(key)) notice(incoming ? 'Copied text from Orchid' : 'Text sent to Orchid');
+  });
 }
 function fileRequest(incoming) {
-  if (!mayShare(incoming ? 'receiveFile' : 'sendFile')) return;
-  const file = incoming ? sampleFiles.incoming : sampleFiles.outgoing;
-  const options = incoming ? choice('destination','Save to',[['Downloads','Downloads'],['Desktop','Desktop'],['Documents','Documents']],file.folder) :
-    choice('selectedFile','Choose a file',[[file.name,file.name],['Colours.txt','Colours.txt']],file.name);
-  modal(incoming ? 'Receive a File from Orchid?' : 'Send a File to Orchid',
-    `<div class="identity">${icon('file',32)}<div><strong id="fileName">${file.name}</strong><p id="fileSize">${file.size}</p></div></div>
-    <label class="spread">${incoming ? 'Save to' : 'File'}${options}</label>
-    <p>${incoming ? 'Save only if you recognise this file. Existing files won’t be overwritten.' :
-      'Orchid must accept this file before the transfer starts.'}</p>`,
-    button(incoming ? 'Decline' : 'Cancel','cancel','btn') + button(incoming ? 'Save' : 'Send','transfer','primary'));
-  if (!incoming) $('#selectedFile').onchange = e => {
-    $('#fileName').textContent = e.target.value;
-    $('#fileSize').textContent = e.target.value === file.name ? file.size : '2 KB';
-  };
-  actions.transfer = () => {
-    const transfer = {name:$('#fileName').textContent, folder:$('#destination')?.value, incoming};
-    sheet.close();
-    beginTransfer(transfer);
-  };
+  const key = incoming ? 'receiveFile' : 'sendFile';
+  if (!mayShare(key)) return;
+  reviewFile('Orchid', incoming, incoming ? sampleFiles.incoming : sampleFiles.outgoing, transfer => {
+    if (mayShare(key)) beginTransfer(transfer);
+  });
 }
 function clearTransfers() {
   for (const t of Object.values(host.transfers)) clearInterval(t.timer);
