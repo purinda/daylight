@@ -1443,3 +1443,22 @@ All 23 related tests passed per build.
 Next check the final sharing acknowledgement. The current host exposes
 its session as soon as Rust accepts the ticket. A pending grant reply
 might occupy the pipe's only write slot or escape the setup timeout.
+
+## 05:39 AEDT · Keep sharing private until its grant reply completes
+
+Held the host's write completion after the test client received the
+real grant bytes. The old host exposed the channel while its only send
+slot was busy and still exposed it after seven seconds. The binding
+itself had already spent the one-time Rust approval. An initial resume
+assertion also ran after its fixture stopped the replacement stream.
+Moved that check inside the live interval.
+
+The gate keeps the binding private until the grant reply completes.
+The same five-second deadline covers the hello and the reply. The
+ordinary clipboard and file payloads use their existing transport.
+The first client copy sent before confirmation arrived when reading
+started. Both directions then delivered text and files larger than
+the credit window. Expiry and failed writes kept desktop input alive
+without restoring the spent grant. Completing an old write after
+resume could not publish the previous channel.
+All 39 related tests passed in debug and release.

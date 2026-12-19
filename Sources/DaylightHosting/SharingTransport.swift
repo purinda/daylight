@@ -311,6 +311,10 @@ final class SharingPipe: SharingChannel, @unchecked Sendable {
     }
 
     func send(_ frame: Data, completion: @escaping (Bool) -> Void) {
+        send(frame, using: HostNetwork.write, completion: completion)
+    }
+
+    func send(_ frame: Data, using write: HostNetwork.Write, completion: @escaping (Bool) -> Void) {
         guard (1...Self.maximumFrame).contains(frame.count) else {
             stop()
             return queue.async { completion(false) }
@@ -323,15 +327,15 @@ final class SharingPipe: SharingChannel, @unchecked Sendable {
         guard admitted else { return queue.async { completion(false) } }
         var message = withUnsafeBytes(of: UInt32(frame.count).bigEndian) { Data($0) }
         message.append(frame)
-        connection.send(content: message, completion: .contentProcessed { [weak self] error in
+        write(connection, message) { [weak self] delivered in
             guard let self else { return }
-            if error != nil { return self.stop() }
+            guard delivered else { return self.stop() }
             let done = self.lock.withLock {
                 defer { self.sending = nil }
                 return self.sending
             }
             done?(true)
-        })
+        }
     }
 
     func receive(_ completion: @escaping (Data?) -> Void) {

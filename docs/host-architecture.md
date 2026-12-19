@@ -539,8 +539,16 @@ effect. Separate control and bulk queues so a file cannot stall input,
 video or paste. Bound frame lengths before allocating. Close the extension
 on malformed framing without taking down the desktop.
 
-Once Rust accepts the binding, the ticket issuer clears the stream's
-unused authorization. If the client drops the channel or the host ends
+The five-second deadline after TLS admission covers the client hello
+and the host grant reply together. Rust spends the authorization when
+the binding succeeds. The host exposes the session only after the grant
+reply finishes writing. That keeps its single write slot free for the
+first copy or file offer. The client may receive the grant sooner. Its
+first message waits on the ordered connection until the host starts
+reading. A failed or stalled reply closes the channel. A late completion
+cannot publish a previous binding after a desktop resume.
+
+If the client drops the channel or the host ends
 sharing, both endpoints discard unfinished files and block outstanding
 clipboard decisions. The host removes the closed session handle. The
 paired identity, media and input remain active. Getting another ticket

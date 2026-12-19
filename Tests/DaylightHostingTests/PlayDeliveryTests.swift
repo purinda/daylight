@@ -15,7 +15,7 @@ extension HostNetworkTests {
     }
 
     private func checkMissingPlayReply(_ action: StreamReplies.Action) async throws {
-        let replies = StreamReplies([action], rtspStep: 7)
+        let replies = StreamReplies([action], target: .rtsp(7))
         let runtime = try XCTUnwrap(HostRuntime(store: nil, now: { .now }))
         defer { runtime.stop() }
         let (run, client, endpoint, peer) = try await pair(runtime, replies: replies)
@@ -74,7 +74,7 @@ extension HostNetworkTests {
     }
 
     func testLatePlayReplyFailureAfterMediaAuthenticationKeepsSession() async throws {
-        let replies = StreamReplies([.delayCompletion], rtspStep: 7)
+        let replies = StreamReplies([.delayCompletion], target: .rtsp(7))
         let runtime = try XCTUnwrap(HostRuntime(store: nil, now: { .now }))
         defer { runtime.stop() }
         let (run, client, endpoint, peer) = try await pair(runtime, replies: replies)

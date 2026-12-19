@@ -21,6 +21,13 @@ final class SharingGate {
         }
     }
 
+    // Rust spends the stream grant when it accepts the ticket. The host
+    // cannot send clipboard or file data until its reply frees the pipe.
+    private struct Binding {
+        let session: SharingSession
+        var confirmed = false
+    }
+
     private let queue: DispatchQueue
     private let now: HostRuntime.Clock
     private let host: OpaquePointer
@@ -29,7 +36,11 @@ final class SharingGate {
     private var grants: SharingPermissions = []
     private var owner: Data?
     private var ticket: Ticket?
-    private(set) var session: SharingSession?
+    private var binding: Binding?
+    var session: SharingSession? {
+        guard let binding, binding.confirmed else { return nil }
+        return binding.session
+    }
 
     init(queue: DispatchQueue, network: HostNetwork, host: OpaquePointer, pairing: HostPairing,
          now: @escaping HostRuntime.Clock) {
@@ -51,11 +62,11 @@ final class SharingGate {
     /// No socket is opened until a verified owner asks for sharing.
     func request(for der: Data, version: String?) -> ControlListener.Pending? {
         dispatchPrecondition(condition: .onQueue(queue))
-        guard version == "1", owner == der, pairing.isTrusted(der), session == nil,
+        guard version == "1", owner == der, pairing.isTrusted(der), binding == nil,
               !grants.isEmpty, ticket?.reply == nil else { return nil }
         let next = Ticket()
         return ControlListener.Pending(start: { [weak self] complete in
-            guard let self, self.owner == der, self.session == nil else { return complete(Self.denied) }
+            guard let self, self.owner == der, self.binding == nil else { return complete(Self.denied) }
             if let old = self.ticket { self.retire(old) }
             self.ticket = next
             next.reply = complete
@@ -96,7 +107,7 @@ final class SharingGate {
 
     private func permits(_ der: Data, for current: Ticket) -> Bool {
         guard ticket === current, let deadline = current.deadline, now() < deadline else { return false }
-        return der == owner && session == nil && pairing.isTrusted(der)
+        return der == owner && binding == nil && pairing.isTrusted(der)
     }
 
     private func retire(_ current: Ticket, keeping pipe: SharingPipe? = nil) {
@@ -109,12 +120,16 @@ final class SharingGate {
 
     private func accept(_ der: Data, ticket current: Ticket, pipe: SharingPipe) {
         guard permits(der, for: current) else { return pipe.stop() }
-        queue.asyncAfter(deadline: .now() + 5) { [weak self, weak pipe] in
-            if let pipe, self?.session?.pipe !== pipe { pipe.stop() }
+        // One deadline covers both the client hello and the host grant.
+        let deadline = DispatchTime.now() + .seconds(5)
+        queue.asyncAfter(deadline: deadline) { [weak self, weak pipe] in
+            guard let pipe else { return }
+            guard let binding = self?.binding, binding.session.pipe === pipe else { return pipe.stop() }
+            if !binding.confirmed { binding.session.close() }
         }
         pipe.receive { [weak self, weak pipe, weak current] hello in
             guard let pipe else { return }
-            guard let self, let current, self.permits(der, for: current),
+            guard let self, let current, DispatchTime.now() < deadline, self.permits(der, for: current),
                   let hello, hello.count == 34,
                   hello.first == 1, let remote = hello.dropFirst().first,
                   current.token.withUnsafeBytes({ expected in
@@ -131,11 +146,14 @@ final class SharingGate {
                 self.grants = []
                 let session = SharingSession(queue: self.queue, pipe: pipe, engine: engine, now: self.now) {
                     [weak self] closed in
-                    if self?.session === closed { self?.session = nil }
+                    if self?.binding?.session === closed { self?.binding = nil }
                 }
-                self.session = session
-                pipe.send(Data([1, grants.rawValue])) { [weak session] ok in
-                    if ok { session?.listen() } else { session?.close() }
+                self.binding = Binding(session: session)
+                pipe.send(Data([1, grants.rawValue]), using: self.network.writeReply) { [weak self, weak session] ok in
+                    guard let self, let session, self.binding?.session === session else { return }
+                    guard ok, DispatchTime.now() < deadline, session.pipe.isReady else { return session.close() }
+                    self.binding?.confirmed = true
+                    session.listen()
                 }
             } catch { pipe.stop() }
         }
@@ -145,8 +163,8 @@ final class SharingGate {
         owner = nil
         grants = []
         if let ticket { retire(ticket) }
-        session?.close()
-        session = nil
+        binding?.session.close()
+        binding = nil
     }
 }
 

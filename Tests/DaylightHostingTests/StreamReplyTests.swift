@@ -8,18 +8,20 @@ import os
 @testable import DaylightStream
 
 /// Exercise a real request through the Rust session change. Intercept only
-/// successful launch and resume responses or one encrypted RTSP step.
+/// successful stream announcements, one encrypted RTSP step or the initial
+/// sharing grant. Regular sharing data always uses the real transport.
 struct StreamReplies: Sendable {
     enum Action { case deliver, fail, stall, delayCompletion, loseAfterWrite }
+    enum Target { case announcement, rtsp(UInt8), sharingGrant }
     private let actions: OSAllocatedUnfairLock<[Action]>
     private let delayed = OSAllocatedUnfairLock(initialState: [@Sendable (Bool) -> Void]())
 
-    private let rtspStep: UInt8?
+    private let target: Target
     private let failHTTPAt: UInt8?
 
-    init(_ actions: [Action], rtspStep: UInt8? = nil, failHTTPAt: UInt8? = nil) {
+    init(_ actions: [Action], target: Target = .announcement, failHTTPAt: UInt8? = nil) {
         self.actions = .init(initialState: actions)
-        self.rtspStep = rtspStep
+        self.target = target
         self.failHTTPAt = failHTTPAt
     }
 
@@ -30,8 +32,11 @@ struct StreamReplies: Sendable {
     }
 
     private func matches(_ data: Data) -> Bool {
-        if let rtspStep { return isRTSP(data, step: rtspStep) }
-        return data.range(of: Data("<sessionUrl0>".utf8)) != nil
+        switch target {
+        case .rtsp(let step): isRTSP(data, step: step)
+        case .sharingGrant: data.count == 6 && data.starts(with: [0, 0, 0, 2, 1])
+        case .announcement: data.range(of: Data("<sessionUrl0>".utf8)) != nil
+        }
     }
 
     var write: HostNetwork.Write {
@@ -61,15 +66,19 @@ struct StreamReplies: Sendable {
                 HostNetwork.write(connection, data) { success in
                     XCTAssertTrue(success)
                     // Moonlight reads RTSP until EOF on each connection.
-                    if rtspStep != nil { connection.cancel() }
+                    if case .rtsp = target { connection.cancel() }
                 }
             }
         }
     }
 
     func failOldestWrite() throws {
+        try completeOldestWrite(delivered: false)
+    }
+
+    func completeOldestWrite(delivered: Bool) throws {
         let completion = try XCTUnwrap(delayed.withLock { $0.isEmpty ? nil : $0.removeFirst() })
-        completion(false)
+        completion(delivered)
     }
 }
 
@@ -101,7 +110,7 @@ extension HostNetworkTests {
     func testFailedRTSPRepliesBeforePlayReleaseTheDesktopForFreshApproval() async throws {
         // OPTIONS and ANNOUNCE bound the pre-PLAY part of the handshake.
         for step: UInt8 in [1, 6] {
-            let replies = StreamReplies([.fail], rtspStep: step)
+            let replies = StreamReplies([.fail], target: .rtsp(step))
             let runtime = try XCTUnwrap(HostRuntime(store: nil, now: { .now }))
             defer { runtime.stop() }
             let (run, client, endpoint, peer) = try await pair(runtime, replies: replies)
