@@ -29,7 +29,8 @@ service starts as part of this milestone.
 
 ## 4. Trusted LAN control
 
-- [ ] Provision a stable host identity and Keychain storage separate from client credentials.
+- [x] Implement an independent host identity and Keychain adapter. Verify persistence, revocation and storage failures with generated credentials in memory.
+- [ ] Confirm host Keychain access across restarts and upgrades in a signed Mac build.
 - [x] Bind bounded HTTP and mutual TLS on loopback. Check PIN approval, expiry, throttling and revocation against the real client and protocol tests.
 - [x] Check launch, resume and cancel through the real Daylight client on loopback with the embedded RTSP listener. Reject launch when no endpoint is available.
 - [x] Require one expiring local authorization per paired certificate and launch or resume. Reject reuse by another paired device.

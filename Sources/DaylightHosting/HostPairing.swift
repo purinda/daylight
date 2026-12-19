@@ -43,13 +43,13 @@ final class HostPairing {
     private var step: Step?
     private var deadline: ContinuousClock.Instant?
     private var attempts = [ContinuousClock.Instant]()
-    private var trusted = Set<Data>()
+    private let store: HostIdentityStore?
+    private var record: HostIdentityRecord
 
-    init(credentials: ClientCredentials? = nil,
-         now: @escaping () -> ContinuousClock.Instant = { .now }) throws {
-        // The host gets its own freshly generated key pair. The shared utility
-        // also supports creating an in-memory SecIdentity without a login prompt.
-        let credentials = try credentials ?? ClientCredentials.generate()
+    init(store: HostIdentityStore? = nil, now: @escaping () -> ContinuousClock.Instant = { .now }) throws {
+        self.store = store
+        record = try store?.loadOrCreate() ?? HostIdentityRecord(credentials: .generate(), trusted: [])
+        let credentials = record.credentials
         self.id = credentials.id
         self.identity = try credentials.identity()
         self.certificatePEM = credentials.certificate
@@ -95,7 +95,12 @@ final class HostPairing {
         guard commands.filter({ query[$0] != nil }).count == 1 else { throw Failure.invalid }
         if case let .confirmTLS(client) = current {
             guard peerDER == client.der, query["phrase"] == "pairchallenge" else { throw Failure.denied }
-            trusted.insert(client.der)
+            var proposed = record
+            proposed.trusted.insert(client.der)
+            guard proposed.trusted.count <= HostIdentityRecord.maximumPeers else { throw Failure.denied }
+            // Never report a completed pairing before durable storage accepts it.
+            try store?.save(proposed)
+            record = proposed
             clearPending()
             return ""
         }
@@ -155,11 +160,13 @@ final class HostPairing {
         return isTrusted(der)
     }
 
-    func isTrusted(_ der: Data) -> Bool { trusted.contains(der) }
+    func isTrusted(_ der: Data) -> Bool { record.trusted.contains(der) }
 
-    func revoke(_ der: Data) {
-        trusted.remove(der)
+    func revoke(_ der: Data) throws {
         if step?.client?.der == der { clearPending() }
+        guard record.trusted.remove(der) != nil else { return }
+        // Remove live trust first, including when a locked store rejects the write.
+        try store?.save(record)
     }
 
     func cancelPending(clientID: String) {
@@ -168,7 +175,7 @@ final class HostPairing {
 
     func reset() {
         clearPending()
-        trusted.removeAll()
+        record.trusted.removeAll()
     }
 
     @discardableResult

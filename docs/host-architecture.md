@@ -38,6 +38,25 @@ separate boundary. A name, address, query parameter or local session handle
 can never authenticate a peer. Keep device trust separate from ephemeral
 access to the display, input, clipboard and files.
 
+## Host identity and trust
+
+The host can use a dedicated identity store. A run without one uses fresh
+credentials and forgets paired clients on stop. A configured store saves
+the Mac UUID, host credentials and at most 32 unique paired leaf
+certificates in one bounded, versioned record. It never includes local
+approvals, session keys or sharing permissions. A matching final TLS proof
+must be saved before the server confirms pairing. An invalid or locked
+store prevents listener startup. A failed revocation write ends hosting
+immediately and is retried before the same runtime can listen again.
+This pending retry is in memory. A failed write must be reported and
+resolved before quitting to guarantee the change survives a process exit.
+
+The Mac implementation uses the Data Protection Keychain service
+`app.daylight.mac.host` with a local, unlocked-device-only item and
+no interactive fallback. Real Keychain use needs signed-app verification.
+Loopback tests inject a memory store with generated certificates and
+exercise restart, contention, failed writes and revocation.
+
 ## Moonlight compatibility
 
 1. Use a stable, random host UUID and a Keychain-backed host identity.

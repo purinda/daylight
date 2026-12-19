@@ -12,7 +12,7 @@ struct LoopbackHost: Sendable {
     let approve: @Sendable (String) throws -> Void
     /// Locally authorize the next launch or resume by this paired controller.
     let authorize: @Sendable (Data, HostDesktop, SharingPermissions) throws -> Void
-    let revoke: @Sendable (Data) -> Void
+    let revoke: @Sendable (Data) throws -> Void
     let sharing: @Sendable () -> SharingSession?
 }
 
@@ -21,6 +21,8 @@ struct LoopbackHost: Sendable {
 final class HostRuntime: @unchecked Sendable {
     typealias Clock = @Sendable () -> ContinuousClock.Instant
     private let now: Clock
+    private let store: HostIdentityStore?
+    private var pendingRevocation: Data?
     enum Failure: Error { case unavailable, invalidConfiguration }
     private let queue = DispatchQueue(label: "app.daylight.host.control", qos: .userInitiated)
     private let handle: OpaquePointer
@@ -45,9 +47,9 @@ final class HostRuntime: @unchecked Sendable {
         var transport: HostedStream?
         var waitingForPlay = false
 
-        init(queue: DispatchQueue, generation: UUID, now: @escaping Clock, streaming: Bool,
-             host: OpaquePointer, sharingEnabled: Bool, handle: @escaping ControlListener.Handler) throws {
-            let pairing = try HostPairing(now: now)
+        init(queue: DispatchQueue, generation: UUID, pairing: HostPairing, now: @escaping Clock,
+             streaming: Bool, host: OpaquePointer, sharingEnabled: Bool,
+             handle: @escaping ControlListener.Handler) throws {
             self.generation = generation
             self.pairing = pairing
             sharing = sharingEnabled ? try SharingGate(queue: queue, host: host, pairing: pairing, now: now) : nil
@@ -78,7 +80,8 @@ final class HostRuntime: @unchecked Sendable {
         }
     }
 
-    init?(now: @escaping Clock) {
+    init?(store: HostIdentityStore?, now: @escaping Clock) {
+        self.store = store
         self.now = now
         guard let handle = daylight_host_create() else { return nil }
         self.handle = handle
@@ -113,8 +116,13 @@ final class HostRuntime: @unchecked Sendable {
             guard service == nil, daylight_host_status(handle) == DL_HOST_STOPPED else {
                 throw Failure.unavailable
             }
-            let service = try Service(queue: queue, generation: generation, now: now, streaming: streaming,
-                                      host: handle, sharingEnabled: sharing) { [weak self] path, fields, peer in
+            let pairing = try HostPairing(store: store, now: now)
+            if let pendingRevocation {
+                try pairing.revoke(pendingRevocation)
+                self.pendingRevocation = nil
+            }
+            let service = try Service(queue: queue, generation: generation, pairing: pairing, now: now,
+                                      streaming: streaming, host: handle, sharingEnabled: sharing) { [weak self] path, fields, peer in
                 guard let self, self.service?.generation == generation else { throw CancellationError() }
                 return try self.respond(path: path, fields: fields, peer: peer)
             }
@@ -151,7 +159,8 @@ final class HostRuntime: @unchecked Sendable {
                                                               expires: self.now().advanced(by: .seconds(60)))
                     }
                 }, revoke: { [weak self] der in
-                    self?.revoke(der: der, for: generation)
+                    guard let self else { throw CancellationError() }
+                    try self.revoke(der: der, for: generation)
                 }, sharing: { [weak self] in
                     guard let self else { return nil }
                     return self.queue.sync {
@@ -166,12 +175,19 @@ final class HostRuntime: @unchecked Sendable {
         }
     }
 
-    private func revoke(der: Data, for generation: UUID) {
-        queue.sync {
-            guard let service, service.generation == generation else { return }
+    private func revoke(der: Data, for generation: UUID) throws {
+        try queue.sync {
+            guard let service, service.generation == generation else { throw CancellationError() }
             if service.authorization?.peer == der { service.authorization = nil }
-            service.pairing.revoke(der)
             if daylight_host_revoke(handle, Array(SHA256.hash(data: der))) { service.endStream() }
+            do { try service.pairing.revoke(der) }
+            catch {
+                // Stop immediately and retry before opening any new listener.
+                // Surface the failed write so the operator knows it is not durable.
+                pendingRevocation = der
+                shutdown()
+                throw error
+            }
         }
     }
 

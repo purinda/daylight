@@ -130,3 +130,18 @@ Still unverified are the actual Mac permission prompts, desktop pixels,
 audio output, event delivery, device changes and target-specific keyboard
 shortcuts. Input follows system focus and audio is system-wide. Sharing
 one display does not create an isolated workspace.
+
+## 00:06 AEDT · Remembering paired clients
+
+A second runtime reopened a generated host identity on new ports. The
+original Daylight client authenticated without another PIN. An unused
+desktop grant from the first run did not transfer. A third run refused the
+revoked certificate. Locked, corrupt and unwritable stores failed closed.
+A failed revocation stopped hosting and prevented a new listener until
+the same runtime could retry it. Pending retries do not survive quitting,
+so a failed save must be reported to the operator.
+
+All 15 focused pairing and persistence tests passed in debug and release.
+Tests used a generated memory store. The Keychain adapter stays opt-in and
+has not accessed this Mac’s Keychain. Verify a signed build and signing
+entitlements before product activation.

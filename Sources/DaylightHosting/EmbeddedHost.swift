@@ -16,8 +16,9 @@ public final class EmbeddedHost {
         self.init(workspace: workspace, now: { .now })
     }
 
-    init?(workspace: NotificationCenter, now: @escaping HostRuntime.Clock) {
-        guard let runtime = HostRuntime(now: now) else { return nil }
+    init?(workspace: NotificationCenter, store: HostIdentityStore? = nil,
+          now: @escaping HostRuntime.Clock = { .now }) {
+        guard let runtime = HostRuntime(store: store, now: now) else { return nil }
         self.runtime = runtime
         self.workspace = workspace
         // A user switch or sleep ends hosting. Moving focus to another app

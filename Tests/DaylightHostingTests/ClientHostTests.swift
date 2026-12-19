@@ -58,7 +58,7 @@ final class ClientHostTests: XCTestCase {
         XCTAssertEqual(host.status, .available)
         try run.authorize(der, .synthetic, [])
         _ = try await launch()
-        run.revoke(der)
+        try run.revoke(der)
         XCTAssertThrowsError(try run.authorize(der, .synthetic, []))
         XCTAssertEqual(host.status, .available)
         do {
