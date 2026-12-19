@@ -52,6 +52,7 @@ service starts as part of this milestone.
 - [ ] Exercise a stock Moonlight client without extensions.
 - [x] Run two Daylight endpoints under load. Measure input and clipboard latency while transferring a large file in each direction.
 - [x] Bound file data awaiting receiver confirmation and repeat the clipboard latency checks under load on loopback.
+- [x] Check clipboard, simultaneous file transfers and recorded input while the real client decodes moving 4K HEVC on loopback.
 - [ ] Repeat the measurements across a real network.
 
 ## 6. Streaming and input

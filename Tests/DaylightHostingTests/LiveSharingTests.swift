@@ -62,21 +62,30 @@ final class LiveSharingTests: XCTestCase {
         try await exchange(ending: .sleep)
     }
 
+    func testTwoWayClipboardAndFilesWith4KHEVCMotion() async throws {
+        try await exchange(ending: .sleep, codec: .hevc)
+    }
+
     func testInterfaceLossEndsTheLiveStreamAndBothSharingDirections() async throws {
         try await exchange(ending: .interfaceLoss)
     }
 
     private enum Ending { case sleep, interfaceLoss }
 
-    private func exchange(ending: Ending) async throws {
+    private func exchange(ending: Ending, codec: HostVideoCodec = .h264) async throws {
         let workspace = NotificationCenter()
         let clock = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
         let host = try XCTUnwrap(EmbeddedHost(workspace: workspace, now: { clock.withLock { $0 } }))
         let recorder = RecordingInput()
-        let desktop = HostDesktop(input: { _, _ in recorder }, open: HostDesktop.synthetic.open)
+        let (width, height, bitrate) = codec == .hevc ? (3840, 2160, 60_000) : (1280, 720, 15_000)
+        let desktop = HostDesktop(input: { _, _ in recorder }) { width, height, fps, failed in
+            if codec == .hevc { return try MotionFixture(width: width, height: height) }
+            return try HostDesktop.synthetic.open(width, height, fps, failed)
+        }
         let index = OSAllocatedUnfairLock(initialState: if_nametoindex("lo0"))
         let route = HostRoute(loopbackIndex: { index.withLock { $0 } })
-        let run = try await host.start(name: "Mac", on: route, streaming: true, sharing: true)
+        let run = try await host.start(name: "Mac", on: route, streaming: true, sharing: true,
+                                       allowHEVC: codec == .hevc)
         defer { host.stop() }
         XCTAssertEqual(run.address, .loopback)
         let endpoint = try HostEndpoint(host: run.address.literal, port: Int(run.port))
@@ -104,8 +113,8 @@ final class LiveSharingTests: XCTestCase {
             XCTAssertEqual(failure.cause, .rejected(403))
         }
         try run.authorize(der, desktop, all)
-        let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
-                                                     height: 720, fps: 60, bitrateKbps: 15_000)
+        let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: width,
+                                                     height: height, fps: 60, bitrateKbps: bitrate)
         let verified = try XCTUnwrap(launch.daylightEndpoint)
         XCTAssertEqual(verified, endpoint)
         try await expectDenied(client, run, verified)
@@ -118,7 +127,8 @@ final class LiveSharingTests: XCTestCase {
                              inputKey: launch.inputKey, inputIV: launch.inputIV,
                              width: launch.width, height: launch.height,
                              fps: launch.fps, bitrateKbps: launch.bitrateKbps,
-                             video: { decoder.submit($0, codec: $1) }, terminated: { _ in })
+                             allowHEVC: codec == .hevc,
+                             video: { $1 == codec.type && decoder.submit($0, codec: $1) }, terminated: { _ in })
         }.value
         defer { stream.stop() }
         let deadline = ContinuousClock.now.advanced(by: .seconds(4))
@@ -126,6 +136,7 @@ final class LiveSharingTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         let first = try XCTUnwrap(decoder.latest?.number)
+        XCTAssertEqual(decoder.latest?.size, CGSize(width: width, height: height))
         try await recorder.exercise()
         try await expectDenied(other, run, endpoint)
         let expired = try await client.sharingInvitation(id: run.id, endpoint: verified)

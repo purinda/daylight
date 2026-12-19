@@ -491,3 +491,21 @@ request for HEVC remains opt-in. This is insufficient evidence to change
 product defaults. Next check simultaneous HEVC motion, input, clipboard
 and file transfers, then verify replacement identities and an occupied
 host with an actual paired controller on loopback.
+
+## 01:36 AEDT · Sharing under 4K HEVC load
+
+The 4K test uses generated motion and rejects any codec other than HEVC
+before decoding. It exercises recorded input, clipboard echo suppression,
+Unicode text on two isolated pasteboards, two simultaneous file offers,
+decline, cancellation and sleep. All three live sharing tests passed in
+debug and release.
+
+With `DAYLIGHT_HOST_LOAD_TEST=1`, three additional release runs each
+transferred 64 MiB in both directions while HEVC continued decoding.
+Every received file matched its source. Both transfers finished in
+369–379 ms per run. Each run captured 36–39 input and clipboard samples
+during the interval when both destinations were still being written.
+The p95 delay to the recording input device was 5.64–6.14 ms. Clipboard
+p95 including applying to the other pasteboard was 1.81–2.14 ms toward
+the client and 1.89–2.00 ms toward the host. These figures cover same-Mac
+loopback only. The installed app and system pasteboard were untouched.
