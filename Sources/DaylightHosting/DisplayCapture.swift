@@ -238,12 +238,16 @@ private extension DisplayCapture {
         static func open(_ id: CGDirectDisplayID, _ config: SCStreamConfiguration,
                          _ owner: DisplayCapture) async throws -> NativeSession {
             guard CGPreflightScreenCaptureAccess() else { throw Failure.permissionDenied }
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
             guard let display = content.displays.first(where: { $0.displayID == id })
             else { throw Failure.displayUnavailable }
             let session = NativeSession()
             session.owner = owner
-            let filter = SCContentFilter(display: display, excludingWindows: [])
+            // Exclude the entire operator application, including future PIN,
+            // clipboard and file consent windows opened during the stream.
+            guard let app = content.applications.first(where: { $0.processID == getpid() })
+            else { throw Failure.displayUnavailable }
+            let filter = SCContentFilter(display: display, excludingApplications: [app], exceptingWindows: [])
             let stream = SCStream(filter: filter, configuration: config, delegate: session)
             try stream.addStreamOutput(session, type: .screen, sampleHandlerQueue: session.queue)
             if config.capturesAudio {

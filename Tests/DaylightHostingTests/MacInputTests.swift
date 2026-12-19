@@ -40,6 +40,26 @@ final class MacInputTests: XCTestCase {
         XCTAssertTrue(recorder.events.isEmpty)
     }
 
+    func testOperatorSheetReleasesHeldInputAndFiltersRemoteEventsUntilDismissed() throws {
+        let recorder = Recorder()
+        let gate = HostInputGate()
+        let input = try XCTUnwrap(MacInput(width: 1920, height: 1080, authorized: { recorder.allowed },
+            bounds: { recorder.display }, gate: gate, post: { recorder.events.append($0) }))
+        input.handle(packet(DL_INPUT_KEY_DOWN, 0x41))
+        XCTAssertTrue(recorder.events.isEmpty)
+        gate.paused = false
+        input.handle(packet(DL_INPUT_KEY_DOWN, 0x41))
+        gate.paused = true
+        XCTAssertTrue(input.isAuthorized)
+        input.handle(packet(DL_INPUT_KEY_DOWN, 0x42))
+        XCTAssertEqual(recorder.events.map(\.type), [.keyDown, .keyUp])
+        gate.paused = false
+        input.handle(packet(DL_INPUT_KEY_DOWN, 0x43))
+        XCTAssertEqual(recorder.events.last?.type, .keyDown)
+        XCTAssertTrue(recorder.events.allSatisfy { HostInputGate.isRemote($0) })
+        XCTAssertFalse(HostInputGate.isRemote(CGEvent(source: nil)))
+    }
+
     func testRevokedPermissionPermanentlyStopsPosting() throws {
         let recorder = Recorder()
         let input = try XCTUnwrap(recorder.make())

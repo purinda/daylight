@@ -13,6 +13,7 @@ final class MacInput: HostInputSink {
     private let authorized: () -> Bool
     private let bounds: () -> CGRect?
     private let post: (CGEvent) -> Void
+    private let gate: HostInputGate?
     private let clickInterval: TimeInterval
     private var active = true
     private var keys = [CGKeyCode]()
@@ -23,16 +24,16 @@ final class MacInput: HostInputSink {
     private var scrollY: Int32 = 0
     private var lastClick: (button: Int64, point: CGPoint, time: TimeInterval, count: Int64)?
 
-    convenience init?(displayID: CGDirectDisplayID, width: Int, height: Int) {
+    convenience init?(displayID: CGDirectDisplayID, width: Int, height: Int, gate: HostInputGate? = nil) {
         self.init(width: width, height: height, authorized: CGPreflightPostEventAccess,
                   bounds: {
                       guard CGDisplayIsActive(displayID) != 0 else { return nil }
                       return CGDisplayBounds(displayID)
-                  }, clickInterval: NSEvent.doubleClickInterval, post: { $0.post(tap: .cghidEventTap) })
+                  }, clickInterval: NSEvent.doubleClickInterval, gate: gate, post: { $0.post(tap: .cghidEventTap) })
     }
 
     init?(width: Int, height: Int, authorized: @escaping () -> Bool, bounds: @escaping () -> CGRect?,
-          clickInterval: TimeInterval = 0.5, post: @escaping (CGEvent) -> Void) {
+          clickInterval: TimeInterval = 0.5, gate: HostInputGate? = nil, post: @escaping (CGEvent) -> Void) {
         guard width > 1, height > 1, authorized(), let display = bounds(),
               !display.isInfinite, display.size.width >= 2, display.size.height >= 2,
               [display.minX, display.minY, display.maxX, display.maxY].allSatisfy(\.isFinite),
@@ -41,7 +42,11 @@ final class MacInput: HostInputSink {
         self.display = display
         self.authorized = authorized
         self.bounds = bounds
-        self.post = post
+        self.gate = gate
+        self.post = { event in
+            event.setIntegerValueField(.eventSourceUserData, value: HostInputGate.marker)
+            post(event)
+        }
         self.clickInterval = clickInterval
         self.point = CGPoint(x: display.midX, y: display.midY)
         frame = CGSize(width: width, height: height)
@@ -54,10 +59,16 @@ final class MacInput: HostInputSink {
 
     deinit { releaseAll() }
 
-    var isAuthorized: Bool { active && authorized() && bounds() == display }
+    var isAuthorized: Bool {
+        guard active && authorized() && bounds() == display else { return false }
+        // The media clock checks even if the remote user is holding a key.
+        if gate?.paused == true { releaseHeld() }
+        return true
+    }
 
     func handle(_ event: DLInput) {
         guard isAuthorized else { return releaseAll() }
+        guard gate?.paused != true else { return }
         switch Int32(event.kind) {
         case DL_INPUT_KEY_DOWN, DL_INPUT_KEY_UP:
             guard let key = Self.keyCode(event.code, extended: event.modifiers & 16 != 0) else { return }
@@ -81,6 +92,14 @@ final class MacInput: HostInputSink {
     func releaseAll() {
         guard active else { return }
         active = false
+        releaseHeld()
+    }
+
+    private func releaseHeld() {
+        inside = false
+        lastClick = nil
+        scrollX = 0
+        scrollY = 0
         // Never ask for access or try to post after macOS has revoked it.
         guard authorized() else {
             keys.removeAll()

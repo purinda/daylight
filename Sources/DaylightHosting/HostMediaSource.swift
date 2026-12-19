@@ -49,10 +49,10 @@ struct HostDesktop: Sendable {
     }
 
     static func display(_ id: CGDirectDisplayID, systemAudio: Bool = false,
-                        remoteInput: Bool = false) -> HostDesktop {
+                        remoteInput: Bool = false, gate: HostInputGate? = nil) -> HostDesktop {
         let input: HostInputFactory?
         if remoteInput {
-            input = { width, height in MacInput(displayID: id, width: width, height: height) }
+            input = { width, height in MacInput(displayID: id, width: width, height: height, gate: gate) }
         } else { input = nil }
         return HostDesktop(input: input) { width, height, fps, failed in
             DisplayCapture(displayID: id, width: width, height: height, fps: fps,
