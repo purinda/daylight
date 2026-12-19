@@ -137,7 +137,8 @@ final class HostRuntime: @unchecked Sendable {
     /// Without a bound endpoint all launch and resume requests fail closed.
     func listen(name: String, streaming: Bool, sharing: Bool, allowHEVC: Bool = false,
                 route: HostRoute = .loopback,
-                discovery: HostDiscovery? = nil, bind: @escaping HostNetwork.Bind = HostNetwork.bind) async throws -> HostRun {
+                discovery: HostDiscovery? = nil, write: @escaping HostNetwork.Write = HostNetwork.write,
+                bind: @escaping HostNetwork.Bind = HostNetwork.bind) async throws -> HostRun {
         try Task.checkCancellation()
         guard !name.utf8.contains(0), streaming || (!sharing && !allowHEVC) else { throw Failure.invalidConfiguration }
         let generation = UUID()
@@ -158,7 +159,7 @@ final class HostRuntime: @unchecked Sendable {
                 guard let self, self.service?.generation == generation else { return }
                 self.shutdown()
             }
-            let network = HostNetwork(route: route, bind: bind, failed: failed)
+            let network = HostNetwork(route: route, bind: bind, write: write, failed: failed)
             let publication = discovery.map { HostPublication(queue: queue, registrar: $0, lost: failed) }
             let service = try Service(queue: queue, network: network, generation: generation, pairing: pairing,
                                       now: now, streaming: streaming, host: handle, sharingEnabled: sharing,
@@ -272,23 +273,23 @@ final class HostRuntime: @unchecked Sendable {
         }
     }
 
-    private func respond(path: String, fields: [String: String], peer: Data?) throws -> String {
+    private func respond(path: String, fields: [String: String], peer: Data?) throws -> ControlListener.Response {
         dispatchPrecondition(condition: .onQueue(queue))
         guard let service, daylight_host_status(handle) != DL_HOST_STOPPED else { throw CancellationError() }
         let pairing = service.pairing
         if path == "/pair" {
-            do { return try pairing.handle(fields, peerDER: peer) }
-            catch HostPairing.Failure.expired { return #"<root status_code="408"/>"# }
-            catch HostPairing.Failure.busy, HostPairing.Failure.rateLimited { return #"<root status_code="409"/>"# }
-            catch { return #"<root status_code="200"><paired>0</paired></root>"# }
+            do { return .init(try pairing.handle(fields, peerDER: peer)) }
+            catch HostPairing.Failure.expired { return .init(#"<root status_code="408"/>"#) }
+            catch HostPairing.Failure.busy, HostPairing.Failure.rateLimited { return .init(#"<root status_code="409"/>"#) }
+            catch { return .init(#"<root status_code="200"><paired>0</paired></root>"#) }
         }
         if path == "/unpair", peer == nil, let id = fields["uniqueid"] {
             pairing.cancelPending(clientID: id)
-            return #"<root status_code="200"><paired>0</paired></root>"#
+            return .init(#"<root status_code="200"><paired>0</paired></root>"#)
         }
-        if let peer, !pairing.isTrusted(peer) { return #"<root status_code="401"/>"# }
+        if let peer, !pairing.isTrusted(peer) { return .init(#"<root status_code="401"/>"#) }
         // Only the verified HTTPS handler can start a ticket request.
-        if path == "/daylight-share" { return #"<root status_code="401"/>"# }
+        if path == "/daylight-share" { return .init(#"<root status_code="401"/>"#) }
         // The control listener rejects NUL and duplicate fields before dispatch.
         let fingerprint = peer.map { Array(SHA256.hash(data: $0)) } ?? []
         let launching = path == "/launch" || path == "/resume"
@@ -297,7 +298,7 @@ final class HostRuntime: @unchecked Sendable {
         if launching, let peer, service.rtsp != nil {
             guard let approved = service.authorization, approved.peer == peer,
                   now() < approved.expires else {
-                return #"<root status_code="403"/>"#
+                return .init(#"<root status_code="403"/>"#)
             }
             // Consume the decision even if this request is malformed. Only
             // the matching certificate may consume a pending authorization.
@@ -319,12 +320,13 @@ final class HostRuntime: @unchecked Sendable {
             service.endStream()
             service.transport = next
             service.waitingForPlay = true
-            let finished: @Sendable () -> Void = { [weak self, weak next] in
-                self?.queue.async { [weak self, weak next] in
-                    guard let self, let next, let active = self.service, active.transport === next else { return }
-                    active.endStream()
-                    _ = daylight_host_revoke(self.handle, fingerprint)
-                }
+            let retire: @Sendable () -> Void = { [weak self, weak next] in
+                guard let self, let next, let active = self.service, active.transport === next else { return }
+                active.endStream()
+                _ = daylight_host_revoke(self.handle, fingerprint)
+            }
+            let finished: @Sendable () -> Void = { [weak self] in
+                self?.queue.async(execute: retire)
             }
             let connected: @Sendable () -> Void = { [weak self, weak next] in
                 self?.queue.async { [weak self, weak next] in
@@ -337,12 +339,16 @@ final class HostRuntime: @unchecked Sendable {
                 service.waitingForPlay = false
                 next.play(launch: launch, media: media, connected: connected, ended: finished)
             }
-            queue.asyncAfter(deadline: .now() + 20) { [weak service, weak next] in
-                if let service, let next, service.transport === next, service.waitingForPlay { finished() }
+            // A failed HTTP write and the no-PLAY deadline abandon only this
+            // reservation. An authenticated PLAY or a newer launch wins.
+            let abandon: @Sendable () -> Void = { [weak self] in
+                if self?.service?.waitingForPlay == true { retire() }
             }
+            queue.asyncAfter(deadline: .now() + 20, execute: abandon)
+            return .init(xml, undelivered: abandon)
         } else if path == "/cancel", daylight_host_status(handle) == DL_HOST_AVAILABLE {
             service.endStream()
         }
-        return xml
+        return .init(xml)
     }
 }

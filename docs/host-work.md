@@ -1323,3 +1323,25 @@ grant for sharing. All 29 focused tests passed in each configuration.
 This simulates loss after a successful write. Next check whether the host
 can release a pending desktop sooner when its own response write fails,
 without interrupting a newer stream or one already playing.
+
+## 05:08 AEDT · Known failure while sending a stream reply
+
+Reproduced a host-side gap independently of the client-side loss test.
+An injected failure of the final launch or resume write left Rust in
+session after two seconds. A stalled write did the same after eight
+seconds, beyond the five-second control deadline. In all three cases a
+new request incorrectly had to resume an abandoned session.
+
+The host now associates cleanup with the specific pending response.
+A failed write or deadline releases the reservation on the control
+queue. A successful write retains the original PLAY deadline because
+the host still cannot know whether the client processed the reply.
+A failed response never restores a prior stream or a spent approval.
+
+The fixture replaces only the socket write result, after authenticated
+negotiation and allocation. A delayed error from the old launch left
+the waiting replacement intact. After a second delayed error during
+playback, the controller still sent input and both peers exchanged
+clipboard text and files. Listener checks cover an oversized reply and
+concurrent shutdown with two writes and a PIN decision outstanding.
+All 40 related tests passed in debug and release.

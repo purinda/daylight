@@ -1,6 +1,7 @@
 import DaylightHosts
 import Network
 import XCTest
+import os
 @testable import DaylightHosting
 @testable import DaylightPairing
 
@@ -53,7 +54,7 @@ final class ControlListenerTests: LoopbackTestCase {
             XCTAssertEqual(path, "/serverinfo")
             XCTAssertEqual(query, [:])
             XCTAssertNil(peer)
-            return "<root status_code=\"200\"><uniqueid>Studio</uniqueid><hostname>Büro</hostname></root>"
+            return .init("<root status_code=\"200\"><uniqueid>Studio</uniqueid><hostname>Büro</hostname></root>")
         }
         defer { listener.stop() }
         let endpoint = try await HostEndpoint(host: "127.0.0.1", port: Int(listener.start()))
@@ -88,9 +89,9 @@ final class ControlListenerTests: LoopbackTestCase {
             dispatchPrecondition(condition: .onQueue(queue))
             guard let peer, let index = approved.firstIndex(of: peer) else {
                 XCTFail("Handler ran without a permitted peer")
-                return "denied"
+                return .init("denied")
             }
-            return String(index)
+            return .init(String(index))
         }
         defer { listener.stop() }
         let port = try await listener.start()
@@ -129,7 +130,7 @@ final class ControlListenerTests: LoopbackTestCase {
             return checks == 1 && peer == approved
         }) { _, _, _ in
             XCTFail("Revoked peer reached the handler")
-            return ""
+            return .init("")
         }
         defer { listener.stop() }
         let port = try await listener.start()
@@ -149,7 +150,7 @@ final class ControlListenerTests: LoopbackTestCase {
         let queue = DispatchQueue(label: "test.host.cancel")
         let listener = try ControlListener(queue: queue, identity: nil, verify: { _ in false }) { _, _, _ in
             XCTFail("Stopped listener dispatched a request")
-            return ""
+            return .init("")
         }
         queue.suspend()
         let start = Task { try await listener.start() }
@@ -160,6 +161,74 @@ final class ControlListenerTests: LoopbackTestCase {
             _ = try await start.value
             XCTFail("Listener started after cancellation")
         } catch {}
+    }
+
+    func testStopCancelsEachUnfinishedExchangeOnceOnTheOwnerQueue() async throws {
+        let queue = DispatchQueue(label: "test.host.writes")
+        let waiting = expectation(description: "PIN approval pending")
+        let writing = expectation(description: "Two replies in progress")
+        writing.expectedFulfillmentCount = 2
+        let written = expectation(description: "Normal reply finished")
+        let success = Data("/completed".utf8)
+        let completions = OSAllocatedUnfairLock(initialState: [@Sendable (Bool) -> Void]())
+        let cancelled = OSAllocatedUnfairLock(initialState: [String]())
+        let network = HostNetwork(write: { connection, data, complete in
+            if data.suffix(success.count) == success {
+                return HostNetwork.write(connection, data) { delivered in
+                    complete(delivered)
+                    written.fulfill()
+                }
+            }
+            completions.withLock { $0.append(complete) }
+            writing.fulfill()
+        })
+        let listener = try ControlListener(queue: queue, network: network, identity: nil, verify: { _ in false },
+                                           pendingPIN: { _ in
+            .init(start: { _ in waiting.fulfill() }, cancel: {
+                dispatchPrecondition(condition: .onQueue(queue))
+                cancelled.withLock { $0.append("pin") }
+            })
+        }) { path, _, _ in
+            .init(path, undelivered: {
+                dispatchPrecondition(condition: .onQueue(queue))
+                cancelled.withLock { $0.append(path) }
+            })
+        }
+        defer { listener.stop() }
+        let endpoint = try await HostEndpoint(host: "127.0.0.1", port: Int(listener.start()))
+        let http = SunshineHTTP(endpoint: endpoint, trust: nil)
+        async let approval = try? http.request("/pair", query: "phrase=getservercert")
+        await fulfillment(of: [waiting], timeout: 2)
+        async let first = try? http.request("/launch", query: "")
+        async let second = try? http.request("/resume", query: "")
+        await fulfillment(of: [writing], timeout: 2)
+        let live = try await http.request("/completed", query: "")
+        XCTAssertEqual(live, success)
+        await fulfillment(of: [written], timeout: 2)
+        listener.stop()
+        listener.stop()
+        queue.sync {
+            for complete in completions.withLock({ $0 }) { complete(false) }
+        }
+        let results = await [approval, first, second]
+        XCTAssertTrue(results.allSatisfy { $0 == nil })
+        XCTAssertEqual(cancelled.withLock { $0.sorted() }, ["/launch", "/resume", "pin"])
+    }
+
+    func testOversizedResponseAbandonsReservationBeforeWriting() async throws {
+        let queue = DispatchQueue(label: "test.host.oversized")
+        let cancelled = expectation(description: "Failed to serialize reply")
+        let listener = try ControlListener(queue: queue, identity: nil, verify: { _ in false }) { _, _, _ in
+            .init(String(repeating: "a", count: 1_048_577), undelivered: {
+                dispatchPrecondition(condition: .onQueue(queue))
+                cancelled.fulfill()
+            })
+        }
+        defer { listener.stop() }
+        let endpoint = try await HostEndpoint(host: "127.0.0.1", port: Int(listener.start()))
+        let body = try? await SunshineHTTP(endpoint: endpoint, trust: nil).request("/launch", query: "")
+        XCTAssertNil(body)
+        await fulfillment(of: [cancelled], timeout: 2)
     }
 
     func testDeferredPINWaitsBeyondReadDeadlineAndKeepsControlResponsive() async throws {
@@ -177,7 +246,7 @@ final class ControlListenerTests: LoopbackTestCase {
             }, cancel: { XCTFail("Cancelled a valid response") })
         }) { path, fields, _ in
             XCTAssertNil(fields["uniqueid"])
-            return path
+            return .init(path)
         }
         defer { listener.stop() }
         let endpoint = try await HostEndpoint(host: "127.0.0.1", port: Int(listener.start()))
@@ -217,7 +286,7 @@ final class ControlListenerTests: LoopbackTestCase {
                 })
             }) { _, _, _ in
                 XCTFail("Deferred request reached ordinary control handler")
-                return ""
+                return .init("")
             }
             defer { listener.stop() }
             let port = try await listener.start()
@@ -246,7 +315,7 @@ final class ControlListenerTests: LoopbackTestCase {
             let listener = try ControlListener(queue: queue, identity: nil, verify: { _ in false },
                                                requestTimeout: stop ? .seconds(10) : .milliseconds(150)) { _, _, _ in
                 XCTFail("An incomplete request reached the handler")
-                return ""
+                return .init("")
             }
             defer { listener.stop() }
             let port = try await listener.start()

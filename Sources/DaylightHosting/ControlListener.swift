@@ -5,7 +5,16 @@ import Security
 /// One selected port for GameStream control. Create a new listener
 /// for each start. TLS verification and request handling share a serial queue.
 final class ControlListener: @unchecked Sendable {
-    typealias Handler = (String, [String: String], Data?) throws -> String
+    typealias Handler = (String, [String: String], Data?) throws -> Response
+    struct Response {
+        let body: String
+        let undelivered: (() -> Void)?
+
+        init(_ body: String, undelivered: (() -> Void)? = nil) {
+            self.body = body
+            self.undelivered = undelivered
+        }
+    }
     struct Pending {
         let start: (@escaping (String) -> Void) -> Void
         let cancel: () -> Void
@@ -61,7 +70,13 @@ final class ControlListener: @unchecked Sendable {
                             return Self.deferred(pending)
                         }
                     }
-                    return .immediate(try Self.reply(handle(request.path, request.query, peer)))
+                    let response = try handle(request.path, request.query, peer)
+                    do {
+                        return .immediate(try Self.reply(response.body), undelivered: response.undelivered)
+                    } catch {
+                        response.undelivered?()
+                        throw error
+                    }
                 } catch let error as Failure {
                     throw error
                 } catch {

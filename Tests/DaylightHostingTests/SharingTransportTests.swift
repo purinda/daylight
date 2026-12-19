@@ -293,7 +293,7 @@ final class SharingTransportTests: LoopbackTestCase {
         let port = try await listen(onAccept: rejected)
         let control = try ControlListener(queue: queue, identity: nil, verify: { _ in false }) { _, _, _ in
             XCTFail("No request should reach the reserved port")
-            return ""
+            return .init("")
         }
         defer { control.stop() }
         let conflict = try await OccupiedSourcePort(control.start())
@@ -356,7 +356,7 @@ final class SharingTransportTests: LoopbackTestCase {
         let control = try ControlListener(queue: queue, identity: server.identity(),
                                           verify: { $0 == expected }) { _, _, _ in
             XCTFail("Sharing traffic reached the HTTP handler")
-            return ""
+            return .init("")
         }
         defer { control.stop() }
         let port = try await control.start()

@@ -111,13 +111,13 @@ final class HostNetworkTests: LoopbackTestCase {
             let index = OSAllocatedUnfairLock(initialState: missingAtStart ? 0 : if_nametoindex("lo0"))
             let route = HostRoute(loopbackIndex: { index.withLock { $0 } })
             do {
-                _ = try await runtime.listen(name: "Studio", streaming: true, sharing: true, route: route) {
+                _ = try await runtime.listen(name: "Studio", streaming: true, sharing: true, route: route, bind: {
                     channel, parameters in
                     XCTAssertFalse(missingAtStart)
                     let listener = try NWListener(using: parameters)
                     if channel == .http { index.withLock { $0 = 0 } }
                     return listener
-                }
+                })
                 XCTFail("Started on a missing interface")
             } catch {
                 XCTAssertEqual(runtime.status, UInt8(DL_HOST_STOPPED))
@@ -125,7 +125,7 @@ final class HostNetworkTests: LoopbackTestCase {
         }
     }
 
-    private func play(_ launch: StreamLaunch) async throws -> StreamSession {
+    func play(_ launch: StreamLaunch) async throws -> StreamSession {
         let stream = StreamSession()
         let decoder = VideoDecoder()
         try await stream.startLoopback(launch) { decoder.submit($0, codec: $1) }
@@ -154,11 +154,11 @@ final class HostNetworkTests: LoopbackTestCase {
         let runtime = try XCTUnwrap(HostRuntime(store: nil, now: { .now }))
         defer { runtime.stop() }
         let bindings = OSAllocatedUnfairLock(initialState: [NWListener]())
-        let run = try await runtime.listen(name: "Studio", streaming: true, sharing: true) { role, parameters in
+        let run = try await runtime.listen(name: "Studio", streaming: true, sharing: true, bind: { role, parameters in
             let listener = try NWListener(using: parameters)
             if role == .sharing { bindings.withLock { $0.append(listener) } }
             return listener
-        }
+        })
         XCTAssertTrue(bindings.withLock { $0.isEmpty })
         let client = SunshineSessionClient(store: IsolatedPairings())
         let endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))
@@ -209,7 +209,7 @@ final class HostNetworkTests: LoopbackTestCase {
         defer { runtime.stop() }
         let failOnce = OSAllocatedUnfairLock(initialState: true)
         let bound = OSAllocatedUnfairLock<NWListener?>(initialState: nil)
-        let run = try await runtime.listen(name: "Studio", streaming: true, sharing: true) { role, parameters in
+        let run = try await runtime.listen(name: "Studio", streaming: true, sharing: true, bind: { role, parameters in
             if role == .sharing, failOnce.withLock({ flag in
                 defer { flag = false }
                 return flag
@@ -217,7 +217,7 @@ final class HostNetworkTests: LoopbackTestCase {
             let listener = try NWListener(using: parameters)
             if role == .sharing { bound.withLock { $0 = listener } }
             return listener
-        }
+        })
         let endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))
         let client = SunshineSessionClient(store: IsolatedPairings())
         try await client.pair(id: run.id, endpoint: endpoint) { pin in
@@ -256,12 +256,12 @@ final class HostNetworkTests: LoopbackTestCase {
         let client = SunshineSessionClient(store: IsolatedPairings())
         for channel in HostNetwork.Channel.allCases {
             let captured = OSAllocatedUnfairLock<NWListener?>(initialState: nil)
-            let run = try await runtime.listen(name: "Studio", streaming: true, sharing: true) { role, parameters in
+            let run = try await runtime.listen(name: "Studio", streaming: true, sharing: true, bind: { role, parameters in
                 XCTAssertEqual(parameters.requiredLocalEndpoint, .hostPort(host: .ipv4(.loopback), port: .any))
                 let listener = try NWListener(using: parameters)
                 if role == channel { captured.withLock { $0 = listener } }
                 return listener
-            }
+            })
             let endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))
             if run.pairedCertificates().isEmpty {
                 try await client.pair(id: run.id, endpoint: endpoint) { pin in

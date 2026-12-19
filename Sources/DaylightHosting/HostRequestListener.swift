@@ -6,7 +6,7 @@ import Network
 /// connection, and returning a reply completes one exchange.
 final class HostRequestListener: @unchecked Sendable {
     enum Reply {
-        case immediate(Data)
+        case immediate(Data, undelivered: (() -> Void)? = nil)
         case deferred(start: (@escaping (Data?) -> Void) -> Void, cancel: () -> Void)
     }
     typealias Read = (Data, NWConnection) throws -> Reply?
@@ -17,6 +17,7 @@ final class HostRequestListener: @unchecked Sendable {
 
     private let queue: DispatchQueue
     private let listener: NWListener
+    private let write: HostNetwork.Write
     private let maximumBytes: Int
     private let makeReader: () -> Read?
     private let requestTimeout: DispatchTimeInterval
@@ -25,27 +26,25 @@ final class HostRequestListener: @unchecked Sendable {
     // for the callback queue, or invoke a handler while holding this lock.
     private let lock = NSLock()
     private var phase = Phase.idle
-    private var active: [ObjectIdentifier: NWConnection] = [:]
+    private var active: [ObjectIdentifier: Exchange] = [:]
 
-    // Only one fully parsed exchange can wait for local approval. Keep its
-    // cancellation hook until the response has actually been written.
-    private final class Pending: @unchecked Sendable {
+    // Register rollback under the lifecycle lock before writing a response.
+    // Only one exchange at a time can wait for local approval, but a launch
+    // or resume reply can be in flight independently of that approval.
+    private final class Exchange: @unchecked Sendable {
         let connection: NWConnection
-        let cancel: () -> Void
+        var undelivered: (() -> Void)?
         var sending = false // owner queue only
 
-        init(_ connection: NWConnection, cancel: @escaping () -> Void) {
-            self.connection = connection
-            self.cancel = cancel
-        }
+        init(_ connection: NWConnection) { self.connection = connection }
     }
-    private var pending: Pending?
-    private typealias Drained = (connections: [NWConnection], pending: Pending?)
+    private var pending: Exchange?
 
     init(queue: DispatchQueue, network: HostNetwork, channel: HostNetwork.Channel,
          tls: NWProtocolTLS.Options? = nil, maximumBytes: Int,
          requestTimeout: DispatchTimeInterval = .seconds(5), makeReader: @escaping () -> Read?) throws {
         self.queue = queue
+        self.write = network.writeReply
         self.maximumBytes = maximumBytes
         self.requestTimeout = requestTimeout
         self.makeReader = makeReader
@@ -93,7 +92,7 @@ final class HostRequestListener: @unchecked Sendable {
     func stop() { close(CancellationError()) }
 
     private func close(_ error: Error) {
-        let closing = lock.withLock { () -> (Phase, Drained) in
+        let closing = lock.withLock { () -> (Phase, [Exchange]) in
             defer { phase = .stopped }
             return (phase, drainConnections())
         }
@@ -106,7 +105,7 @@ final class HostRequestListener: @unchecked Sendable {
     private func accept(_ connection: NWConnection) {
         let accepted = lock.withLock {
             guard case .ready = phase, active.count < 16 else { return false }
-            active[ObjectIdentifier(connection)] = connection
+            active[ObjectIdentifier(connection)] = Exchange(connection)
             connection.start(queue: queue)
             return true
         }
@@ -127,29 +126,30 @@ final class HostRequestListener: @unchecked Sendable {
     }
 
     // Caller holds the lifecycle lock. Notify the owner only after unlocking.
-    private func drainConnections() -> Drained {
+    private func drainConnections() -> [Exchange] {
         defer {
             active.removeAll()
             pending = nil
         }
-        return (Array(active.values), pending)
+        return Array(active.values)
     }
 
-    private func cancel(_ batch: Drained) {
-        for connection in batch.connections { connection.forceCancel() }
-        if let pending = batch.pending { queue.async { pending.cancel() } }
+    private func cancel(_ batch: [Exchange]) {
+        for exchange in batch {
+            exchange.connection.forceCancel()
+            if exchange.undelivered != nil { queue.async { exchange.undelivered?() } }
+        }
     }
 
     private func finish(_ connection: NWConnection, delivered: Bool = false) {
-        let removed = lock.withLock { () -> (Bool, Pending?) in
-            guard active.removeValue(forKey: ObjectIdentifier(connection)) != nil else { return (false, nil) }
-            guard pending?.connection === connection else { return (true, nil) }
-            defer { pending = nil }
-            return (true, pending)
+        dispatchPrecondition(condition: .onQueue(queue))
+        let removed = lock.withLock {
+            if pending?.connection === connection { pending = nil }
+            return active.removeValue(forKey: ObjectIdentifier(connection))
         }
-        guard removed.0 else { return }
+        guard let removed else { return }
         connection.cancel()
-        if !delivered { removed.1?.cancel() }
+        if !delivered { removed.undelivered?() }
     }
 
     private func isActive(_ connection: NWConnection) -> Bool {
@@ -167,8 +167,8 @@ final class HostRequestListener: @unchecked Sendable {
                     return self.read(connection, remaining: remaining - data.count, reader: reader)
                 }
                 switch response {
-                case .immediate(let bytes):
-                    self.send(bytes, on: connection)
+                case .immediate(let bytes, let undelivered):
+                    self.send(bytes, on: connection, undelivered: undelivered)
                 case .deferred(let start, let cancel):
                     guard !end else {
                         cancel()
@@ -184,13 +184,13 @@ final class HostRequestListener: @unchecked Sendable {
 
     private func wait(on connection: NWConnection, start: (@escaping (Data?) -> Void) -> Void,
                       cancel: @escaping () -> Void) {
-        let request = Pending(connection, cancel: cancel)
-        let accepted = lock.withLock {
-            guard pending == nil, active[ObjectIdentifier(connection)] != nil else { return false }
+        let request = lock.withLock { () -> Exchange? in
+            guard pending == nil, let request = active[ObjectIdentifier(connection)] else { return nil }
+            request.undelivered = cancel
             pending = request
-            return true
+            return request
         }
-        guard accepted else {
+        guard let request else {
             cancel()
             return finish(connection)
         }
@@ -219,11 +219,19 @@ final class HostRequestListener: @unchecked Sendable {
         }
     }
 
-    private func send(_ data: Data, on connection: NWConnection) {
-        guard isActive(connection) else { return }
-        connection.send(content: data, completion: .contentProcessed { [weak self, weak connection] error in
+    private func send(_ data: Data, on connection: NWConnection, undelivered: (() -> Void)? = nil) {
+        let registered = lock.withLock {
+            guard let request = active[ObjectIdentifier(connection)] else { return false }
+            if let undelivered { request.undelivered = undelivered }
+            return true
+        }
+        guard registered else {
+            undelivered?()
+            return
+        }
+        write(connection, data) { [weak self, weak connection] delivered in
             guard let connection else { return }
-            self?.finish(connection, delivered: error == nil)
-        })
+            self?.finish(connection, delivered: delivered)
+        }
     }
 }

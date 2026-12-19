@@ -1,4 +1,5 @@
 import Dispatch
+import Foundation
 import Network
 
 /// A host run owns its listeners as a group. State callbacks and admission
@@ -6,17 +7,24 @@ import Network
 struct HostNetwork: Sendable {
     enum Channel: CaseIterable { case http, https, rtsp, sharing }
     typealias Bind = @Sendable (Channel, NWParameters) throws -> NWListener
+    /// Complete the write on the connection's serial owner queue.
+    typealias Write = @Sendable (NWConnection, Data, @escaping @Sendable (Bool) -> Void) -> Void
 
     static let lanPort: NWEndpoint.Port = 47989
     static let bind: Bind = { _, parameters in try NWListener(using: parameters) }
+    static let write: Write = { connection, bytes, completed in
+        connection.send(content: bytes, completion: .contentProcessed { completed($0 == nil) })
+    }
     let route: HostRoute
+    let writeReply: Write
     private let make: Bind
     private let failed: @Sendable () -> Void
 
-    init(route: HostRoute = .loopback, bind: @escaping Bind = Self.bind,
+    init(route: HostRoute = .loopback, bind: @escaping Bind = Self.bind, write: @escaping Write = Self.write,
          failed: @escaping @Sendable () -> Void = {}) {
         self.route = route
         self.make = bind
+        self.writeReply = write
         self.failed = failed
     }
 

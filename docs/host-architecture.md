@@ -91,8 +91,9 @@ input and sharing remain live. The unused local decision keeps its
 original expiry. Once the host accepts a resume it releases the old
 input and sharing grants. A client that loses the reply cannot infer
 whether the host committed the change. It never replays the request.
-Without RTSP PLAY the new session expires after 20 seconds. A new
-launch needs a fresh decision even on the same pairing.
+The host starts a 20-second deadline for RTSP PLAY on acceptance.
+A successful write leaves that deadline in force. A new launch needs
+a fresh decision even on the same pairing.
 
 ## Optional network discovery
 
@@ -374,6 +375,16 @@ in 60 seconds. Only the chosen certificate can consume it. Disconnect,
 local revocation or stopping the host invalidates the decision. The
 loopback tests supply this decision directly. The app does not grant
 these permissions from a network request.
+
+Each accepted launch or resume owns a [control reply](../Sources/DaylightHosting/HostRequestListener.swift).
+If the host cannot encode or write that reply, or the five-second
+exchange deadline expires first, the control queue releases the pending
+media sockets and Rust session. The local decision stays consumed and
+pairing remains valid. Cleanup matches the exact stream and runs only
+while it is waiting for PLAY. A late error cannot interrupt authenticated
+playback or a replacement waiting on a different handshake. The
+[delivery tests](../Tests/DaylightHostingTests/StreamReplyTests.swift)
+exercise all three cases with the Daylight client.
 
 ### Selected display and system audio
 
