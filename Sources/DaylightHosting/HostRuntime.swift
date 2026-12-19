@@ -3,6 +3,28 @@ import CryptoKit
 import DaylightHosts
 import Foundation
 
+/// A local approval ID follows one launch through setup and the first picture.
+/// No media credentials cross the presentation boundary.
+struct HostActivity: Sendable {
+    struct Session: Equatable, Sendable {
+        enum Phase: Equatable, Sendable {
+            case approved(until: ContinuousClock.Instant)
+            case starting
+            case streaming(width: Int, height: Int, fps: Int)
+        }
+        let id: UUID
+        let peer: Data
+        var phase: Phase
+    }
+
+    let request: HostPairingRequest?
+    let verifying: UUID?
+    let pairedRequest: UUID?
+    let certificates: [Data]
+    let session: Session?
+    let sharing: SharingSession?
+}
+
 /// A local address and short-lived authority for one host run. Retaining an
 /// address cannot keep listeners alive or approve pairing on a later run.
 struct HostRun: Sendable {
@@ -19,6 +41,9 @@ struct HostRun: Sendable {
     let authorize: @Sendable (Data, HostDesktop, SharingPermissions) throws -> Void
     let revoke: @Sendable (Data) throws -> Void
     let sharing: @Sendable () -> SharingSession?
+    let activity: @Sendable () async -> HostActivity?
+    let endSession: @Sendable (UUID) -> Void
+    let stopSharing: @Sendable (UUID) -> Void
 }
 
 /// One serial queue owns the Rust handle, both control listeners and all
@@ -39,6 +64,7 @@ final class HostRuntime: @unchecked Sendable {
     private var service: Service?
 
     private struct Authorization {
+        let id = UUID()
         let peer: Data
         let desktop: HostDesktop
         let grants: SharingPermissions
@@ -53,6 +79,7 @@ final class HostRuntime: @unchecked Sendable {
         let rtsp: RTSPListener?
         var hevc: HEVCOffer?
         var authorization: Authorization?
+        var current: HostActivity.Session?
         let sharing: SharingGate?
         let route: HostRoute
         let monitor: DispatchSourceTimer
@@ -84,6 +111,7 @@ final class HostRuntime: @unchecked Sendable {
 
         func endStream() {
             authorization = nil
+            current = nil
             sharing?.invalidate()
             waitingForPlay = false
             rtsp?.reset()
@@ -153,12 +181,16 @@ final class HostRuntime: @unchecked Sendable {
     /// Without a bound endpoint all launch and resume requests fail closed.
     func listen(name: String, streaming: Bool, sharing: Bool, allowHEVC: Bool = false,
                 route: HostRoute = .loopback,
+                lanStore: HostIdentityStore? = nil,
                 discovery: HostDiscovery? = nil, write: @escaping HostNetwork.Write = HostNetwork.write,
                 bind: @escaping HostNetwork.Bind = HostNetwork.bind) async throws -> HostRun {
         try Task.checkCancellation()
         guard !name.utf8.contains(0), streaming || (!sharing && !allowHEVC) else { throw Failure.invalidConfiguration }
         let generation = UUID()
         let run: Service = try queue.sync {
+            try Task.checkCancellation()
+            // An app delegate used by loopback tests must never read the user's Keychain.
+            let store = route.interface == nil ? self.store : (lanStore ?? self.store)
             guard service == nil, daylight_host_status(handle) == DL_HOST_STOPPED else {
                 throw Failure.unavailable
             }
@@ -257,6 +289,17 @@ final class HostRuntime: @unchecked Sendable {
                         guard let service = self.service, service.generation == generation else { return nil }
                         return service.sharing?.session
                     }
+                }, activity: { [weak self] in
+                    await self?.activity(for: generation)
+                }, endSession: { [weak self] id in
+                    self?.endSession(id, generation: generation)
+                }, stopSharing: { [weak self] id in
+                    guard let self else { return }
+                    self.queue.sync {
+                        guard let service = self.service, service.generation == generation,
+                              service.current?.id == id else { return }
+                        service.sharing?.invalidate()
+                    }
                 })
             }
             if let publication = run.publication {
@@ -271,6 +314,35 @@ final class HostRuntime: @unchecked Sendable {
         } catch {
             queue.sync { if service === run { shutdown() } }
             throw error
+        }
+    }
+
+    private func activity(for generation: UUID) async -> HostActivity? {
+        await withCheckedContinuation { reply in
+            queue.async { [self] in
+                guard let service, service.generation == generation else { return reply.resume(returning: nil) }
+                if let grant = service.authorization, grant.expires <= now() { service.authorization = nil }
+                let pairing = service.pairing
+                let grant = service.authorization.map {
+                    HostActivity.Session(id: $0.id, peer: $0.peer, phase: .approved(until: $0.expires))
+                }
+                reply.resume(returning: HostActivity(
+                    request: pairing.pending, verifying: pairing.verifying,
+                    pairedRequest: pairing.lastPairedRequest, certificates: pairing.pairedCertificates,
+                    session: service.current ?? grant, sharing: service.sharing?.session))
+            }
+        }
+    }
+
+    /// An operator can cancel a pending approval or end the resulting stream.
+    /// Neither operation removes the controller's persistent pairing.
+    private func endSession(_ id: UUID, generation: UUID) {
+        queue.sync {
+            guard let service, service.generation == generation else { return }
+            if service.authorization?.id == id { service.authorization = nil }
+            guard let current = service.current, current.id == id else { return }
+            service.endStream()
+            _ = daylight_host_revoke(handle, Array(SHA256.hash(data: current.peer)))
         }
     }
 
@@ -310,6 +382,7 @@ final class HostRuntime: @unchecked Sendable {
         // The control listener rejects NUL and duplicate fields before dispatch.
         let fingerprint = peer.map { Array(SHA256.hash(data: $0)) } ?? []
         let launching = path == "/launch" || path == "/resume"
+        let approvalID = service.authorization?.id
         var next: HostedStream?
         let grants: SharingPermissions
         if launching, let peer, service.rtsp != nil {
@@ -336,8 +409,9 @@ final class HostRuntime: @unchecked Sendable {
             defer { daylight_host_free_response(response) }
             return String(cString: response)
         }
-        if let launch = MediaLaunch(activation), let next, let peer, let rtsp = service.rtsp {
+        if let launch = MediaLaunch(activation), let next, let peer, let rtsp = service.rtsp, let approvalID {
             service.endStream()
+            service.current = HostActivity.Session(id: approvalID, peer: peer, phase: .starting)
             service.transport = next
             service.waitingForPlay = true
             let retire: @Sendable () -> Void = { [weak self, weak next] in
@@ -349,9 +423,11 @@ final class HostRuntime: @unchecked Sendable {
                 self?.queue.async(execute: retire)
             }
             let launchID = fields["uuid"]
+            let streaming = HostActivity.Session.Phase.streaming(width: launch.width, height: launch.height, fps: launch.fps)
             let connected: @Sendable () -> Void = { [weak self, weak next] in
                 self?.queue.async { [weak self, weak next] in
                     guard let next, let active = self?.service, active.transport === next else { return }
+                    active.current?.phase = streaming
                     active.sharing?.activate(owner: peer, launchID: launchID, grants: grants)
                 }
             }

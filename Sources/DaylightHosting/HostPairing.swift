@@ -9,6 +9,7 @@ import Security
 struct HostPairingRequest: Sendable, Equatable {
     let id: UUID
     let fingerprint: Data
+    let expires: ContinuousClock.Instant
 }
 
 /// One locally approved pairing at a time, confined to the control queue.
@@ -57,6 +58,12 @@ final class HostPairing {
     // Retain the local ID through the exchange so failure of the initial
     // HTTP reply can withdraw the challenge even after a valid PIN.
     private var decisionID: UUID?
+    private(set) var lastPairedRequest: UUID?
+
+    var verifying: UUID? {
+        expire(at: now())
+        return waiting == nil ? decisionID : nil
+    }
     private var step: Step?
     private var deadline: ContinuousClock.Instant?
     private var attempts = [ContinuousClock.Instant]()
@@ -130,12 +137,13 @@ final class HostPairing {
               let id = try? Self.identifier(query),
               let (client, salt) = try? Self.initial(query, id: id) else { return nil }
         do { try reserveAttempt(at: instant) } catch { return nil }
-        let request = HostPairingRequest(id: UUID(), fingerprint: Data(SHA256.hash(data: client.der)))
+        let request = HostPairingRequest(id: UUID(), fingerprint: Data(SHA256.hash(data: client.der)),
+                                         expires: instant.advanced(by: .seconds(90)))
         return ControlListener.Pending(start: { [weak self] reply in
             guard let self else { return }
             self.decisionID = request.id
             self.waiting = Waiting(request: request, client: client, salt: salt, reply: reply)
-            self.deadline = instant.advanced(by: .seconds(90))
+            self.deadline = request.expires
             queue.asyncAfter(deadline: .now() + 90) { [weak self] in
                 guard self?.waiting?.request.id == request.id else { return }
                 self?.clearPending()
@@ -195,6 +203,7 @@ final class HostPairing {
             // Never report a completed pairing before durable storage accepts it.
             try store?.save(proposed)
             record = proposed
+            lastPairedRequest = decisionID
             clearPending()
             return ""
         }
