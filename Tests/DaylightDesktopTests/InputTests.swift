@@ -60,6 +60,26 @@ final class InputTests: XCTestCase {
         ])
     }
 
+    func testMacClipboardShortcutsUseCommandAndNeverStartLinuxClipboard() async throws {
+        for terminal in [false, true] {
+            for (code, key) in [(kVK_ANSI_C, RemoteKey(0x43)), (kVK_ANSI_V, RemoteKey(0x56))] {
+                let input = recordingInput()
+                let event = try self.key(code, .keyDown, .command)
+                XCTAssertEqual(input.keyboard(event, terminal: terminal, macHost: true) { _ in
+                    XCTFail("A Mac shortcut reached a Sunshine clipboard handler")
+                    return true
+                }, .remote)
+                _ = input.keyboard(try self.key(kVK_Command, .flagsChanged), terminal: terminal, macHost: true)
+                XCTAssertEqual(events, [
+                    .key(.command, down: true, modifiers: 8), .key(key, down: true, modifiers: 8),
+                    .key(key, down: false, modifiers: 8), .key(.command, down: false, modifiers: 0)
+                ])
+                XCTAssertEqual(input.keyboard(try self.key(kVK_ANSI_Q, .keyDown, .command),
+                                              terminal: terminal, macHost: true), .local)
+            }
+        }
+    }
+
     func testPhysicalControlAndShiftAreIndependentOfProfileAndSyntheticKeys() async throws {
         let input = recordingInput()
         _ = input.keyboard(try key(kVK_Control, .flagsChanged, .control), terminal: true)

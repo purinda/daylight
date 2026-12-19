@@ -74,6 +74,7 @@ extension SunshineSessionClient: HostSessions {
 protocol SessionSurface: AnyObject, Sendable {
     nonisolated func submit(_ annexB: Data, codec: CMVideoCodecType) -> Bool
     var inputEnabled: Bool { get set }
+    var macHost: Bool { get set }
     var terminalProfile: Bool { get set }
     var sharpening: Double { get set }
     var onReleaseInput: (() -> Void)? { get set }

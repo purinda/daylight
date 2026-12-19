@@ -31,6 +31,7 @@ private final class ApplicationSurface: SessionSurface {
     nonisolated let codec = OSAllocatedUnfairLock<CMVideoCodecType?>(initialState: nil)
     private(set) var stopped = false
     var inputEnabled = false
+    var macHost = false
     var terminalProfile = false
     var sharpening = 0.0
     var onReleaseInput: (() -> Void)?
@@ -138,6 +139,7 @@ final class ApplicationSessionTests: LoopbackTestCase {
             XCTAssertEqual(surface.frameSize, expected)
             XCTAssertEqual(surface.codec.withLock { $0 }, hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264)
             XCTAssertTrue(surface.inputEnabled)
+            XCTAssertTrue(surface.macHost)
             XCTAssertTrue(LoopbackAudio.isActive)
             try await input.exercise()
             XCTAssertEqual(invitations.withLock { $0 }, requests)

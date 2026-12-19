@@ -3,7 +3,8 @@ import Carbon.HIToolbox
 import CMoonlight
 
 /// Hardware positions on the Mac to Moonlight's US-layout Win32 virtual keys.
-/// Apply the user's layout once, on Linux. Command is never a remote modifier.
+/// Apply the user's layout once on the host. Only supported Command chords
+/// travel to a Mac, so system shortcuts still belong to the client.
 struct RemoteKey: Equatable {
     let vk: Int16
     let extended: Bool
@@ -15,6 +16,7 @@ struct RemoteKey: Equatable {
 
     var modifier: CChar {
         switch vk {
+        case 0x5B: return CChar(MODIFIER_META)
         case 0xA0, 0xA1: return CChar(MODIFIER_SHIFT)
         case 0xA2, 0xA3: return CChar(MODIFIER_CTRL)
         case 0xA4, 0xA5: return CChar(MODIFIER_ALT)
@@ -24,6 +26,7 @@ struct RemoteKey: Equatable {
 
     static let shift = RemoteKey(0xA0)
     static let control = RemoteKey(0xA2)
+    static let command = RemoteKey(0x5B, extended: true)
 
     private static let codes: [Int: Int16] = [
         kVK_ANSI_A: 0x41, kVK_ANSI_B: 0x42, kVK_ANSI_C: 0x43, kVK_ANSI_D: 0x44,
@@ -56,7 +59,7 @@ struct RemoteKey: Equatable {
         kVK_F16: 0x7F, kVK_F17: 0x80, kVK_F18: 0x81, kVK_F19: 0x82, kVK_F20: 0x83
     ]
 
-    static func chord(_ code: Int, flags: NSEvent.ModifierFlags, terminal: Bool) -> [RemoteKey]? {
+    static func chord(_ code: Int, flags: NSEvent.ModifierFlags, terminal: Bool, macHost: Bool = false) -> [RemoteKey]? {
         guard let vk = codes[code] else { return nil }
         // Spaces and Mission Control. Leave the system gesture alone even
         // when AppKit delivers the corresponding arrow event to the app.
@@ -67,14 +70,15 @@ struct RemoteKey: Equatable {
         guard flags.contains(.command) else { return [key] }
         guard flags.isDisjoint(with: [.control, .option]) else { return nil }
 
-        if terminal {
+        if terminal && !macHost {
             guard code == kVK_ANSI_C || code == kVK_ANSI_V else { return nil }
             return [.control, .shift, key]
         }
         let editor = [kVK_ANSI_C, kVK_ANSI_X, kVK_ANSI_V, kVK_ANSI_A, kVK_ANSI_Z,
                       kVK_ANSI_S, kVK_ANSI_F]
         guard editor.contains(code) else { return nil }
-        return flags.contains(.shift) ? [.control, .shift, key] : [.control, key]
+        let shortcut: RemoteKey = macHost ? .command : .control
+        return flags.contains(.shift) ? [shortcut, .shift, key] : [shortcut, key]
     }
 
     static let modifiers: [Int: (key: RemoteKey, flag: NSEvent.ModifierFlags, mask: Int32)] = [

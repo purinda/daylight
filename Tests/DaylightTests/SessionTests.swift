@@ -66,6 +66,7 @@ private final class TestSurface: SessionSurface {
             if oldValue != inputEnabled { stream.record(inputEnabled ? "enable" : "disable") }
         }
     }
+    var macHost = false
     var terminalProfile = false
     var sharpening = 0.0
     var onReleaseInput: (() -> Void)?

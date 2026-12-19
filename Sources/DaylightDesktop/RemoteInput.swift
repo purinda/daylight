@@ -62,7 +62,8 @@ final class RemoteInput {
         textCaptured = textSession == session
     }
 
-    func keyboard(_ event: NSEvent, terminal: Bool, onClipboardShortcut: ((Bool) -> Bool)? = nil) -> Route {
+    func keyboard(_ event: NSEvent, terminal: Bool, macHost: Bool = false,
+                  onClipboardShortcut: ((Bool) -> Bool)? = nil) -> Route {
         let code = Int(event.keyCode)
         let flags = event.modifierFlags
         switch event.type {
@@ -105,11 +106,11 @@ final class RemoteInput {
             // AppKit can omit a Command key equivalent's key-up. A fresh
             // physical down always starts a new gesture.
             if !event.isARepeat, clipboardDecision == .idle { consumedShortcuts.remove(code) }
-            guard let chord = RemoteKey.chord(code, flags: flags, terminal: terminal) else { return .local }
+            guard let chord = RemoteKey.chord(code, flags: flags, terminal: terminal, macHost: macHost) else { return .local }
             guard finishKeyUp() else { return .remote }
             // Sunshine handles repeat. Don't resurrect a key held through a focus change.
             guard !event.isARepeat, bindings[code] == nil else { return .remote }
-            if (code == kVK_ANSI_C || code == kVK_ANSI_V),
+            if !macHost, (code == kVK_ANSI_C || code == kVK_ANSI_V),
                flags.intersection(.deviceIndependentFlagsMask) == .command {
                 guard clipboardDecision == .idle else { return .remote }
                 if let onClipboardShortcut, interceptClipboard(code, using: onClipboardShortcut) {

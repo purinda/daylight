@@ -26,6 +26,7 @@ public final class DesktopView: NSView, Sendable {
     public var sharpening: Double = 0 {
         didSet { sharpening = VideoPresenter.clampedSharpening(sharpening) }
     }
+    package var macHost = false
     public var terminalProfile = false {
         didSet { if oldValue != terminalProfile { remote.cancelPaste() } }
     }
@@ -158,7 +159,7 @@ public final class DesktopView: NSView, Sendable {
                         return event
                     }
                     guard let self, self.captures(event) else { return event }
-                    switch self.remote.keyboard(event, terminal: self.terminalProfile,
+                    switch self.remote.keyboard(event, terminal: self.terminalProfile, macHost: self.macHost,
                                                 onClipboardShortcut: self.onClipboardShortcut) {
                     case .local: return event
                     case .remote: return nil

@@ -188,6 +188,7 @@ final class SessionModel: ObservableObject {
                 let stream = try await client.prepare(computer, mode: requested, preferHEVC: settings.preferHEVC)
                 try Task.checkCancellation()
                 let view = makeSurface()
+                view.macHost = stream.invite != nil
                 view.sharpening = Double(settings.sharpeningPercent) / 100
                 view.terminalProfile = terminal
                 view.onReleaseInput = { [weak self] in
@@ -269,7 +270,7 @@ final class SessionModel: ObservableObject {
         captured = true
         surface.inputEnabled = true
         surface.focus()
-        if let host, clipboard?.enabled == false, let saved = clipboardAccounts[host], saved.autoConnect {
+        if invite == nil, let host, clipboard?.enabled == false, let saved = clipboardAccounts[host], saved.autoConnect {
             // Saving from Settings before a stream authorizes first use once.
             // Normal reconnects require a previously trusted host key.
             let firstUse = saved.startup == .firstUse
@@ -316,7 +317,7 @@ final class SessionModel: ObservableObject {
     }
 
     private func startClipboard(user: String, allowFirstUse: Bool) {
-        guard phase == .playing, let host else { return }
+        guard phase == .playing, invite == nil, let host else { return }
         cancelClipboard()
         clipboardUser = user
         clipboard?.connect(host: host.endpoint.host, user: user, allowFirstUse: allowFirstUse)
@@ -345,7 +346,7 @@ final class SessionModel: ObservableObject {
     func dismissPasteNotice() { pasteNotice = nil }
 
     private func requestClipboard(paste: Bool) -> Bool {
-        guard let clipboard, phase == .playing, captured, let surface, surface.inputEnabled else { return false }
+        guard invite == nil, let clipboard, phase == .playing, captured, let surface, surface.inputEnabled else { return false }
         let generation = inputGeneration
         let profile = terminal
         var consumed = false
