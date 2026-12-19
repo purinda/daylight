@@ -57,7 +57,9 @@ function reviewFile(peer, incoming, file, confirm) {
 // The proposed flow authorises directions for the session. The current host
 // walkthrough above retains its item prompts for the before/after comparison.
 const sharedFolder = 'Downloads/Daylight';
-const automaticSharingNote = `Newly copied text syncs automatically. Incoming files save to ${sharedFolder} and stay closed.`;
+const textSyncNote = 'Newly copied text syncs automatically.';
+const fileReceiptNote = `Incoming files save to ${sharedFolder} and stay closed.`;
+const automaticSharingNote = textSyncNote + ' ' + fileReceiptNote;
 
 function availableFileName(name, savedNames) {
   const normalise = value => value.normalize('NFC').toLowerCase();

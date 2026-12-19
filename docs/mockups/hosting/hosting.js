@@ -9,7 +9,8 @@ const hostScenes = [
   ['lost','Network disconnected'], ['expired','Approval expired'], ['moonlight','Moonlight session'],
   ['current-setup','Current · IP required'], ['any-ip','Proposed · Any IP'],
   ['restricted-ip','Proposed · One IP'], ['any-waiting','Proposed · Ready to pair'],
-  ['any-pin','Proposed · Pairing request']
+  ['any-pin','Proposed · Pairing request'], ['auto-access','Proposed · Allow sharing'],
+  ['auto-live','Proposed · Sharing active']
 ];
 const interfaces = {
   ethernet: {name:'Ethernet', ip:'192.168.1.12', example:'192.168.1.42'},
@@ -21,12 +22,15 @@ const samplePIN = '4826';
 const permissionNames = ['input','sound','sendText','receiveText','sendFile','receiveFile'];
 function newHost() {
   return {proposed:false, optionalIP:false, phase:'off', paired:false, route:'ethernet', address:interfaces.ethernet.example,
-    discover:false, display:'studio', grants:{}, issue:'', transfers:{}, moonlight:false, deadline:0};
+    discover:false, display:'studio', grants:{}, issue:'', transfers:{}, moonlight:false, deadline:0,
+    savedNames:new Set([sampleFiles.incoming.name])};
 }
 let host = newHost();
 let approvalTimer;
 const hosting = () => host.phase !== 'off';
 const active = () => host.phase === 'live';
+// Only the proposed host walkthrough uses session-level sharing.
+const automaticHostSharing = () => host.optionalIP;
 const device = () => host.moonlight ? 'Moonlight' : 'Orchid';
 // The simulated device connects from the allowed IP, or its sample address when unrestricted.
 const sampleDeviceIP = () => host.address || interfaces[host.route].example;
@@ -137,11 +141,15 @@ function waitingDetails() {
     ${approved ? button('Cancel Approval','cancelApproval','btn large push') :
        host.paired ? button('Allow Session…','access','primary large push') : '<small class="push">Waiting for a pairing request…</small>'}</footer>`;
 }
+function hostClipboardStatus() {
+  const sync = automaticHostSharing() && (host.grants.sendText || host.grants.receiveText);
+  return (sync ? 'Automatic · ' : '') + sharingDirection(host.grants,'Text');
+}
 function liveDetails() {
   const {sendText,sendFile} = host.grants;
   return `<section class="options sharing">
     ${row('laptop', device(), escapeHTML(sampleDeviceIP()))}
-    ${row('clipboard','Clipboard', sharingDirection(host.grants,'Text') + (sendText ? button('Send Text…','sendText','btn') : ''))}
+    ${row('clipboard','Clipboard', hostClipboardStatus() + (sendText && !automaticHostSharing() ? button('Send Text…','sendText','btn') : ''))}
     ${row('folder','Files', sharingDirection(host.grants,'File') + (sendFile ? button('Send File…','sendFile','btn') : ''))}
     <div id="transfer"></div></section>
     <footer class="foot">${button('Stop Hosting','stopHosting','btn large')}
@@ -193,6 +201,14 @@ function simulateControls() {
   if (!hostVisible() || !sim) return;
   if (host.phase === 'armed') {
     sim.innerHTML = button('Connect as ' + device(), 'launch','primary') + button('Let Expire','expire','link');
+  } else if (active() && automaticHostSharing()) {
+    const {sendText, receiveText, receiveFile} = host.grants;
+    sim.innerHTML = `<span class="host-simulator"><span class="stackrow">
+      ${sendText ? button('Copy on Mac','copyOnHost','btn') : ''}
+      ${receiveText ? button('Copy on Orchid','copyOnOrchid','btn') : ''}
+      ${receiveFile ? button('Send from Orchid','offerFile','btn',`title="Send ${sampleFiles.incoming.name}"`) : ''}
+      ${button('Drop Network','dropNetwork','link')}</span>
+      ${sendText || receiveText ? '<output id="hostCopyStatus">Copy sample text to try syncing.</output>' : ''}</span>`;
   } else if (active()) {
     sim.innerHTML = (host.grants.receiveText ? button('Offer Text','offerText','btn') : '') +
       (host.grants.receiveFile ? button('Offer File','offerFile','btn') : '') + button('Drop Network','dropNetwork','link');
@@ -260,7 +276,7 @@ function accessPrompt() {
     <label class="spread"><span class="label">${icon('speaker')}System audio</span>${toggle('sound','System audio')}</label>
     <div class="section">${host.moonlight ? '<p>Clipboard and file sharing require Daylight on both devices.</p>' :
       `${sharingPermissions('Orchid')}
-        <small>Each transfer needs confirmation. No clipboard history is shared.</small>`}</div>`,
+        <small>${automaticHostSharing() ? automaticSharingNote : 'Each transfer needs confirmation. No clipboard history is shared.'}</small>`}</div>`,
     '<small>Valid for one connection within 60 seconds.</small>' +
     button('Cancel','cancel','btn') + button('Allow Once','approve','primary'), 'access');
 }
@@ -296,7 +312,7 @@ function details() {
     ${row('display','Display',displayName())}
     ${row('keyboard','Keyboard and mouse',g.input ? 'On' : 'Off')}
     ${row('speaker','System audio',g.sound ? 'On' : 'Off')}
-    ${row('clipboard','Clipboard',sharingDirection(host.grants,'Text'))}
+    ${row('clipboard','Clipboard',hostClipboardStatus())}
     ${row('folder','Files',sharingDirection(host.grants,'File'))}
     <small>End the session to change permissions. Stopping sharing leaves the desktop connected.</small>`,
     (permissionNames.slice(2).some(key => g[key]) ? button('Stop Sharing','stopSharing','btn') : '') +
@@ -357,6 +373,12 @@ const mayShare = key => active() && host.grants[key];
 function clipboardRequest(incoming) {
   const key = incoming ? 'receiveText' : 'sendText';
   if (!mayShare(key)) return;
+  if (automaticHostSharing()) {
+    const flow = incoming ? 'Orchid → This Mac' : 'This Mac → Orchid';
+    const text = incoming ? sampleText.incoming : sampleText.outgoing;
+    $('#hostCopyStatus').textContent = `${flow} · “${text}”`;
+    return;
+  }
   reviewText('Orchid', incoming, incoming ? sampleText.incoming : sampleText.outgoing, () => {
     if (mayShare(key)) notice(incoming ? 'Copied text from Orchid' : 'Text sent to Orchid');
   });
@@ -364,9 +386,10 @@ function clipboardRequest(incoming) {
 function fileRequest(incoming) {
   const key = incoming ? 'receiveFile' : 'sendFile';
   if (!mayShare(key)) return;
-  reviewFile('Orchid', incoming, incoming ? sampleFiles.incoming : sampleFiles.outgoing, transfer => {
-    if (mayShare(key)) beginTransfer(transfer);
-  });
+  const file = incoming ? sampleFiles.incoming : sampleFiles.outgoing;
+  if (!automaticHostSharing()) return reviewFile('Orchid', incoming, file, beginTransfer);
+  if (!incoming) return chooseSharedFile('Orchid', file, beginTransfer);
+  beginTransfer({...file, incoming:true, folder:sharedFolder, name:availableFileName(file.name,host.savedNames)});
 }
 function clearTransfers() {
   for (const t of Object.values(host.transfers)) clearInterval(t.timer);
@@ -388,10 +411,18 @@ function transferStatus([direction,t]) {
     ${t.status === 'busy' ? `<progress aria-label="File progress" max="100" value="${t.percent}"></progress>` : ''}
     <div class="push stackrow">${action}</div></div>`;
 }
+function hostSharingHint() {
+  if (host.moonlight) return 'Clipboard and file sharing require Daylight on both devices.';
+  if (!automaticHostSharing()) return 'Only approved directions are available. Nothing is sent automatically.';
+  const g = host.grants, hints = [];
+  if (g.sendText || g.receiveText) hints.push(textSyncNote);
+  if (g.receiveFile) hints.push(fileReceiptNote);
+  else if (g.sendFile) hints.push('Choose a file to send to Orchid.');
+  return hints.join(' ') || 'Sharing is off for this session.';
+}
 function refreshTransfer() {
   if (!hostVisible() || !active()) return;
-  const hint = host.moonlight ? 'Clipboard and file sharing require Daylight on both devices.' :
-    'Only approved directions are available. Nothing is sent automatically.';
+  const hint = hostSharingHint();
   $('#transfer').innerHTML = Object.entries(host.transfers).map(transferStatus).join('') || `<small>${hint}</small>`;
   for (const b of all('[data-action="offerFile"]')) b.disabled = host.transfers.incoming?.status === 'busy';
   for (const b of all('[data-action="sendFile"]')) b.disabled = host.transfers.outgoing?.status === 'busy';
@@ -412,11 +443,13 @@ function beginTransfer(t, animate = true) {
     if (transfer.percent >= 100) {
       clearInterval(transfer.timer);
       transfer.status = 'done';
+      if (transfer.incoming && automaticHostSharing()) host.savedNames.add(transfer.name);
       refreshTransfer();
     } else if (progress) progress.value = transfer.percent;
   }, 140);
 }
 Object.assign(actions, {
+  copyOnHost: () => clipboardRequest(false), copyOnOrchid: () => clipboardRequest(true),
   sendText: () => clipboardRequest(false), offerText: () => clipboardRequest(true),
   sendFile: () => fileRequest(false), offerFile: () => fileRequest(true),
   cancelTransfer(b) {
@@ -431,7 +464,7 @@ Object.assign(actions, {
 function previewHost(scene) {
   retire('off');
   host = newHost();
-  host.optionalIP = ['any-ip','restricted-ip','any-waiting','any-pin'].includes(scene);
+  host.optionalIP = ['any-ip','restricted-ip','any-waiting','any-pin','auto-access','auto-live'].includes(scene);
   if (scene === 'current-setup' || (host.optionalIP && scene !== 'restricted-ip')) host.address = '';
   if (scene === 'permission') host.issue = 'permission';
   else if (scene === 'lost') { host.issue = 'network'; host.paired = true; }
@@ -439,7 +472,7 @@ function previewHost(scene) {
     host.phase = 'waiting';
     host.paired = !['waiting','pin','any-waiting','any-pin'].includes(scene);
     if (scene === 'expired') host.issue = 'Approval expired. Allow a new session to try again.';
-    if (['armed','live','incoming','receiving','sent','failed','moonlight'].includes(scene)) {
+    if (['armed','live','auto-live','incoming','receiving','sent','failed','moonlight'].includes(scene)) {
       host.phase = scene === 'armed' ? 'armed' : 'live';
       host.moonlight = scene === 'moonlight';
       host.grants = host.moonlight ? {sound:true} : Object.fromEntries(permissionNames.map(key => [key,true]));
@@ -448,7 +481,7 @@ function previewHost(scene) {
   }
   showHost();
   if (scene === 'pin' || scene === 'any-pin') pairingPrompt();
-  if (scene === 'access') accessPrompt();
+  if (scene === 'access' || scene === 'auto-access') accessPrompt();
   if (scene === 'incoming') fileRequest(true);
   if (['receiving','failed','sent'].includes(scene)) {
     const t = {...sampleFiles.incoming, incoming:true};

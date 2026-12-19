@@ -145,6 +145,8 @@ approve([]);
 click('launch');
 check(contains('Orchid is connected') && contains('192.168.2.42') && !contains('Any IP address'),
   'Live session identifies the connected device');
+check(contains('Sharing is off for this session') && !control('copyOnHost') && !control('copyOnOrchid') &&
+  !control('offerFile') && !control('sendFile'), 'No sharing without an explicit grant');
 click('endSession');
 click('confirmEnd');
 check(control('access') && !control('launch'), 'Next session requires a fresh approval');
@@ -156,3 +158,56 @@ scene('any-pin');
 check(find('#sheet').textContent.includes('192.168.1.42') && control('verifyPIN').disabled, 'Sample requester on Ethernet');
 click('decline');
 check(contains('Pairing declined') && contains('Any IP address'), 'Declining leaves the restriction unchanged');
+
+scene('auto-access');
+check(find('#sheet').open && !find('#sheet input:checked') && find('#sheet').textContent.includes('syncs automatically') &&
+  find('#sheet').textContent.includes('Downloads/Daylight'), 'Explain automatic sharing before opt-in');
+find('#sendText').click();
+find('#receiveFile').click();
+click('approve');
+click('launch');
+check(contains('Automatic · Send only') && control('copyOnHost') && !control('copyOnOrchid') &&
+  control('offerFile') && !control('sendFile'), 'Honour independent host grants');
+click('copyOnHost');
+check(!find('#sheet').open && find('#hostCopyStatus').textContent.includes('This Mac → Orchid') &&
+  !contains('Lake walk'), 'A new copy syncs without a prompt or desktop preview');
+click('offerFile');
+check(!find('#sheet').open && contains('Trail guide 2.pdf') && find('progress'), 'Auto-save safely renames a duplicate');
+click('cancelTransfer');
+check(!find('progress') && !contains('Trail guide 2.pdf'), 'Cancel automatic receipt');
+click('endSession');
+click('confirmEnd');
+approve(['receiveText']);
+click('launch');
+check(contains('Automatic · Receive only') && !control('copyOnHost') && !control('offerFile') &&
+  !contains('Downloads/Daylight'), 'Reconnecting clears earlier grants');
+click('copyOnOrchid');
+check(!find('#sheet').open && find('#hostCopyStatus').textContent.includes('Orchid → This Mac') &&
+  !contains('trailhead'), 'Automatic clipboard receipt with no desktop preview');
+
+scene('auto-live');
+check(contains('Automatic · Both directions') && !control('sendText') && !control('offerText') &&
+  !find('progress') && !find('#sheet').open, 'Active sharing waits for a new copy or file choice');
+check(find('#simulator').getBoundingClientRect().bottom <= innerHeight, 'Host simulator stays reachable');
+click('sendFile');
+check(find('#sheet').open && find('#selectedFile'), 'Send opens the file picker');
+click('cancel');
+check(!find('progress'), 'Cancelling the picker sends nothing');
+click('sendFile');
+find('#selectedFile').value = 'Colours.txt';
+find('#selectedFile').dispatchEvent(new Event('change'));
+click('transfer');
+check(!find('#sheet').open && contains('Colours.txt') && find('[data-flow="outgoing"] progress'),
+  'Selecting Send starts the transfer directly');
+click('offerFile');
+check(!find('#sheet').open && document.querySelectorAll('progress').length === 2 &&
+  control('offerFile').disabled && control('sendFile').disabled, 'Simultaneous transfers need no receiver prompts');
+for (let i = 0; i < 60 && find('progress'); i++) await wait(100);
+check(!find('progress') && contains('Saved to Downloads/Daylight') && contains('Trail guide 2.pdf') &&
+  contains('Sent to Orchid') && !find('#sheet').open, 'Finish both transfers without opening a file');
+click('offerFile');
+check(contains('Trail guide 3.pdf'), 'Also protect the previous renamed file');
+click('details');
+click('stopSharing');
+check(!find('progress') && !control('copyOnHost') && !control('copyOnOrchid') && !control('sendFile') &&
+  !control('offerFile') && contains('Orchid is connected'), 'Revocation stops transfers and sync while connected');
