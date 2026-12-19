@@ -261,10 +261,23 @@ through Add, server lookup, saving, reopening and forgetting.
 
 The [Rust host library](Rust/daylight-host) is under development for Apple
 silicon. Daylight opens as a client. It does not listen for incoming connections,
-capture your screen or share files. The host tests cover session lifetime,
-real PIN pairing and an encrypted synthetic H.264 stream over loopback.
-The same live session exchanges clipboard text and files in both directions
-using isolated pasteboards and temporary files.
+capture your screen or share files. Hosting controls are still pending.
+
+To exercise the host on one Apple silicon Mac, use the Xcode environment
+above and run
+
+```sh
+./Scripts/prepare-dependencies.sh
+swift test -c release --scratch-path .build/daylight-host-swift \
+  --filter ApplicationSessionTests
+```
+
+These tests drive the app's session model through PIN pairing, an encrypted
+1440p H.264 stream and a 4K HEVC reconnect. They exchange clipboard text and
+files in both directions and check cancellation and revocation. Both endpoints
+run inside the tests on loopback. They use generated pictures, in-memory
+audio, recorded input, private pasteboards and temporary files.
+
 See the [architecture](docs/host-architecture.md) and
 [delivery checklist](docs/host-milestones.md).
 

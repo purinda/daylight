@@ -31,6 +31,10 @@ passed. The application does not yet expose a host control.
 
 ## Reproduction
 
+For a short end-to-end check on Apple silicon, run the
+[Mac app session tests](../README.md#embedded-mac-host). These pair the
+actual client and embedded host on loopback without opening an app window.
+
 Use Xcode and run the [project checks](../README.md#tests). During development,
 run `Scripts/prepare-host.sh` after Rust edits and
 `swift test --scratch-path .build/daylight-host-swift --filter DaylightHostingTests`
@@ -1750,3 +1754,28 @@ in each build and 15 separate release runs passed.
 The fixture makes grant decisions and connects the sharing channel.
 Operator controls and live device permissions remain deferred. Next
 run the full checks including the new app tests.
+
+## 07:53 AEDT · Combined Mac app and host verification
+
+At `b69a6cd` both debug and release passed 487 Swift tests including 220
+host tests, plus 68 Rust tests each. Rust formatting and Clippy, strict
+C11 and 18 Linux helper tests passed. The offline local app build passed
+signature and plist checks. It contained a single arm64 executable, the
+host dependency notices and only system dynamic dependencies. No copy
+was installed or launched.
+
+Added and ran the short README procedure. All three release session tests
+passed. A developer can now repeat the Mac app pairing, encrypted stream,
+two-way sharing and teardown checks without interacting with a real
+desktop. There is still no way to start hosting from the app window.
+
+Starting with 4K in fresh release processes, 30 seconds per size yielded
+54.64 fps H.264 and 59.92 fps HEVC at 4K, then 60.00 and 59.98 at 1440p.
+Neither decoder saw a gap in frame numbers. The separate ten-second 4K
+encoder checks produced 540 and 599 pictures respectively. Median H.264
+submission time was 17.41 ms, still over a 60 Hz frame interval.
+
+One 4K HEVC run showed a 65.44 ms gap between decoded audio blocks and
+a 29.99 ms shortfall across the sample. This used the in-memory decoder
+without a playback device. Repeat in the other resolution order and
+check audio on real devices before drawing conclusions about playback.
