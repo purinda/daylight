@@ -794,3 +794,24 @@ The test passed in both configurations and three more release runs.
 Three 4K HEVC load runs with 64 MiB each way took 348–355 ms. Recorded
 input p95 was at most 6.1 ms and clipboard p95 at most 2.1 ms. These
 loopback timings do not measure display-to-display latency.
+
+## 02:54 AEDT · Integration check and next boundary
+
+All 401 Swift tests and 68 Rust tests passed in each of debug and release.
+The 18 Linux tests, strict C11 checks, Rust formatting and Clippy passed.
+The local release bundle verified as arm64 with one executable, valid
+signature, plist and dependency notices and only system dynamic libraries.
+A final release run of the 32-cycle reconnect check passed in 23.47 seconds.
+This work used only isolated loopback peers, generated pictures, recording
+input, private pasteboards and temporary files. No installation, public
+listener, live screen access or UI work was involved.
+
+Next exercise the reverse teardown order. Interrupt only the sharing
+connection while two files are active. Verify both partials are discarded,
+the desktop and input continue, pending clipboard writes are denied and
+a second sharing ticket cannot reuse the old approval. HostRun.sharing()
+currently returns the gate's retained session until media teardown. Check
+whether a disconnected session can still be mistaken for a live one.
+Keep the single-use binding rule even if the handle is withdrawn early.
+Physical network, actual capture, signed Keychain, stock Moonlight and UI
+checks remain separate gates.
