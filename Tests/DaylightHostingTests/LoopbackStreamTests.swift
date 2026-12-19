@@ -202,14 +202,23 @@ final class LoopbackStreamTests: XCTestCase {
 
     func testClientRecoversAfterLosingAnEntirePictureIncludingParity() async throws {
         for codec in [HostVideoCodec.h264, .hevc] {
-            try await loseWholePicture(codec)
+            try await recoverAfterLoss(codec, interruption: .network)
         }
     }
 
-    private func loseWholePicture(_ codec: HostVideoCodec) async throws {
+    func testClientRecoversAfterTemporaryVideoSendFailures() async throws {
+        for codec in [HostVideoCodec.h264, .hevc] {
+            try await recoverAfterLoss(codec, interruption: .localSend)
+        }
+    }
+
+    private enum Interruption { case network, localSend }
+
+    private func recoverAfterLoss(_ codec: HostVideoCodec, interruption: Interruption) async throws {
         struct Loss {
             var latest: UInt32 = 0
             var target: UInt32?
+            var sentFirst = false
             var discarded = 0
             var sawIDR = false
         }
@@ -224,38 +233,59 @@ final class LoopbackStreamTests: XCTestCase {
             let lost = state.withLock { loss in
                 loss.latest = number
                 guard number == loss.target else { return false }
+                if interruption == .localSend {
+                    // Interrupt a picture partway through, then reject two
+                    // consecutive attempts to send a fresh keyframe.
+                    if !loss.sentFirst {
+                        loss.sentFirst = true
+                        return false
+                    }
+                    loss.target = loss.discarded < 2 ? number &+ 1 : nil
+                }
                 loss.discarded += 1
                 return true
             }
-            // Lose data and parity after encryption. Report local success
-            // so the sender cannot trigger recovery itself on a send error.
-            return lost || send(sockets, packet, number)
+            // Only the sender-side interruption produces a local error.
+            return lost ? interruption == .network : send(sockets, packet, number)
         }
         try run.authorize(der, desktop, [])
         let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
                                                     height: 720, fps: 60, bitrateKbps: 15_000)
         let decoder = VideoDecoder()
         try await receivePictures(launch, observe: { bytes, format in
-            guard state.withLock({ $0.discarded > 0 && !$0.sawIDR }),
+            guard state.withLock({ $0.discarded >= 3 && !$0.sawIDR }),
                   let unit = try? VideoAccessUnit(annexB: bytes, codec: format),
                   unit.isRandomAccess, unit.sps != nil, unit.pps != nil,
                   codec == .h264 || unit.vps != nil else { return }
             state.withLock { $0.sawIDR = true }
         }, from: host, decoder: decoder, allowHEVC: codec == .hevc, expectedCodec: codec) {
-            // Arm only after the first ten pictures have reached the decoder.
-            state.withLock { $0.target = $0.latest &+ 1 }
-            let until = ContinuousClock.now + .seconds(3)
-            while !state.withLock({ $0.sawIDR }), ContinuousClock.now < until {
-                try await Task.sleep(for: .milliseconds(5))
+            let extended = ProcessInfo.processInfo.environment["DAYLIGHT_HOST_VIDEO_LOAD_TEST"] == "1"
+            for attempt in 0..<(extended ? 2 : 1) {
+                if attempt > 0 {
+                    // Cross the video watchdog interval with a healthy stream.
+                    let before = try XCTUnwrap(decoder.latest?.number)
+                    try await Task.sleep(for: .seconds(11))
+                    XCTAssertGreaterThan(try XCTUnwrap(decoder.latest?.number), before + 100)
+                    XCTAssertEqual(host.status, .inSession)
+                }
+                state.withLock { $0 = Loss(latest: $0.latest, target: $0.latest &+ 1) }
+                let until = ContinuousClock.now + .seconds(3)
+                while !state.withLock({ $0.sawIDR }), ContinuousClock.now < until {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                if interruption == .localSend {
+                    XCTAssertEqual(state.withLock { $0.discarded }, 3)
+                } else {
+                    XCTAssertGreaterThanOrEqual(state.withLock { $0.discarded }, 3)
+                }
+                XCTAssertTrue(state.withLock { $0.sawIDR })
+                let recovered = try XCTUnwrap(decoder.latest?.number)
+                while (decoder.latest?.number ?? 0) < recovered + 10, ContinuousClock.now < until {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                XCTAssertGreaterThanOrEqual(try XCTUnwrap(decoder.latest?.number), recovered + 10)
+                XCTAssertEqual(host.status, .inSession)
             }
-            XCTAssertGreaterThanOrEqual(state.withLock { $0.discarded }, 3)
-            XCTAssertTrue(state.withLock { $0.sawIDR })
-            let recovered = try XCTUnwrap(decoder.latest?.number)
-            while (decoder.latest?.number ?? 0) < recovered + 10, ContinuousClock.now < until {
-                try await Task.sleep(for: .milliseconds(5))
-            }
-            XCTAssertGreaterThanOrEqual(try XCTUnwrap(decoder.latest?.number), recovered + 10)
-            XCTAssertEqual(host.status, .inSession)
         }
         try await expectDisconnect(host)
     }

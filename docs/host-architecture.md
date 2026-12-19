@@ -243,6 +243,18 @@ drops a whole picture including every parity packet after the stream is
 running. The sender sees local success. For H.264 and HEVC the client
 must receive a new random-access picture with all parameter sets and
 decode ten more pictures within three seconds without reconnecting.
+The local failure test delivers one datagram, reports a failed send
+partway through the picture and rejects the next two attempts. The Rust
+packetiser must retire the interrupted block and wait for a keyframe.
+To repeat both kinds of interruption on the same connection after
+eleven seconds of successful sends, use the extended tests.
+
+```sh
+DAYLIGHT_HOST_VIDEO_LOAD_TEST=1 swift test -c release \
+  --scratch-path .build/daylight-host-swift \
+  --filter 'LoopbackStreamTests/testClientRecoversAfter(TemporaryVideoSendFailures|LosingAnEntirePictureIncludingParity)'
+```
+
 Sustained loss on an actual LAN still needs measurement.
 
 ### Local authorization

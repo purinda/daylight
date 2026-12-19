@@ -65,6 +65,7 @@ service starts as part of this milestone.
 - [x] Implement video parity and recover through the actual Daylight decoder when the first encrypted packet of every picture goes missing.
 - [x] Recover on H.264 and HEVC after a whole picture and its parity are lost, without reconnecting.
 - [x] End the session and release input and sharing on sustained local video send failure despite active control traffic.
+- [x] Recover after partial sends and repeated local errors in H.264 and HEVC. Cross the video timeout with healthy traffic and recover again.
 - [x] Add audio parity and recover two missing encrypted Opus packets per block through the client’s actual audio queue on loopback.
 - [ ] Measure audio and video recovery on a physical LAN and verify against a separately installed Moonlight client.
 - [x] Implement the ScreenCaptureKit source, feed generated Core Media samples through the adapter and hardware H.264 stream, and stop on a blank screen.

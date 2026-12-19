@@ -589,3 +589,22 @@ The isolated arm64 app rebuilt and passed signature, plist, notice,
 executable and dependency checks. The installed app remains unchanged.
 Next exercise temporary send interruptions across more than ten seconds
 of healthy media, confirm keyframe recovery and repeat the full suites.
+
+## 02:02 AEDT · Repeated video interruptions
+
+The client recovered from a partial picture followed by two local send
+errors, on both H.264 and HEVC. In the extended release runs each
+connection stayed open through eleven seconds of good media and recovered
+a second time. Whole-picture loss also passed both rounds. Each recovery
+included a fresh random-access picture with parameter sets followed by
+ten decoded pictures within three seconds.
+
+Both debug and release passed 389 Swift and 68 Rust tests each. All 18
+Linux tests, Rust formatting and Clippy, strict C checks and isolated arm64
+bundle checks passed. The shell initially treated an empty warning search
+after debug as failure. Release and packaging ran separately with the
+warning scan corrected. No build or test assertion changed for that.
+
+Next check clipboard actions delayed across a newer delivery, a completed
+write or a change of session. The current adapter takes any string while
+the receive permission is active.
