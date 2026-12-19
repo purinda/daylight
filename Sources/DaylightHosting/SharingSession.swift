@@ -11,13 +11,22 @@ final class ClipboardDelivery: Sendable, Equatable, CustomStringConvertible {
     var description: String { "ClipboardDelivery(<redacted>)" }
 }
 
+/// Each sender starts numbering files at one on a new connection. Keep
+/// the local session and direction with every asynchronous file decision.
+struct FileTransferID: Sendable, Hashable {
+    enum Direction: Sendable { case incoming, outgoing }
+    fileprivate let session: UUID
+    let direction: Direction
+    let sequence: UInt64
+}
+
 enum SharingEvent: Sendable, Equatable {
     case text(ClipboardDelivery)
-    case offered(id: UInt64, name: String, size: UInt64)
-    case declined(UInt64)
-    case sent(UInt64)
-    case received(UInt64)
-    case cancelled(UInt64, sending: Bool)
+    case offered(id: FileTransferID, name: String, size: UInt64)
+    case declined(FileTransferID)
+    case sent(FileTransferID)
+    case received(FileTransferID)
+    case cancelled(FileTransferID)
 }
 
 /// One ordered TLS channel. Each direction has at most one file operation
@@ -29,6 +38,7 @@ final class SharingSession: @unchecked Sendable {
     private let queue: DispatchQueue
     private let io = DispatchQueue(label: "app.daylight.sharing.files", qos: .utility)
     private let engine: SharingProtocol
+    private let sessionID = UUID()
     private var active = true
     // The consumer owns the text. Keep only the latest delivery identity.
     private weak var pendingClipboard: ClipboardDelivery?
@@ -153,7 +163,16 @@ final class SharingSession: @unchecked Sendable {
         }
     }
 
-    func offer(_ url: URL) async throws -> UInt64 {
+    private func transfer(_ sequence: UInt64, _ direction: FileTransferID.Direction) -> FileTransferID {
+        FileTransferID(session: sessionID, direction: direction, sequence: sequence)
+    }
+
+    private func incomingID(_ transfer: FileTransferID) throws -> UInt64 {
+        guard transfer.session == sessionID, transfer.direction == .incoming else { throw SharingFailure.denied }
+        return transfer.sequence
+    }
+
+    func offer(_ url: URL) async throws -> FileTransferID {
         guard permissions.contains(.sendFiles) else { throw SharingFailure.denied }
         let source = try await prepare { try SharedFileSource(url: url) }
         try Task.checkCancellation()
@@ -161,11 +180,12 @@ final class SharingSession: @unchecked Sendable {
             guard sending == nil else { throw SharingFailure.busy }
             let id = try send(.offer, value: source.size, data: Data(source.name.utf8)).id
             sending = Outgoing(id: id, source: source)
-            return id
+            return transfer(id, .outgoing)
         }
     }
 
-    func accept(_ id: UInt64, at url: URL) async throws {
+    func accept(_ transfer: FileTransferID, at url: URL) async throws {
+        let id = try incomingID(transfer)
         let slot = Reservation()
         let size = try queue.sync {
             guard let incoming = receiving, incoming.id == id, incoming.destination == nil,
@@ -198,15 +218,17 @@ final class SharingSession: @unchecked Sendable {
         }
     }
 
-    func decline(_ id: UInt64) throws {
+    func decline(_ transfer: FileTransferID) throws {
+        let id = try incomingID(transfer)
         try queue.sync {
             _ = try send(.decline, id: id)
             discardIncoming()
         }
     }
 
-    func cancel(_ id: UInt64, sending: Bool) throws {
-        try queue.sync { try abort(id, sending: sending) }
+    func cancel(_ transfer: FileTransferID) throws {
+        guard transfer.session == sessionID else { throw SharingFailure.denied }
+        try queue.sync { try abort(transfer.sequence, sending: transfer.direction == .outgoing) }
     }
 
     private func abort(_ id: UInt64, sending: Bool) throws {
@@ -216,7 +238,7 @@ final class SharingSession: @unchecked Sendable {
 
     private func cancelled(_ id: UInt64, sending: Bool) {
         if sending { self.sending = nil } else { discardIncoming() }
-        publish(.cancelled(id, sending: sending))
+        publish(.cancelled(transfer(id, sending ? .outgoing : .incoming)))
     }
 
     private func publish(_ event: SharingEvent) {
@@ -270,12 +292,13 @@ final class SharingSession: @unchecked Sendable {
         case .offer:
             receiveProgress = .now
             receiving = (id, event.value, nil)
-            publish(.offered(id: id, name: String(decoding: event.data, as: UTF8.self), size: event.value))
+            publish(.offered(id: transfer(id, .incoming), name: String(decoding: event.data, as: UTF8.self),
+                             size: event.value))
         case .accept:
             readSource(id: id)
         case .decline:
             sending = nil
-            publish(.declined(id))
+            publish(.declined(transfer(id, .outgoing)))
         case .chunk, .finish:
             guard let destination = receiving?.destination, receiving?.id == id else {
                 throw SharingFailure.malformed
@@ -284,7 +307,7 @@ final class SharingSession: @unchecked Sendable {
             return // Resume receiving only after this bounded I/O completes.
         case .committed:
             sending = nil
-            publish(.sent(id))
+            publish(.sent(transfer(id, .outgoing)))
         case .cancelSender, .cancelReceiver:
             cancelled(id, sending: event.kind == .cancelReceiver)
         case .progress:
@@ -345,7 +368,7 @@ final class SharingSession: @unchecked Sendable {
                         try destination.commit()
                         self.receiving = nil
                         _ = try self.send(.committed, id: event.id)
-                        self.publish(.received(event.id))
+                        self.publish(.received(self.transfer(event.id, .incoming)))
                     } else {
                         let end = event.value + UInt64(event.data.count)
                         let interval: UInt64 = 256 * 1024

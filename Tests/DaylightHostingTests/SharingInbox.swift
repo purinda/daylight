@@ -3,7 +3,7 @@ import Foundation
 
 @MainActor
 final class SharingInbox {
-    private enum Failure: Error { case timedOut, unexpectedText }
+    private enum Failure: Error { case timedOut, unexpectedText, unexpectedOffer }
     private var pending: [SharingEvent] = []
     private var waiting: (matches: (SharingEvent) -> Bool, completion: CheckedContinuation<SharingEvent, Error>)?
     private var reader: Task<Void, Never>?
@@ -37,6 +37,18 @@ final class SharingInbox {
         guard case .text(let delivery) = event, delivery.text.utf8.elementsEqual(expected.utf8)
         else { throw Failure.unexpectedText }
         return delivery
+    }
+
+    func takeOffer(for sent: FileTransferID, source: URL, size: Int) async throws -> FileTransferID {
+        let event = try await next {
+            if case .offered = $0 { return true }
+            return false
+        }
+        guard case let .offered(transfer, name, length) = event, transfer.direction == .incoming,
+              sent.direction == .outgoing, transfer.sequence == sent.sequence,
+              name == source.lastPathComponent, length == UInt64(size)
+        else { throw Failure.unexpectedOffer }
+        return transfer
     }
 
     private func next(matching matches: @escaping (SharingEvent) -> Bool) async throws -> SharingEvent {

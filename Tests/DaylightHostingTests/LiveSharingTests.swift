@@ -279,37 +279,48 @@ final class LiveSharingTests: XCTestCase {
         try dataB.write(to: sourceB)
         let outA = try await local.offer(sourceA)
         let outB = try await remote.offer(sourceB)
-        try await remoteInbox.take(.offered(id: outA, name: sourceA.lastPathComponent, size: UInt64(dataA.count)))
-        try await localInbox.take(.offered(id: outB, name: sourceB.lastPathComponent, size: UInt64(dataB.count)))
+        let inB = try await remoteInbox.takeOffer(for: outA, source: sourceA, size: dataA.count)
+        let inA = try await localInbox.takeOffer(for: outB, source: sourceB, size: dataB.count)
+        // Both directions start at one. The sender's handle and a handle
+        // from the other endpoint cannot approve this incoming file.
+        XCTAssertEqual(inA.sequence, outA.sequence)
+        for wrong in [outA, inB] {
+            XCTAssertThrowsError(try local.decline(wrong))
+            do {
+                try await local.accept(wrong, at: targetA)
+                XCTFail("An unrelated handle approved a file")
+            } catch { XCTAssertEqual(error as? SharingFailure, .denied) }
+        }
+        XCTAssertThrowsError(try local.cancel(inB))
         XCTAssertFalse(manager.fileExists(atPath: targetA.path))
         do {
-            try await local.accept(outB, at: sourceA)
+            try await local.accept(inA, at: sourceA)
             XCTFail("Overwrote existing file")
         } catch { XCTAssertTrue(try Data(contentsOf: sourceA) == dataA) }
-        try await local.accept(outB, at: targetA)
-        try await remote.accept(outA, at: targetB)
-        try await localInbox.take(.received(outB))
-        try await remoteInbox.take(.received(outA))
+        try await local.accept(inA, at: targetA)
+        try await remote.accept(inB, at: targetB)
+        try await localInbox.take(.received(inA))
+        try await remoteInbox.take(.received(inB))
         try await localInbox.take(.sent(outA))
         try await remoteInbox.take(.sent(outB))
         XCTAssertTrue(try Data(contentsOf: targetB) == dataA)
         XCTAssertTrue(try Data(contentsOf: targetA) == dataB)
         let decline = try await local.offer(sourceA)
-        try await remoteInbox.take(.offered(id: decline, name: sourceA.lastPathComponent, size: UInt64(dataA.count)))
-        try remote.decline(decline)
+        let rejected = try await remoteInbox.takeOffer(for: decline, source: sourceA, size: dataA.count)
+        try remote.decline(rejected)
         try await localInbox.take(.declined(decline))
         let cancel = try await remote.offer(sourceB)
-        try await localInbox.take(.offered(id: cancel, name: sourceB.lastPathComponent, size: UInt64(dataB.count)))
-        try remote.cancel(cancel, sending: true)
-        try await localInbox.take(.cancelled(cancel, sending: false))
+        let cancelled = try await localInbox.takeOffer(for: cancel, source: sourceB, size: dataB.count)
+        try remote.cancel(cancel)
+        try await localInbox.take(.cancelled(cancelled))
         // Cancel after accepting while the sender can already be writing
         // its first chunk. A crossed packet must leave the channel usable.
         let race = try await remote.offer(sourceB)
-        try await localInbox.take(.offered(id: race, name: sourceB.lastPathComponent, size: UInt64(dataB.count)))
+        let interrupted = try await localInbox.takeOffer(for: race, source: sourceB, size: dataB.count)
         let unfinished = directory.appendingPathComponent("Interrupted.bin")
-        try await local.accept(race, at: unfinished)
-        try local.cancel(race, sending: false)
-        try await remoteInbox.take(.cancelled(race, sending: true))
+        try await local.accept(interrupted, at: unfinished)
+        try local.cancel(interrupted)
+        try await remoteInbox.take(.cancelled(race))
         XCTAssertFalse(manager.fileExists(atPath: unfinished.path))
         XCTAssertEqual(try manager.contentsOfDirectory(atPath: directory.path).count, 4)
     }
@@ -349,8 +360,8 @@ final class LiveSharingTests: XCTestCase {
         try Data(repeating: 0x53, count: bytes).write(to: b)
         let out = try await host.session.offer(a)
         let back = try await client.session.offer(b)
-        try await client.inbox.take(.offered(id: out, name: a.lastPathComponent, size: UInt64(bytes)))
-        try await host.inbox.take(.offered(id: back, name: b.lastPathComponent, size: UInt64(bytes)))
+        let downloadID = try await client.inbox.takeOffer(for: out, source: a, size: bytes)
+        let uploadID = try await host.inbox.takeOffer(for: back, source: b, size: bytes)
 
         // Only partially written destinations have a nonzero length below
         // the source size. Check both before and after each timed sample.
@@ -362,8 +373,8 @@ final class LiveSharingTests: XCTestCase {
             }.count == 2
         }
         let start = ContinuousClock.now
-        try await client.session.accept(out, at: download)
-        try await host.session.accept(back, at: upload)
+        try await client.session.accept(downloadID, at: download)
+        try await host.session.accept(uploadID, at: upload)
         let deadline = start.advanced(by: .seconds(30))
         while try !bothWriting(), !manager.fileExists(atPath: download.path),
               !manager.fileExists(atPath: upload.path), ContinuousClock.now < deadline {
@@ -400,8 +411,8 @@ final class LiveSharingTests: XCTestCase {
             toHost.append(reply)
             last = frame
         }
-        try await client.inbox.take(.received(out))
-        try await host.inbox.take(.received(back))
+        try await client.inbox.take(.received(downloadID))
+        try await host.inbox.take(.received(uploadID))
         try await host.inbox.take(.sent(out))
         try await client.inbox.take(.sent(back))
         let elapsed = start.duration(to: .now)

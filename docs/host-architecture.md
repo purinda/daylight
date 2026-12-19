@@ -389,6 +389,13 @@ Enforce a size cap, bounded chunks, ordered offsets and end-to-end SHA-256.
 Cancel on truncation, overflow, digest mismatch, timeout, revocation or
 disconnect. Limit concurrency and give clipboard traffic priority.
 
+The local transfer ID combines the session, direction and sender's
+sequence. Only the sequence crosses the wire. For example, two peers
+can offer file 1 at the same time. The receiving Mac can accept only its
+incoming offer. The outgoing transfer and an earlier session's file 1
+cannot authorize that destination. Cancellation derives the direction
+from the same local ID.
+
 The Mac adapter reads only explicitly selected regular files and refuses
 symlink traversal. A receiver reserves storage in a private staging file
 beside its chosen destination. After verification and flush, it rechecks

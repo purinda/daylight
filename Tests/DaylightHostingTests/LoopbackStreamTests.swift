@@ -116,6 +116,57 @@ final class LoopbackStreamTests: XCTestCase {
         XCTAssertEqual(input.releases, 1)
     }
 
+    func testFileApprovalCannotFollowTheControllerAcrossStreams() async throws {
+        let (host, run, endpoint, client, der) = try await pairedHost(sharing: true)
+        defer { host.stop() }
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: folder) }
+        let source = folder.appendingPathComponent("document.txt")
+        let destination = folder.appendingPathComponent("selected.txt")
+        var previous: (incoming: FileTransferID, outgoing: FileTransferID)?
+        for byte in [UInt8(65), UInt8(66)] {
+            let bytes = Data(repeating: byte, count: 4096)
+            try bytes.write(to: source)
+            try run.authorize(der, .synthetic, [.sendFiles])
+            let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                                        height: 720, fps: 60, bitrateKbps: 15_000)
+            try await receivePictures(launch, from: host) {
+                let address = try XCTUnwrap(launch.daylightEndpoint)
+                let ticket = try await client.sharingInvitation(id: run.id, endpoint: address)
+                let remote = try await SharingSession.connect(ticket, grants: [.receiveFiles])
+                defer { remote.stop() }
+                let local = try XCTUnwrap(run.sharing())
+                let inbox = SharingInbox(remote), sender = SharingInbox(local)
+                let offered = try await local.offer(source)
+                let incoming = try await inbox.takeOffer(for: offered, source: source, size: bytes.count)
+                guard let stale = previous else {
+                    previous = (incoming, offered)
+                    return
+                }
+                // Identical controller, wire number, name and length. Only
+                // the content and the stream have changed.
+                XCTAssertEqual(stale.incoming.sequence, incoming.sequence)
+                XCTAssertNotEqual(stale.incoming, incoming)
+                XCTAssertThrowsError(try remote.decline(stale.incoming))
+                XCTAssertThrowsError(try remote.cancel(stale.incoming))
+                XCTAssertThrowsError(try local.cancel(stale.outgoing))
+                do {
+                    try await remote.accept(stale.incoming, at: destination)
+                    XCTFail("A previous stream's file approval was accepted")
+                } catch { XCTAssertEqual(error as? SharingFailure, .denied) }
+                XCTAssertFalse(manager.fileExists(atPath: destination.path))
+                XCTAssertEqual(try manager.contentsOfDirectory(atPath: folder.path), [source.lastPathComponent])
+                try await remote.accept(incoming, at: destination)
+                try await inbox.take(.received(incoming))
+                try await sender.take(.sent(offered))
+                XCTAssertTrue(try Data(contentsOf: destination) == bytes)
+            }
+            try await expectDisconnect(host)
+        }
+    }
+
     func testEitherPeerCanRestrictTheStreamToH264() async throws {
         for hostOffersHEVC in [true, false] {
             let (host, run, endpoint, client, der) = try await pairedHost(allowHEVC: hostOffersHEVC)

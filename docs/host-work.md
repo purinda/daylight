@@ -629,3 +629,23 @@ All 13 focused tests passed in both modes. Three release runs transferred
 36–37 complete samples. Clipboard p95 was 1.81–2.21 ms and recorded input
 p95 was 5.86–5.97 ms. Next check whether a delayed file decision can be
 applied to a transfer with the same number in another session.
+
+## 02:08 AEDT · File approval follows the exact offer
+
+Reproduced an old file number authorizing a new transfer. The test used
+two successive streams with the same paired certificate, first sequence,
+name and size but different synthetic contents. The receiver accepted
+the old decision and published the new bytes before the fix.
+
+Each local transfer now carries session and direction alongside the wire
+sequence. Accept, decline and cancel reject stale decisions before file
+I/O. Cancellation uses the direction already on the ID. A fresh decision
+still publishes the verified file and confirms receipt. No wire change.
+This assumes every new stream requires distinct file decisions.
+
+Both modes passed 25 focused tests. Three 4K HEVC runs transferred 64 MiB
+in each direction in 365–368 ms, with 36–37 input and clipboard samples
+per run. Next close the gap between the documented sharing lifetime and
+the actual listener. Enabling sharing currently opens its TLS port at host
+startup, even before there are grants. The gate already denies tickets
+until the approved desktop is sending pictures.
