@@ -1220,3 +1220,24 @@ runs each passed an occupied lookup followed by an occupied authenticated
 launch, encrypted video and disconnect. Persistent conflicts and an
 unexpected server certificate both failed as required in all five runs.
 Next cover the dedicated sharing connection before sending its ticket.
+
+## 04:40 AEDT · Recover sharing setup without resending the ticket
+
+A forced sharing source-port conflict previously produced a generic
+connection error and failed the live test. The dedicated TLS connection
+now uses the same one-replacement policy as control. Only the opening
+phase can signal a conflict. The caller sends the ticket after the pin,
+client identity and negotiated protocol all pass. Transport failures
+during opening retain a numeric POSIX or TLS reason for test diagnostics.
+The listener and its ticket expiry stay unchanged.
+
+All 41 focused tests passed in debug and release. The new test forces
+two blocked sockets, verifies that sharing has not started, then opens
+the same invitation after one more collision. It exchanges text and
+files both ways while 4K HEVC plays and rejects a subsequent replay.
+Three extra release runs each verified simultaneous 64 MiB transfers
+both ways in 350–353 ms. Audio and video advanced with no frame gaps.
+Across the runs, p95 recorded input was at most 5.63 ms. Clipboard p95
+was at most 2.17 ms to the client and 2.03 ms to the host. Three extra
+runs each verified pin rejection and cancellation during a stalled TLS
+handshake on the replacement socket. These are private loopback results.

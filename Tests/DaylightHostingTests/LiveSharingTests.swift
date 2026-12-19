@@ -24,6 +24,10 @@ final class LiveSharingTests: LoopbackTestCase {
         try await exchange(ending: .sleep, motion4K: .h264)
     }
 
+    func testTwoWayClipboardAndFilesAfterSharingPortConflict() async throws {
+        try await exchange(ending: .sleep, motion4K: .hevc, exercise: .portConflict)
+    }
+
     func testInterfaceLossEndsTheLiveStreamAndBothSharingDirections() async throws {
         try await exchange(ending: .interfaceLoss)
     }
@@ -65,7 +69,7 @@ final class LiveSharingTests: LoopbackTestCase {
     }
 
     private enum Ending { case sleep, interfaceLoss, sharingLoss(hostStops: Bool), revocation(StoragePause.Stage?) }
-    private enum Exercise { case ordinary, expiry, fileConflicts, slowStorage, replaceCancelled }
+    private enum Exercise { case ordinary, portConflict, expiry, fileConflicts, slowStorage, replaceCancelled }
 
     private func exchange(ending: Ending, motion4K: HostVideoCodec? = nil, exercise: Exercise = .ordinary) async throws {
         let workspace = NotificationCenter()
@@ -140,7 +144,12 @@ final class LiveSharingTests: LoopbackTestCase {
             XCTFail("Accepted an expired ticket")
         } catch {}
         let invitation = try await client.sharingInvitation(id: run.id, endpoint: verified)
-        let remote = try await SharingSession.connect(invitation, grants: all)
+        let remote: SharingSession
+        if exercise == .portConflict {
+            remote = try await connectAfterPortConflict(invitation, on: run, grants: all)
+        } else {
+            remote = try await SharingSession.connect(invitation, grants: all)
+        }
         defer { remote.stop() }
         let local = try XCTUnwrap(run.sharing())
         XCTAssertEqual(remote.permissions, all)
@@ -175,7 +184,7 @@ final class LiveSharingTests: LoopbackTestCase {
         let a = SharingPeer(session: local, inbox: localInbox, board: isolated)
         let b = SharingPeer(session: remote, inbox: remoteInbox, board: second)
         switch exercise {
-        case .ordinary: break
+        case .ordinary, .portConflict: break
         case .expiry:
             try await checkUnansweredOffers(a, b) { elapsed in
                 clock.withLock { $0 = $0.advanced(by: elapsed) }

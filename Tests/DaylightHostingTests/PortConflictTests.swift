@@ -34,6 +34,29 @@ final class OccupiedSourcePort: Sendable {
     }
 }
 
+extension LiveSharingTests {
+    func connectAfterPortConflict(_ invitation: SharingInvitation, on run: HostRun,
+                                  grants: SharingPermissions) async throws -> SharingSession {
+        let blocked = OccupiedSourcePort(run.port, always: true)
+        do {
+            let unexpected = try await SharingSession.connect(invitation, grants: grants, connector: blocked.connector)
+            unexpected.stop()
+            XCTFail("Bound a port already in use")
+        } catch let error as SharingTransportError {
+            XCTAssertEqual(error, .network(.EADDRINUSE))
+        }
+        XCTAssertEqual(blocked.attempts, 2)
+        XCTAssertNil(run.sharing())
+
+        // Neither failed socket sent the single-use ticket. The same
+        // invitation must still work after a transient conflict.
+        let transient = OccupiedSourcePort(run.port)
+        let session = try await SharingSession.connect(invitation, grants: grants, connector: transient.connector)
+        XCTAssertEqual(transient.attempts, 2)
+        return session
+    }
+}
+
 extension LoopbackStreamTests {
     func testSourcePortConflictsBeforeLookupAndAuthenticatedLaunch() async throws {
         let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter()))

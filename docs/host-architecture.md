@@ -67,7 +67,7 @@ Actual LAN binding and discovery still need a separate device trial.
 
 ### Recovering from an occupied client port
 
-When a control connection reports `EADDRINUSE` before sending any
+When a control or sharing connection reports `EADDRINUSE` before sending any
 request, the [client connector](../Sources/DaylightHosts/TCPConnector.swift)
 can replace the socket once. The replacement uses a new Network.framework
 privacy context because a cached path can retain the conflicting source
@@ -76,6 +76,14 @@ checks and lets the system choose an ephemeral port. A second conflict
 returns the original numeric error. The connector never enables port
 reuse, changes a host listener or resends a submitted request. Local
 network permission handling remains separate.
+
+The sharing connector finishes before the client sends its single-use
+ticket. If socket setup fails twice, the same unused invitation remains
+valid until its original expiry. A failure after TLS readiness ends the
+channel and cannot start another attempt. The [loopback tests](../Tests/DaylightHostingTests/PortConflictTests.swift)
+verify this ordering with both ends of a live stream. Test diagnostics
+can report the phase and numeric socket or TLS error without addresses,
+credentials or clipboard contents.
 
 ## Optional network discovery
 

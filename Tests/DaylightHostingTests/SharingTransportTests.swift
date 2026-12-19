@@ -4,6 +4,7 @@ import Foundation
 import Network
 import Security
 import XCTest
+import os
 @testable import DaylightHosting
 @testable import DaylightPairing
 
@@ -30,7 +31,7 @@ private final class DelayedCompletions: SharingChannel {
     func stop() { pipe.stop() }
 }
 
-final class SharingTransportTests: XCTestCase {
+final class SharingTransportTests: LoopbackTestCase {
     private let queue = DispatchQueue(label: "test.daylight.sharing")
     private var server: ClientCredentials!
     private var client: ClientCredentials!
@@ -284,6 +285,70 @@ final class SharingTransportTests: XCTestCase {
             XCTFail("Changed server certificate was accepted")
         } catch {}
         await fulfillment(of: [rejected], timeout: 0.1)
+    }
+
+    func testReplacementSharingSocketChecksTheHostPinAgain() async throws {
+        let rejected = expectation(description: "No sharing peer is admitted with a changed server pin")
+        rejected.isInverted = true
+        let port = try await listen(onAccept: rejected)
+        let control = try ControlListener(queue: queue, identity: nil, verify: { _ in false }) { _, _, _ in
+            XCTFail("No request should reach the reserved port")
+            return ""
+        }
+        defer { control.stop() }
+        let conflict = try await OccupiedSourcePort(control.start())
+        do {
+            let pipe = try await SharingPipe.connect(queue: queue, address: .loopback, port: port,
+                                                     identity: client.identity(), serverDER: clientDER,
+                                                     connector: conflict.connector)
+            pipe.stop()
+            XCTFail("Accepted a changed certificate after replacing the socket")
+        } catch let error as SharingTransportError {
+            XCTAssertNotEqual(error, .network(.EADDRINUSE))
+        }
+        XCTAssertEqual(conflict.attempts, 2)
+        await fulfillment(of: [rejected], timeout: 0.1)
+    }
+
+    func testCancellationWhileReplacementSharingSocketWaitsForTLS() async throws {
+        let ready = expectation(description: "Loopback listener ready")
+        let pending = expectation(description: "Replacement socket started TLS")
+        let held = OSAllocatedUnfairLock<NWConnection?>(initialState: nil)
+        let listener = try HostNetwork().listener(.sharing, tls: nil)
+        defer {
+            listener.cancel()
+            held.withLock { $0 }?.forceCancel()
+        }
+        listener.stateUpdateHandler = { state in
+            if case .ready = state { ready.fulfill() }
+        }
+        listener.newConnectionHandler = { [queue] connection in
+            held.withLock { $0 = connection }
+            connection.start(queue: queue)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { bytes, _, _, _ in
+                if bytes?.count == 1 { pending.fulfill() }
+            }
+        }
+        listener.start(queue: queue)
+        await fulfillment(of: [ready], timeout: 3)
+        let port = try XCTUnwrap(listener.port?.rawValue)
+        let spare = expectation(description: "No unexpected sharing session")
+        spare.isInverted = true
+        let conflict = try await OccupiedSourcePort(listen(onAccept: spare))
+        let task = Task {
+            try await SharingPipe.connect(queue: queue, address: .loopback, port: port,
+                                          identity: client.identity(), serverDER: serverDER,
+                                          connector: conflict.connector)
+        }
+        await fulfillment(of: [pending], timeout: 3)
+        task.cancel()
+        do {
+            let pipe = try await task.value
+            pipe.stop()
+            XCTFail("Established a cancelled sharing connection")
+        } catch is CancellationError {}
+        XCTAssertEqual(conflict.attempts, 2)
+        await fulfillment(of: [spare], timeout: 0.1)
     }
 
     func testPinnedControlServiceCannotBeUsedAsSharingEndpoint() async throws {

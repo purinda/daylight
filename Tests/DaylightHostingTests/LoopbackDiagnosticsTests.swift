@@ -1,7 +1,17 @@
 import XCTest
+@testable import DaylightHosting
 @testable import DaylightPairing
 
 final class LoopbackDiagnosticsTests: LoopbackTestCase {
+    func testSharingSetupKeepsOnlyTheNumericTransportReason() {
+        let conflict = SharingTransportError(.posix(.EADDRINUSE))
+        XCTAssertEqual(Self.transportDetail(conflict as NSError),
+                       "phase=SHARE posix=\(POSIXErrorCode.EADDRINUSE.rawValue)")
+        XCTAssertEqual(Self.transportDetail(SharingTransportError(.tls(-1))), "phase=SHARE tls=-1")
+        XCTAssertEqual(Self.transportDetail(SharingTransportError.timeout), "phase=SHARE timeout")
+        XCTAssertNil(Self.transportDetail(SharingTransportError.identity))
+    }
+
     func testBridgedTransportErrorsKeepNumericReasonAndAttempt() {
         let failure = StartupFailure(step: .lookup, cause: .network(.EHOSTUNREACH), attempt: 2)
         XCTAssertEqual(Self.transportDetail(failure as NSError),

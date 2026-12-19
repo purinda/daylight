@@ -51,6 +51,7 @@ service starts as part of this milestone.
 
 - [x] Bind an encrypted extension to one verified controller and stream. Test expiry, ticket reuse, wrong identities, protocol confusion and a stream without extensions.
 - [x] Open a sharing port only for an approved ticket. Close it on expiry, replacement or successful binding. Verify failed creation, retry and unexpected listener loss.
+- [x] Replace a conflicting sharing socket before sending its ticket. Verify cancellation during TLS, host pinning and live two-way sharing with the original invitation.
 - [x] Connect both clipboard directions to a pasteboard adapter. Test consent, change counts and sensitive types using isolated pasteboards.
 - [x] Bind each clipboard write to the latest authenticated delivery. Reject replay, superseded decisions and deliveries from a previous stream.
 - [x] Connect file offers to explicit URLs, bounded queues and private staging. Verify no overwrite, source changes, cancellation, receiver acknowledgement and cleanup.

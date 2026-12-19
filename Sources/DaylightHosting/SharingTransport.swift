@@ -3,7 +3,17 @@ import Foundation
 import Network
 import Security
 
-private enum SharingTransportError: Error { case identity, connection, unavailable }
+enum SharingTransportError: Error, Equatable {
+    case identity, connection, unavailable, timeout, network(POSIXErrorCode), tls(OSStatus)
+
+    init(_ error: NWError) {
+        switch error {
+        case .posix(let code): self = .network(code)
+        case .tls(let status): self = .tls(status)
+        default: self = .connection
+        }
+    }
+}
 
 /// Use a dedicated TLS protocol so a paired control socket cannot accidentally
 /// be used for sharing. Both sides authenticate against the paired leaf DER.
@@ -137,8 +147,8 @@ final class SharingListener: @unchecked Sendable {
             return true
         }
         guard admitted else { return pipe.stop() }
-        pipe.open(ready: { [weak self, weak pipe] der in
-            guard let self, let pipe, let der, self.verify(der),
+        pipe.open(ready: { [weak self, weak pipe] result in
+            guard let self, let pipe, case .success(let der) = result, self.verify(der),
                   self.lock.withLock({ self.pipes[id] === pipe }) else {
                 pipe?.stop()
                 return
@@ -184,7 +194,8 @@ final class SharingPipe: SharingChannel, @unchecked Sendable {
     private let queue: DispatchQueue
 
     private let lock = NSLock()
-    private enum Phase { case idle, opening((Data?) -> Void), ready, stopped }
+    fileprivate typealias OpenCompletion = (Result<Data, Error>) -> Void
+    private enum Phase { case idle, opening(OpenCompletion), ready, stopped }
     private var phase = Phase.idle
     private var ended: (() -> Void)?
     private var sending: ((Bool) -> Void)?
@@ -198,7 +209,21 @@ final class SharingPipe: SharingChannel, @unchecked Sendable {
     deinit { stop() }
 
     static func connect(queue: DispatchQueue, address destination: DaylightIPv4, port: UInt16,
-                        identity: SecIdentity, serverDER: Data) async throws -> SharingPipe {
+                        identity: SecIdentity, serverDER: Data,
+                        connector: TCPConnector = .system) async throws -> SharingPipe {
+        do {
+            return try await connector.open(timeout: 5) { deadline, parameters in
+                try await openClient(queue: queue, address: destination, port: port, identity: identity,
+                                     serverDER: serverDER, deadline: deadline, parameters: parameters)
+            }
+        } catch is TCPConnector.SourcePortConflict {
+            throw SharingTransportError.network(.EADDRINUSE)
+        }
+    }
+
+    private static func openClient(queue: DispatchQueue, address destination: DaylightIPv4, port: UInt16,
+                                   identity: SecIdentity, serverDER: Data, deadline: DispatchTime,
+                                   parameters: TCPConnector.Parameters) async throws -> SharingPipe {
         guard port > 0, let port = NWEndpoint.Port(rawValue: port),
               let local = sec_identity_create(identity), !serverDER.isEmpty else {
             throw SharingTransportError.identity
@@ -215,23 +240,30 @@ final class SharingPipe: SharingChannel, @unchecked Sendable {
             presented = true
             reply(local)
         }, queue)
-        let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
-        let connection = NWConnection(host: .ipv4(destination.address), port: port, using: parameters)
+        let connection = NWConnection(host: .ipv4(destination.address), port: port, using: parameters(tls))
         let pipe = SharingPipe(connection: connection, queue: queue)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                pipe.open(ready: { der in
-                    guard pinned, presented, der == serverDER else {
+                pipe.open(deadline: deadline, ready: { result in
+                    switch result {
+                    case .failure(let error):
+                        continuation.resume(throwing: error)
+                    case .success(let der) where pinned && presented && der == serverDER:
+                        continuation.resume(returning: pipe)
+                    case .success:
                         pipe.stop()
-                        return continuation.resume(throwing: SharingTransportError.connection)
+                        continuation.resume(throwing: SharingTransportError.connection)
                     }
-                    continuation.resume(returning: pipe)
                 }, ended: nil)
             }
-        } onCancel: { pipe.stop() }
+        } onCancel: { pipe.stop(openingError: CancellationError()) }
     }
 
-    fileprivate func open(ready: @escaping (Data?) -> Void, ended: (() -> Void)?) {
+    fileprivate func open(deadline: DispatchTime = .now() + 5, ready: @escaping OpenCompletion,
+                          ended: (() -> Void)?) {
+        guard DispatchTime.now() < deadline else {
+            return queue.async { ready(.failure(SharingTransportError.timeout)) }
+        }
         let started = lock.withLock {
             guard case .idle = phase else { return false }
             phase = .opening(ready)
@@ -239,28 +271,36 @@ final class SharingPipe: SharingChannel, @unchecked Sendable {
             connection.stateUpdateHandler = { [weak self] state in
                 switch state {
                 case .ready: self?.connected()
-                case .failed, .waiting, .cancelled: self?.stop()
+                case .failed(let error), .waiting(let error):
+                    guard let self else { return }
+                    if let conflict = TCPConnector.SourcePortConflict(state),
+                       self.connection.currentPath?.unsatisfiedReason != .localNetworkDenied {
+                        self.stop(openingError: conflict)
+                    } else {
+                        self.stop(openingError: SharingTransportError(error))
+                    }
+                case .cancelled: self?.stop()
                 default: break
                 }
             }
             connection.start(queue: queue)
             return true
         }
-        guard started else { return queue.async { ready(nil) } }
-        queue.asyncAfter(deadline: .now() + 5) { [weak self] in
+        guard started else { return queue.async { ready(.failure(SharingTransportError.connection)) } }
+        queue.asyncAfter(deadline: deadline) { [weak self] in
             guard let self, case .opening = self.lock.withLock({ self.phase }) else { return }
-            self.stop()
+            self.stop(openingError: SharingTransportError.timeout)
         }
     }
 
     private func connected() {
         guard let der = SharingTLS.peer(connection) else { return stop() }
-        let ready = lock.withLock { () -> ((Data?) -> Void)? in
+        let ready = lock.withLock { () -> OpenCompletion? in
             guard case .opening(let pending) = phase else { return nil }
             phase = .ready
             return pending
         }
-        ready?(der)
+        ready?(.success(der))
     }
 
     var isReady: Bool {
@@ -326,7 +366,11 @@ final class SharingPipe: SharingChannel, @unchecked Sendable {
         }
     }
 
-    func stop() {
+    func stop() { stop(openingError: SharingTransportError.connection) }
+
+    /// Only an opening socket can report a setup failure to the connector.
+    /// Once ready, any loss ends the channel without replaying a ticket.
+    private func stop(openingError: Error) {
         let closing = lock.withLock {
             defer {
                 phase = .stopped
@@ -339,7 +383,7 @@ final class SharingPipe: SharingChannel, @unchecked Sendable {
         if case .stopped = closing.0 { return }
         connection.forceCancel()
         queue.async {
-            if case .opening(let ready) = closing.0 { ready(nil) }
+            if case .opening(let ready) = closing.0 { ready(.failure(openingError)) }
             closing.1?(false)
             closing.2?(nil)
             closing.3?()

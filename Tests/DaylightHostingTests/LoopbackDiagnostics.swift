@@ -1,4 +1,5 @@
 import XCTest
+@testable import DaylightHosting
 @testable import DaylightPairing
 
 /// XCTest prints POSIXErrorCode as its type name when a test throws.
@@ -13,6 +14,14 @@ class LoopbackTestCase: XCTestCase {
     }
 
     static func transportDetail(_ error: Error) -> String? {
+        if let sharing = error as? SharingTransportError {
+            switch sharing {
+            case .network(let code): return "phase=SHARE posix=\(code.rawValue)"
+            case .tls(let status): return "phase=SHARE tls=\(status)"
+            case .timeout: return "phase=SHARE timeout"
+            default: return nil
+            }
+        }
         let failure = error as? StartupFailure
         guard let reason = failure?.cause ?? (error as? SessionError) else { return nil }
         let detail: String
