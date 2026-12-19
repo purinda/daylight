@@ -2,7 +2,7 @@ import Foundation
 import Network
 import Security
 
-/// One ephemeral loopback port for GameStream control. Create a new listener
+/// One selected port for GameStream control. Create a new listener
 /// for each start. TLS verification and request handling share a serial queue.
 final class ControlListener: @unchecked Sendable {
     typealias Handler = (String, [String: String], Data?) throws -> String
@@ -12,7 +12,7 @@ final class ControlListener: @unchecked Sendable {
     }
 
     private enum Failure: Error { case identity, oversized }
-    private let listener: LoopbackListener
+    private let listener: HostRequestListener
 
     init(queue: DispatchQueue, network: HostNetwork = .init(), identity: SecIdentity?, verify: @escaping (Data) -> Bool,
          requestTimeout: DispatchTimeInterval = .seconds(5),
@@ -38,7 +38,7 @@ final class ControlListener: @unchecked Sendable {
             tls = options
         }
 
-        listener = try LoopbackListener(queue: queue, network: network, channel: secure ? .https : .http,
+        listener = try HostRequestListener(queue: queue, network: network, channel: secure ? .https : .http,
                                         tls: tls, maximumBytes: ControlRequestBuffer.limit,
                                         requestTimeout: requestTimeout) {
             let buffer = ControlRequestBuffer()

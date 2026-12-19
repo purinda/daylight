@@ -4,7 +4,7 @@ import Network
 /// One bounded exchange per TCP connection on this Mac. Readers run on the
 /// serial owner queue. Returning nil asks for more bytes, throwing closes the
 /// connection, and returning a reply completes one exchange.
-final class LoopbackListener: @unchecked Sendable {
+final class HostRequestListener: @unchecked Sendable {
     enum Reply {
         case immediate(Data)
         case deferred(start: (@escaping (Data?) -> Void) -> Void, cancel: () -> Void)

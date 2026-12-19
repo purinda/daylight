@@ -15,7 +15,7 @@ final class DelayedApprovalTests: XCTestCase {
         let code = OSAllocatedUnfairLock<String?>(initialState: nil)
         let task: Task<Void, Error>
 
-        init(_ run: LoopbackHost) throws {
+        init(_ run: HostRun) throws {
             endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))
             client = SunshineSessionClient(store: store)
             task = Task { [client, code, endpoint] in
@@ -25,7 +25,7 @@ final class DelayedApprovalTests: XCTestCase {
             }
         }
 
-        func pending(on run: LoopbackHost) async throws -> (HostPairingRequest, String) {
+        func pending(on run: HostRun) async throws -> (HostPairingRequest, String) {
             let deadline = ContinuousClock.now.advanced(by: .seconds(5))
             while run.pendingPairing() == nil, ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(5))
@@ -48,7 +48,7 @@ final class DelayedApprovalTests: XCTestCase {
             try await task.value
         }
 
-        func expectFailure(_ expected: SessionError, on run: LoopbackHost) async throws {
+        func expectFailure(_ expected: SessionError, on run: HostRun) async throws {
             do {
                 try await finish()
                 XCTFail("Unexpected pairing success")

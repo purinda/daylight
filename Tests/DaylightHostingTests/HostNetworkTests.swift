@@ -8,6 +8,72 @@ import os
 
 @MainActor
 final class HostNetworkTests: XCTestCase {
+    func testOnlyTheSelectedLiveInterfaceCanSupplyTheSubnet() throws {
+        let local = try XCTUnwrap(DaylightIPv4("192.168.31.7"))
+        var ip = sockaddr_in()
+        ip.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        ip.sin_family = sa_family_t(AF_INET)
+        ip.sin_addr.s_addr = local.number.bigEndian
+        var mask = sockaddr_in()
+        mask.sin_len = 7 // Compact BSD mask, including three significant octets.
+        mask.sin_addr.s_addr = UInt32(0xffff_ff00).bigEndian
+        let wrong = try XCTUnwrap(DaylightIPv4("192.168.31.8"))
+        "test0".withCString { name in
+            withUnsafeMutablePointer(to: &ip) { address in
+                withUnsafeMutablePointer(to: &mask) { netmask in
+                    var entry = ifaddrs()
+                    entry.ifa_name = UnsafeMutablePointer(mutating: name)
+                    entry.ifa_addr = UnsafeMutableRawPointer(address).assumingMemoryBound(to: sockaddr.self)
+                    entry.ifa_netmask = UnsafeMutableRawPointer(netmask).assumingMemoryBound(to: sockaddr.self)
+                    let active = UInt32(IFF_UP | IFF_RUNNING | IFF_BROADCAST)
+                    entry.ifa_flags = active
+                    XCTAssertEqual(HostRoute.netmask(named: "test0", local: local, addresses: &entry), 0xffff_ff00)
+                    XCTAssertNil(HostRoute.netmask(named: "test1", local: local, addresses: &entry))
+                    XCTAssertNil(HostRoute.netmask(named: "test0", local: wrong, addresses: &entry))
+                    for flags in [active & ~UInt32(IFF_UP), active & ~UInt32(IFF_RUNNING),
+                                  active | UInt32(IFF_POINTOPOINT), active | UInt32(IFF_LOOPBACK)] {
+                        entry.ifa_flags = flags
+                        XCTAssertNil(HostRoute.netmask(named: "test0", local: local, addresses: &entry))
+                    }
+                    entry.ifa_flags = active
+                    entry.ifa_netmask = nil
+                    XCTAssertNil(HostRoute.netmask(named: "test0", local: local, addresses: &entry))
+                }
+            }
+        }
+    }
+
+    func testPeerCheckRequiresAnExactNumericSourceAndNonzeroPort() throws {
+        let route = HostRoute.loopback
+        XCTAssertTrue(route.permits(.hostPort(host: .ipv4(.loopback), port: 49152)))
+        XCTAssertFalse(route.permits(.hostPort(host: .ipv4(.loopback), port: .any)))
+        XCTAssertFalse(route.permits(.hostPort(host: .name("127.0.0.1", nil), port: 49152)))
+        XCTAssertFalse(route.permits(.hostPort(host: .ipv6(.loopback), port: 49152)))
+        let other = try XCTUnwrap(IPv4Address("192.168.12.1"))
+        XCTAssertFalse(route.permits(.hostPort(host: .ipv4(other), port: 49152)))
+    }
+
+    func testUnavailableInterfacePreventsListeningAndDisappearanceDuringStartupUnwinds() async throws {
+        let runtime = try XCTUnwrap(HostRuntime(store: nil, now: { .now }))
+        defer { runtime.stop() }
+        for missingAtStart in [true, false] {
+            let index = OSAllocatedUnfairLock(initialState: missingAtStart ? 0 : if_nametoindex("lo0"))
+            let route = HostRoute(loopbackIndex: { index.withLock { $0 } })
+            do {
+                _ = try await runtime.listen(name: "Studio", streaming: true, sharing: true, route: route) {
+                    channel, parameters in
+                    XCTAssertFalse(missingAtStart)
+                    let listener = try NWListener(using: parameters)
+                    if channel == .http { index.withLock { $0 = 0 } }
+                    return listener
+                }
+                XCTFail("Started on a missing interface")
+            } catch {
+                XCTAssertEqual(runtime.status, UInt8(DL_HOST_STOPPED))
+            }
+        }
+    }
+
     func testLosingAnyListenerEndsTheLaunchAndAllowsAFreshStart() async throws {
         let store = HostIdentityStore(storage: MemoryHostIdentityStorage())
         let runtime = try XCTUnwrap(HostRuntime(store: store, now: { .now }))
@@ -16,6 +82,7 @@ final class HostNetworkTests: XCTestCase {
         for channel in HostNetwork.Channel.allCases {
             let captured = OSAllocatedUnfairLock<NWListener?>(initialState: nil)
             let run = try await runtime.listen(name: "Studio", streaming: true, sharing: true) { role, parameters in
+                XCTAssertEqual(parameters.requiredLocalEndpoint, .hostPort(host: .ipv4(.loopback), port: .any))
                 let listener = try NWListener(using: parameters)
                 if role == channel { captured.withLock { $0 = listener } }
                 return listener

@@ -38,6 +38,32 @@ separate boundary. A name, address, query parameter or local session handle
 can never authenticate a peer. Keep device trust separate from ephemeral
 access to the display, input, clipboard and files.
 
+## Network selection
+
+The internal host API takes a [route](../Sources/DaylightHosting/HostRoute.swift)
+for one run. Loopback uses 127.0.0.1 and ephemeral ports. The dormant LAN
+path requires a host identity store, an explicitly selected Ethernet or
+Wi-Fi interface, its private IPv4 address and one distinct controller
+address on the same subnet. It excludes network and broadcast addresses.
+HTTP uses port 47989 on that interface. HTTPS, RTSP and sharing bind
+ephemeral ports on the same address. The launch URL, server metadata
+and SDP origin use only those local settings.
+
+Network.framework restricts each TCP listener to the selected interface
+and address. Connections from other addresses are dropped before reading
+requests. ENet, audio and video bind the same address and use IP_BOUND_IF.
+ENet checks the peer before processing a datagram. The source port is
+pinned after the connection token succeeds. Audio and video each verify
+their own probe before pinning the return port. Pairing, launch approval
+and session authentication remain mandatory.
+
+The control queue checks the link at startup, on admission and once a
+second during hosting. Losing the interface, address or subnet, or a
+required listener becoming unavailable, ends the run and revokes its
+grants. It never switches to a different interface. A fresh start is
+required. The loopback tests simulate link loss during live sharing.
+Actual LAN binding and discovery still need a separate device trial.
+
 ## Host identity and trust
 
 The host can use a dedicated identity store. A run without one uses fresh

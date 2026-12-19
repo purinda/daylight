@@ -59,14 +59,27 @@ final class LiveSharingTests: XCTestCase {
     }
 
     func testTwoWayClipboardAndFilesOnLiveStream() async throws {
+        try await exchange(ending: .sleep)
+    }
+
+    func testInterfaceLossEndsTheLiveStreamAndBothSharingDirections() async throws {
+        try await exchange(ending: .interfaceLoss)
+    }
+
+    private enum Ending { case sleep, interfaceLoss }
+
+    private func exchange(ending: Ending) async throws {
         let workspace = NotificationCenter()
         let clock = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
         let host = try XCTUnwrap(EmbeddedHost(workspace: workspace, now: { clock.withLock { $0 } }))
         let recorder = RecordingInput()
         let desktop = HostDesktop(input: { _, _ in recorder }, open: HostDesktop.synthetic.open)
-        let run = try await host.startLoopback(name: "Mac", streaming: true, sharing: true)
+        let index = OSAllocatedUnfairLock(initialState: if_nametoindex("lo0"))
+        let route = HostRoute(loopbackIndex: { index.withLock { $0 } })
+        let run = try await host.start(name: "Mac", on: route, streaming: true, sharing: true)
         defer { host.stop() }
-        let endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))
+        XCTAssertEqual(run.address, .loopback)
+        let endpoint = try HostEndpoint(host: run.address.literal, port: Int(run.port))
         let store = IsolatedPairings()
         let client = SunshineSessionClient(store: store)
         try await pair(client, with: run, at: endpoint)
@@ -142,13 +155,25 @@ final class LiveSharingTests: XCTestCase {
         try local.sendClipboard(from: isolated)
         try await remoteInbox.take(.text("after cancellation"))
         XCTAssertGreaterThan(try XCTUnwrap(decoder.latest?.number), first)
-        if ProcessInfo.processInfo.environment["DAYLIGHT_HOST_LOAD_TEST"] == "1" {
+        if ending == .sleep, ProcessInfo.processInfo.environment["DAYLIGHT_HOST_LOAD_TEST"] == "1" {
             let a = LoadPeer(session: local, inbox: localInbox, board: isolated)
             let b = LoadPeer(session: remote, inbox: remoteInbox, board: SharingPasteboard(target))
             try await measureConcurrentTransfers(a, b, recorder, decoder)
         }
-        workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
+        switch ending {
+        case .sleep:
+            workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
+        case .interfaceLoss:
+            // Only change the injected view of lo0. No connection is needed
+            // to discover that the chosen interface has disappeared.
+            index.withLock { $0 = 0 }
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            while host.status != .stopped, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
         XCTAssertEqual(host.status, .stopped)
+        XCTAssertThrowsError(try run.authorize(der, desktop, all))
         XCTAssertEqual(recorder.releases, 1)
         XCTAssertTrue(local.permissions.isEmpty)
         let timeout = ContinuousClock.now.advanced(by: .seconds(3))
@@ -158,13 +183,13 @@ final class LiveSharingTests: XCTestCase {
         XCTAssertTrue(remote.permissions.isEmpty)
     }
 
-    private func pair(_ client: SunshineSessionClient, with run: LoopbackHost, at endpoint: HostEndpoint) async throws {
+    private func pair(_ client: SunshineSessionClient, with run: HostRun, at endpoint: HostEndpoint) async throws {
         try await client.pair(id: run.id, endpoint: endpoint) { pin in
             do { try run.approve(pin) } catch { XCTFail("Local approval failed") }
         }
     }
 
-    private func expectDenied(_ client: SunshineSessionClient, _ run: LoopbackHost,
+    private func expectDenied(_ client: SunshineSessionClient, _ run: HostRun,
                               _ endpoint: HostEndpoint) async throws {
         do {
             _ = try await client.sharingInvitation(id: run.id, endpoint: endpoint)

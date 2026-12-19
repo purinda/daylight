@@ -10,17 +10,17 @@ final class PersistentPairingTests: XCTestCase {
         try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter(), store: HostIdentityStore(storage: storage)))
     }
 
-    private func endpoint(_ run: LoopbackHost) throws -> HostEndpoint {
+    private func endpoint(_ run: HostRun) throws -> HostEndpoint {
         try HostEndpoint(host: "127.0.0.1", port: Int(run.port))
     }
 
-    private func pair(_ client: SunshineSessionClient, with run: LoopbackHost) async throws {
+    private func pair(_ client: SunshineSessionClient, with run: HostRun) async throws {
         try await client.pair(id: run.id, endpoint: endpoint(run)) { pin in
             do { try run.approve(pin) } catch { XCTFail("Local approval failed") }
         }
     }
 
-    private func launch(_ client: SunshineSessionClient, on run: LoopbackHost) async throws {
+    private func launch(_ client: SunshineSessionClient, on run: HostRun) async throws {
         _ = try await client.launchDesktop(id: run.id, endpoint: endpoint(run), width: 1280,
                                            height: 720, fps: 60, bitrateKbps: 15_000)
     }

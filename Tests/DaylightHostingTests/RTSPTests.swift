@@ -180,7 +180,7 @@ final class RTSPTests: XCTestCase {
         XCTAssertTrue(host.finished)
     }
 
-    func testLoopbackListenerResetAndPlaceholderTarget() async throws {
+    func testHostRequestListenerResetAndPlaceholderTarget() async throws {
         let queue = DispatchQueue(label: "test.host.rtsp")
         let listener = try RTSPListener(queue: queue)
         defer { listener.stop() }

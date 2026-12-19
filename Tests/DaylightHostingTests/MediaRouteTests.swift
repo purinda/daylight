@@ -28,7 +28,7 @@ final class MediaRouteTests: XCTestCase {
     }
 
     func testLoopbackMediaNeedsBothTheChosenPeerAndALiveInterface() throws {
-        let route = HostNetwork().mediaRoute
+        let route = HostRoute.loopback.media
         XCTAssertEqual(route.local_ipv4, DaylightIPv4.loopback.number)
         XCTAssertTrue(dl_media_route_valid(route))
         var wrong = route

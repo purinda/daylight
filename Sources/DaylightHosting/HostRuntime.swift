@@ -1,11 +1,13 @@
 import CDaylightHost
 import CryptoKit
+import DaylightHosts
 import Foundation
 
 /// A local address and short-lived authority for one host run. Retaining an
 /// address cannot keep listeners alive or approve pairing on a later run.
-struct LoopbackHost: Sendable {
+struct HostRun: Sendable {
     let id: UUID
+    let address: DaylightIPv4
     let port: UInt16
     let securePort: UInt16
     let streamPort: UInt16?
@@ -46,7 +48,8 @@ final class HostRuntime: @unchecked Sendable {
         let rtsp: RTSPListener?
         var authorization: Authorization?
         let sharing: SharingGate?
-        let network: HostNetwork
+        let route: HostRoute
+        let monitor: DispatchSourceTimer
         var transport: HostedStream?
         var waitingForPlay = false
 
@@ -54,7 +57,7 @@ final class HostRuntime: @unchecked Sendable {
              streaming: Bool, host: OpaquePointer, sharingEnabled: Bool,
              handle: @escaping ControlListener.Handler) throws {
             self.generation = generation
-            self.network = network
+            self.route = network.route
             self.pairing = pairing
             sharing = sharingEnabled ? try SharingGate(queue: queue, network: network, host: host,
                                                         pairing: pairing, now: now) : nil
@@ -64,6 +67,7 @@ final class HostRuntime: @unchecked Sendable {
             http = try ControlListener(queue: queue, network: network, identity: nil, verify: { _ in false }, pendingPIN: {
                 [weak pairing] fields in pairing?.waitForPIN(fields, queue: queue)
             }, handle: handle)
+            monitor = network.watch(on: queue)
         }
 
         func endStream() {
@@ -76,6 +80,7 @@ final class HostRuntime: @unchecked Sendable {
         }
 
         func stop() {
+            monitor.cancel()
             authorization = nil
             sharing?.stop()
             rtsp?.stop()
@@ -115,8 +120,8 @@ final class HostRuntime: @unchecked Sendable {
 
     /// The optional stream endpoint belongs to the in-process media adapter.
     /// Without a bound endpoint all launch and resume requests fail closed.
-    func listen(name: String, streaming: Bool, sharing: Bool,
-                bind: @escaping HostNetwork.Bind = HostNetwork.bind) async throws -> LoopbackHost {
+    func listen(name: String, streaming: Bool, sharing: Bool, route: HostRoute = .loopback,
+                bind: @escaping HostNetwork.Bind = HostNetwork.bind) async throws -> HostRun {
         try Task.checkCancellation()
         guard !name.utf8.contains(0), !sharing || streaming else { throw Failure.invalidConfiguration }
         let generation = UUID()
@@ -124,12 +129,15 @@ final class HostRuntime: @unchecked Sendable {
             guard service == nil, daylight_host_status(handle) == DL_HOST_STOPPED else {
                 throw Failure.unavailable
             }
+            guard route.available, route.interface == nil || store != nil else {
+                throw Failure.invalidConfiguration
+            }
             let pairing = try HostPairing(store: store, now: now)
             if let pendingRevocation {
                 try pairing.revoke(pendingRevocation)
                 self.pendingRevocation = nil
             }
-            let network = HostNetwork(bind: bind) { [weak self] in
+            let network = HostNetwork(route: route, bind: bind) { [weak self] in
                 // Cancellation callbacks can follow stop or an immediate restart.
                 guard let self, self.service?.generation == generation else { return }
                 self.shutdown()
@@ -150,14 +158,17 @@ final class HostRuntime: @unchecked Sendable {
             let port = try await run.http.start()
             try Task.checkCancellation()
             return try queue.sync {
-                guard service === run, daylight_host_start(handle) else { throw CancellationError() }
+                guard service === run else { throw CancellationError() }
+                guard route.interface == nil || port == HostNetwork.lanPort.rawValue,
+                      route.available, daylight_host_start(handle) else { throw Failure.unavailable }
                 let id = run.pairing.id
                 let configured = withUnsafeBytes(of: id.uuid) { bytes in
                     daylight_host_configure(handle, bytes.bindMemory(to: UInt8.self).baseAddress,
-                                            name, run.network.local.number, securePort, streamPort ?? 0)
+                                            name, route.local.number, securePort, streamPort ?? 0)
                 }
                 guard configured else { throw Failure.invalidConfiguration }
-                return LoopbackHost(id: id, port: port, securePort: securePort, streamPort: streamPort, approve: { [weak self] pin in
+                return HostRun(id: id, address: route.local, port: port, securePort: securePort,
+                               streamPort: streamPort, approve: { [weak self] pin in
                     guard let self else { throw CancellationError() }
                     try self.queue.sync {
                         guard let service = self.service, service.generation == generation else { throw CancellationError() }
@@ -256,7 +267,7 @@ final class HostRuntime: @unchecked Sendable {
             // the matching certificate may consume a pending authorization.
             service.authorization = nil
             grants = approved.grants
-            next = try HostedStream(desktop: approved.desktop, route: service.network.mediaRoute)
+            next = try HostedStream(desktop: approved.desktop, route: service.route.media)
         } else {
             grants = []
         }

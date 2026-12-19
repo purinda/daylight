@@ -52,7 +52,7 @@ private enum SharingTLS {
     }
 }
 
-/// A single ephemeral loopback listener. The application must still validate
+/// A single ephemeral sharing listener. The application must still validate
 /// the stream-specific ticket before accepting any sharing operation.
 final class SharingListener: @unchecked Sendable {
     private let queue: DispatchQueue

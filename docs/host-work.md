@@ -291,3 +291,21 @@ All active sockets in these checks used lo0. The missing-interface test
 used an invalid index with a loopback address. Nine focused debug and ten
 focused release tests passed, including 4K, deliberate packet loss and
 two-way sharing. The C adapter passed strict compilation checks.
+
+## 00:45 AEDT · Select one network for the entire host
+
+The internal start path accepts one explicitly selected Ethernet or Wi-Fi
+interface and one controller on its private IPv4 subnet. It requires a
+configured identity store. Only a future operator action may select this
+path. Every automated network test used 127.0.0.1 and ephemeral ports.
+The subnet checks used fabricated interface records, including a compact
+mask. A missing interface prevented startup. Simulated removal during
+an authenticated video stream revoked sharing on both sides and released
+held input, after real two-way text and file exchange with isolated data.
+
+The complete run passed 358 Swift and 64 Rust tests in each configuration,
+plus 18 Linux helper tests. Formatting, Clippy, strict C and arm64 bundle
+checks passed. No host UI, public listener, discovery announcement or
+installed app changes. Still pending are physical LAN tests, real Mac
+permissions, a signed identity store trial and stock Moonlight. Next
+local tasks are audio loss recovery and discovery with isolated fixtures.

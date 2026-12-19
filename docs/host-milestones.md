@@ -36,7 +36,8 @@ service starts as part of this milestone.
 - [x] Require one expiring local authorization per paired certificate and launch or resume. Reject reuse by another paired device.
 - [x] Hold one complete pairing request for a local decision, exercise delayed approval, rejection, expiry and stop, and select trusted clients from the host.
 - [x] End the host run if any control, RTSP or sharing listener stops working. Restart without retaining session grants.
-- [ ] Bind an explicitly selected LAN interface and peer across control, RTSP, media and sharing. Withdraw all listeners if that interface fails.
+- [x] Carry an explicitly selected interface, address and peer through control, RTSP, media and sharing. Simulate link loss during a live loopback stream.
+- [ ] Verify physical Ethernet and Wi-Fi binding, rejection of another device, address changes and cable removal with a separate controller.
 - [ ] Implement LAN discovery and test pairing approval with the host operator present.
 - [ ] Exercise launch, resume, cancel, an occupied host, a changed certificate and listener teardown on loopback, then on a LAN with Moonlight.
 
