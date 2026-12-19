@@ -270,3 +270,12 @@ to loopback. The checks covered the numeric byte order from Swift through
 C to Rust, disabled RTSP and the client's encrypted placeholder target.
 Both builds passed 64 Rust and 21 focused Swift tests each. Formatting,
 Clippy and strict C checks passed.
+
+## 00:35 AEDT · Sharing destination
+
+The client now reuses the selected numeric address after matching it
+against pinned HTTPS metadata. The ticket cannot name another destination.
+Names and public addresses are still unavailable for this extension. The
+private address and redirect tests used scripted in-memory HTTP replies.
+Both builds passed 24 focused client and sharing tests, including two-way
+clipboard and files during actual loopback video playback.

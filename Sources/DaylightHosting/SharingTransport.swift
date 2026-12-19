@@ -1,3 +1,4 @@
+import DaylightHosts
 import Foundation
 import Network
 import Security
@@ -171,8 +172,8 @@ final class SharingPipe: @unchecked Sendable {
 
     deinit { stop() }
 
-    static func connect(queue: DispatchQueue, port: UInt16, identity: SecIdentity,
-                        serverDER: Data) async throws -> SharingPipe {
+    static func connect(queue: DispatchQueue, address destination: DaylightIPv4, port: UInt16,
+                        identity: SecIdentity, serverDER: Data) async throws -> SharingPipe {
         guard port > 0, let port = NWEndpoint.Port(rawValue: port),
               let local = sec_identity_create(identity), !serverDER.isEmpty else {
             throw SharingTransportError.identity
@@ -190,7 +191,7 @@ final class SharingPipe: @unchecked Sendable {
             reply(local)
         }, queue)
         let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
-        let connection = NWConnection(host: .ipv4(.loopback), port: port, using: parameters)
+        let connection = NWConnection(host: .ipv4(destination.address), port: port, using: parameters)
         let pipe = SharingPipe(connection: connection, queue: queue)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in

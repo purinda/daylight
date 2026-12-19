@@ -102,7 +102,7 @@ extension SharingSession {
     static func connect(_ invitation: SharingInvitation, grants: SharingPermissions) async throws -> SharingSession {
         guard !grants.isEmpty else { throw SharingFailure.denied }
         let queue = DispatchQueue(label: "app.daylight.sharing.client", qos: .userInitiated)
-        let pipe = try await SharingPipe.connect(queue: queue, port: invitation.port,
+        let pipe = try await SharingPipe.connect(queue: queue, address: invitation.address, port: invitation.port,
                                                  identity: invitation.identity, serverDER: invitation.serverDER)
         let timeout = DispatchWorkItem { [weak pipe] in pipe?.stop() }
         queue.asyncAfter(deadline: .now() + 5, execute: timeout)

@@ -44,8 +44,8 @@ final class SharingTransportTests: XCTestCase {
     private func connect() async throws -> (SharingPipe, SharingPipe) {
         let ready = expectation(description: "Authenticated sharing peer")
         let port = try await listen(onAccept: ready)
-        let client = try await SharingPipe.connect(queue: queue, port: port, identity: self.client.identity(),
-                                                   serverDER: serverDER)
+        let client = try await SharingPipe.connect(queue: queue, address: .loopback, port: port,
+                                                   identity: self.client.identity(), serverDER: serverDER)
         await fulfillment(of: [ready], timeout: 3)
         return try (client, XCTUnwrap(queue.sync { accepted }))
     }
@@ -131,8 +131,8 @@ final class SharingTransportTests: XCTestCase {
         rejected.isInverted = true
         let port = try await listen(onAccept: rejected)
         do {
-            let unexpected = try await SharingPipe.connect(queue: queue, port: port, identity: client.identity(),
-                                                            serverDER: clientDER)
+            let unexpected = try await SharingPipe.connect(queue: queue, address: .loopback, port: port,
+                                                            identity: client.identity(), serverDER: clientDER)
             unexpected.stop()
             XCTFail("Changed server certificate was accepted")
         } catch {}
@@ -149,8 +149,8 @@ final class SharingTransportTests: XCTestCase {
         defer { control.stop() }
         let port = try await control.start()
         do {
-            let unexpected = try await SharingPipe.connect(queue: queue, port: port, identity: client.identity(),
-                                                            serverDER: serverDER)
+            let unexpected = try await SharingPipe.connect(queue: queue, address: .loopback, port: port,
+                                                            identity: client.identity(), serverDER: serverDER)
             unexpected.stop()
             XCTFail("Sharing proceeded without negotiating the extension protocol")
         } catch {}
@@ -162,8 +162,8 @@ final class SharingTransportTests: XCTestCase {
         let port = try await listen(onAccept: rejected)
         let unknown = try ClientCredentials.generate()
         // TLS 1.3 can report client readiness before a server rejection arrives.
-        if let pipe = try? await SharingPipe.connect(queue: queue, port: port, identity: unknown.identity(),
-                                                      serverDER: serverDER) {
+        if let pipe = try? await SharingPipe.connect(queue: queue, address: .loopback, port: port,
+                                                      identity: unknown.identity(), serverDER: serverDER) {
             let ended = expectation(description: "Server terminated the unauthorised channel")
             pipe.receive { frame in
                 XCTAssertNil(frame)

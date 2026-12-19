@@ -188,8 +188,12 @@ in GameStream input, simulate typing, or fall back to SSH for this extension.
 Ordinary Moonlight clients retain desktop streaming with all grants off.
 Existing connections to Sunshine on Linux keep their current behaviour.
 
-On loopback, a paired client requests a ticket from `/daylight-share`
-over the pinned control channel. Only the owner of the active, authenticated
+A paired client requests a ticket from `/daylight-share` over the pinned
+control channel. The current client requires a numeric private IPv4 or
+loopback endpoint matching the verified server metadata. It reuses that
+address and takes only the port and ticket from the reply. An anonymous
+lookup or extra hostname in the ticket cannot redirect the connection.
+Only the owner of the active, authenticated
 stream can obtain it. A new ticket invalidates the previous one. The
 separate TLS 1.3 connection requires both peer certificates, the ALPN
 identifier `daylight-sharing/1` and the 32-byte random ticket within ten
