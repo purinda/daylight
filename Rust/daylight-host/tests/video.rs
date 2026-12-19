@@ -1,6 +1,6 @@
 use daylight_host::video::{
-    EncodeShards, Packetizer, VideoError, dl_video_create, dl_video_create_fec, dl_video_destroy,
-    dl_video_packetize,
+    EncodeShards, Packetizer, VideoError, dl_video_create, dl_video_create_fec,
+    dl_video_create_fec_for_format, dl_video_destroy, dl_video_packetize,
 };
 use std::{ffi::c_void, ptr, slice};
 
@@ -307,6 +307,67 @@ fn protected_video(size: u32, codec: EncodeShards) -> Box<Packetizer> {
     assert!(!handle.is_null());
     // SAFETY: Take back the unique Box once for the test's Rust callbacks.
     unsafe { Box::from_raw(handle) }
+}
+
+#[test]
+fn negotiated_format_cannot_change_within_a_stream() {
+    // SAFETY: The encoder borrows its exact buffers synchronously.
+    let handle = unsafe {
+        assert!(dl_video_create_fec_for_format(512, 1, None).is_null());
+        assert!(dl_video_create_fec_for_format(512, 2, Some(parity)).is_null());
+        dl_video_create_fec_for_format(512, 1, Some(parity))
+    };
+    assert!(!handle.is_null());
+    // SAFETY: Reclaim unique ownership from the constructor.
+    let mut hevc = unsafe { Box::from_raw(handle) };
+    let mut h264 = protected_video(512, parity);
+    let idr = [
+        0, 0, 0, 1, 64, 1, 0x80, // VPS
+        0, 0, 1, 66, 1, 0x80, // SPS
+        0, 0, 1, 68, 1, 0x80, // PPS
+        0, 0, 1, 38, 1, 0x80, // IDR
+    ];
+    let p = [0, 0, 1, 2, 1, 0x80];
+    assert_eq!(
+        h264.packetize(&idr, true, 0, |_, _| panic!()),
+        Err(VideoError::InvalidAccessUnit)
+    );
+    assert_eq!(
+        hevc.packetize(IDR, true, 0, |_, _| panic!()),
+        Err(VideoError::InvalidAccessUnit)
+    );
+    for (offset, value) in [(4, 66), (5, 0), (10, 67), (11, 9), (16, 196), (22, 42)] {
+        let mut bad = idr;
+        bad[offset] = value;
+        assert_eq!(
+            hevc.packetize(&bad, true, 0, |_, _| panic!()),
+            Err(VideoError::InvalidAccessUnit)
+        );
+    }
+    let mut split = idr[..19].to_vec();
+    split.resize(484, 0x80);
+    split.extend_from_slice(&idr[19..]);
+    assert_eq!(
+        hevc.packetize(&split, true, 0, |_, _| panic!()),
+        Err(VideoError::InvalidAccessUnit)
+    );
+    for (index, unit) in [idr.as_slice(), &p].into_iter().enumerate() {
+        let mut packets = 0;
+        hevc.packetize(unit, index == 0, 0, |packet, frame| {
+            assert_eq!(frame, index as u32 + 1);
+            if packets == 0 {
+                assert_eq!(&packet[40..], unit);
+            }
+            packets += 1;
+            true
+        })
+        .unwrap();
+        assert_eq!(packets, 3);
+    }
+    assert_eq!(
+        hevc.packetize(P_FRAME, false, 0, |_, _| panic!()),
+        Err(VideoError::InvalidAccessUnit)
+    );
 }
 
 #[test]

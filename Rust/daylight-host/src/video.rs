@@ -1,4 +1,4 @@
-//! H.264 GameStream packetisation for the encrypted loopback stream.
+//! H.264 and HEVC GameStream packetisation for the encrypted stream.
 //! The transport seals each returned RTP packet with its own fresh nonce.
 //! Optional recovery shards cover a whole padded block before encryption.
 
@@ -29,6 +29,12 @@ pub enum VideoError {
 }
 
 pub type EncodeShards = unsafe extern "C" fn(*mut u8, usize, u32, u32, u32) -> bool;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VideoFormat {
+    H264,
+    Hevc,
+}
 
 /// Only these routing fields can be replaced in a parity shard. In
 /// particular, the protected stream index and picture flags must survive.
@@ -75,6 +81,7 @@ impl Block {
 
 /// A stream's counters and a reusable buffer for one packet or one FEC block.
 pub struct Packetizer {
+    format: VideoFormat,
     scratch: Vec<u8>,
     stride: usize,
     encode: Option<EncodeShards>,
@@ -87,10 +94,14 @@ impl Packetizer {
     /// The negotiated packet size includes the video header. RTP and
     /// encryption have already been accounted for by the client.
     pub fn new(packet_size: u32) -> Result<Self, VideoError> {
-        Self::allocate(packet_size, None)
+        Self::allocate(packet_size, VideoFormat::H264, None)
     }
 
-    fn allocate(packet_size: u32, encode: Option<EncodeShards>) -> Result<Self, VideoError> {
+    fn allocate(
+        packet_size: u32,
+        format: VideoFormat,
+        encode: Option<EncodeShards>,
+    ) -> Result<Self, VideoError> {
         let size = packet_size as usize;
         // Even the smallest IDR needs room for three NAL prefixes after
         // the eight-byte frame header. The size is aligned to 16 bytes.
@@ -104,6 +115,7 @@ impl Packetizer {
         let stride = RTP + size;
         let shards = if encode.is_some() { MAX_SHARDS } else { 1 };
         Ok(Self {
+            format,
             scratch: vec![0; stride * shards],
             stride,
             encode,
@@ -130,7 +142,7 @@ impl Packetizer {
             return Err(VideoError::NeedKeyframe);
         }
         let first = &access_unit[..access_unit.len().min(capacity - FRAME)];
-        if !valid_prefix(first, keyframe) {
+        if !valid_prefix(first, keyframe, self.format) {
             return Err(VideoError::InvalidAccessUnit);
         }
 
@@ -227,7 +239,7 @@ impl Packetizer {
         self.next_packet = self.next_packet.wrapping_add(parity as u32);
         let shards = &mut self.scratch[..total * self.stride];
         shards[block.data_count * self.stride..].fill(0);
-        // SAFETY: dl_video_create_fec requires a synchronous encoder.
+        // SAFETY: Both FEC constructors require a synchronous encoder.
         // The full block is exclusively borrowed, including parity slots.
         if !unsafe {
             encode(
@@ -257,11 +269,27 @@ impl Packetizer {
     }
 }
 
-// Moonlight inspects only the first packet for SPS, PPS and the IDR slice.
-// Allow three- and four-byte Annex B prefixes and optional AUD/SEI metadata.
-fn valid_prefix(first: &[u8], keyframe: bool) -> bool {
+// Moonlight inspects only the first packet for parameter sets and the
+// IDR slice. A stream keeps the same negotiated format for its lifetime.
+fn valid_prefix(first: &[u8], keyframe: bool, format: VideoFormat) -> bool {
     if !first.starts_with(&[0, 0, 1]) && !first.starts_with(&[0, 0, 0, 1]) {
         return false;
+    }
+    if format == VideoFormat::Hevc {
+        // Each HEVC unit needs two header bytes. Reject the forbidden bit,
+        // additional layers and a zero temporal_id_plus1 before using its type.
+        let mut kinds = first
+            .windows(5)
+            .filter(|w| w[..3] == [0, 0, 1])
+            .map_while(|w| (w[3] & 0x81 == 0 && (1..=7).contains(&w[4])).then_some(w[3] >> 1));
+        return if keyframe {
+            kinds.next() == Some(32)
+                && kinds.next() == Some(33)
+                && kinds.next() == Some(34)
+                && matches!(kinds.next(), Some(19 | 20))
+        } else {
+            matches!(kinds.next(), Some(0..=9))
+        };
     }
     let mut kinds = first
         .windows(4)
@@ -292,10 +320,30 @@ pub unsafe extern "C" fn dl_video_create_fec(
     packet_size: u32,
     encode: Option<EncodeShards>,
 ) -> *mut Packetizer {
-    let Some(encode) = encode else {
-        return ptr::null_mut();
+    // SAFETY: The caller supplies the same callback contract.
+    unsafe { dl_video_create_fec_for_format(packet_size, 0, encode) }
+}
+
+/// Bind the packetizer to the ANNOUNCE bitStreamFormat value.
+///
+/// # Safety
+/// The callback must obey the borrowing and lifetime contract of
+/// [`dl_video_create_fec`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dl_video_create_fec_for_format(
+    packet_size: u32,
+    bitstream_format: u32,
+    encode: Option<EncodeShards>,
+) -> *mut Packetizer {
+    let format = match bitstream_format {
+        0 => VideoFormat::H264,
+        1 => VideoFormat::Hevc,
+        _ => return ptr::null_mut(),
     };
-    match Packetizer::allocate(packet_size, Some(encode)) {
+    if encode.is_none() {
+        return ptr::null_mut();
+    }
+    match Packetizer::allocate(packet_size, format, encode) {
         Ok(video) => Box::into_raw(Box::new(video)),
         Err(_) => ptr::null_mut(),
     }

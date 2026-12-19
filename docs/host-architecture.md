@@ -173,8 +173,12 @@ The [hardware encoder](../Sources/DaylightHosting/HostVideoEncoder.swift)
 can also produce HEVC Main, 8-bit SDR. It requests no frame reordering,
 zero frame delay and closed GOPs. Each HEVC IDR starts with ordered VPS,
 SPS and PPS units. The encoder requires hardware acceleration and rejects
-malformed or multilayer headers. Only H.264 is advertised until packet
-validation and negotiation support HEVC end to end.
+malformed or multilayer headers. The [Rust packetiser](../Rust/daylight-host/src/video.rs)
+accepts one fixed bitstream format for its lifetime. Format 0 selects
+H.264 and format 1 selects HEVC. It checks that the required headers fit
+in the first data packet before emitting anything. Both formats use the
+same parity and packet boundaries. Only H.264 is advertised until the
+client and host can negotiate HEVC end to end.
 
 ### Measuring moving pictures
 

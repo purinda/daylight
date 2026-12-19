@@ -6,14 +6,18 @@
 #include <stdint.h>
 
 typedef struct DLVideo DLVideo;
+typedef bool (*DLVideoFEC)(uint8_t *shards, size_t length, uint32_t data_count,
+                           uint32_t parity_count, uint32_t stride);
 
 // One packetizer per stream. Supply the packet size from RTSP ANNOUNCE.
 DLVideo *dl_video_create(uint32_t packet_size);
 // The callback must remain valid for the packetizer lifetime. Each call
 // borrows one contiguous block of clear data and writable parity shards.
-DLVideo *dl_video_create_fec(uint32_t packet_size,
-                             bool (*encode)(uint8_t *shards, size_t length, uint32_t data_count,
-                                            uint32_t parity_count, uint32_t stride));
+DLVideo *dl_video_create_fec(uint32_t packet_size, DLVideoFEC encode);
+// ANNOUNCE bitStreamFormat 0 selects H.264 and 1 selects HEVC.
+// The two original constructors are H.264 only.
+DLVideo *dl_video_create_fec_for_format(uint32_t packet_size, uint32_t bitstream_format,
+                                       DLVideoFEC encode);
 void dl_video_destroy(DLVideo *video);
 
 // Pass this callback to dl_video_create_fec. Stride includes the 16-byte
@@ -21,8 +25,8 @@ void dl_video_destroy(DLVideo *video);
 bool dl_fec_encode(uint8_t *shards, size_t length, uint32_t data_count,
                    uint32_t parity_count, uint32_t stride);
 
-// Serial, synchronous calls only. Begin with an Annex B SPS/PPS/IDR access
-// unit. Each callback borrows one complete clear RTP packet only until it
+// Serial, synchronous calls only. Begin with Annex B SPS/PPS/IDR, preceded
+// by VPS for HEVC. Each callback borrows one complete clear RTP packet until it
 // returns. Do not re-enter or destroy this handle from the callback.
 // A false callback stops this access unit. Resume with a fresh IDR.
 bool dl_video_packetize(DLVideo *video, const uint8_t *access_unit, size_t length,

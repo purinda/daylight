@@ -420,3 +420,30 @@ focused release tests passed, including existing H.264 streaming, video
 and audio loss, and the release sharing checks. The host still advertises
 H.264 only. Next pin the packetiser to the negotiated codec, validate the
 HEVC prefix and exercise the actual hardware bytes through the Rust ABI.
+
+## 01:23 AEDT · Codec-specific packetisation and review
+
+Rust now keeps one format per video packetiser. The existing constructors
+retain their H.264 contract. The new constructor accepts the two supported
+ANNOUNCE format numbers. Tests rejected unknown formats, truncated HEVC
+headers, mixed codecs, invalid layers and incorrect parameter ordering.
+The Swift tests passed real H.264 and HEVC hardware output through Rust
+at 512 bytes per packet with the production parity callback. The HEVC
+decoder and packetisation checks use the same encoded bytes independently.
+An HEVC session over RTSP remains the next milestone.
+
+The complete debug and release suites each passed 67 Rust and 374 Swift
+tests. Both included the existing encrypted H.264 client and host, both
+clipboard and file directions, and teardown on simulated interface loss.
+All 18 Linux tests, Rust formatting, Clippy, strict C checks, diff checks
+and local arm64 bundle verification passed. No host was published. No UI
+or installed copy changed.
+
+For the next review, trace the pinned client’s VideoFormats.c and
+SdpGenerator.c. It checks a VPS prefix in the authenticated SDP response
+and the HEVC capability bit. Use a hardware capability check before
+offering HEVC, preserve H.264 fallback and reject any codec absent from the
+offer. Pass the chosen format through RTSP to both the encoder and Rust
+packetiser. Verify the actual received codec, recovery and motion at both
+resolutions with the Daylight client on loopback. Physical LAN discovery,
+real capture, input and Keychain permissions remain deferred.

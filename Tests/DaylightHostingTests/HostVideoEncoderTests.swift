@@ -1,3 +1,4 @@
+import CDaylightHost
 import CoreImage
 import os
 import VideoToolbox
@@ -41,6 +42,9 @@ final class HostVideoEncoderTests: XCTestCase {
         let decoder = VideoDecoder()
         let context = CIContext()
         defer { decoder.shutdown() }
+        let format: UInt32 = codec == .hevc ? 1 : 0
+        let packetizer = try XCTUnwrap(dl_video_create_fec_for_format(512, format, dl_fec_encode))
+        defer { dl_video_destroy(packetizer) }
         for frame: UInt64 in 0...2 {
             try encoder.encode(pattern, frame: frame, forceKeyframe: frame == 2)
             XCTAssertEqual(received.wait(timeout: .now() + 3), .success)
@@ -49,6 +53,22 @@ final class HostVideoEncoderTests: XCTestCase {
             XCTAssertEqual(picture.ticks, UInt32(frame * 1500))
             XCTAssertEqual(picture.keyframe, frame != 1)
             XCTAssertEqual(picture.keyframe, unit.isRandomAccess)
+            // Exercise the negotiated prefix and real parity encoder at the
+            // smallest packet size with the bytes VideoToolbox produced.
+            var count = 0
+            let emitted = withUnsafeMutablePointer(to: &count) { counter in
+                picture.bytes.withUnsafeBytes { bytes in
+                    dl_video_packetize(packetizer, bytes.bindMemory(to: UInt8.self).baseAddress,
+                                       bytes.count, picture.keyframe, picture.ticks, counter) {
+                        context, packet, length, _ in
+                        guard let context, packet != nil, (33...528).contains(length) else { return false }
+                        context.assumingMemoryBound(to: Int.self).pointee += 1
+                        return true
+                    }
+                }
+            }
+            XCTAssertTrue(emitted)
+            XCTAssertGreaterThanOrEqual(count, 3)
             if picture.keyframe {
                 XCTAssertEqual(unit.vps != nil, codec == .hevc)
                 XCTAssertNotNil(unit.sps)
