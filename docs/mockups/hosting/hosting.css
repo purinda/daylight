@@ -34,6 +34,8 @@
 .options .row > div { display: flex; align-items: center; gap: 18px }
 .options small, .hosting .foot small { font-size: 13px }
 .options input#peer { width: 168px; text-align: right; font-size: 13px; font-variant-numeric: tabular-nums }
+.options #peer::placeholder { color: var(--detail); opacity: 1 }
+#peerHelp { white-space: pre-line }
 #peer[aria-invalid=true] { border-color: var(--warning) !important }
 .options select { max-width: 240px }
 .options:not(.sharing) > small { margin-left: 29px }

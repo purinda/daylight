@@ -6,7 +6,10 @@ const hostScenes = [
   ['pin','Pairing request'], ['paired','Paired device'], ['access','Session permissions'],
   ['armed','Waiting for connection'], ['live','Connected'], ['incoming','Incoming file'],
   ['receiving','Receiving a file'], ['sent','File saved'], ['failed','Transfer failed'],
-  ['lost','Network disconnected'], ['expired','Approval expired'], ['moonlight','Moonlight session']
+  ['lost','Network disconnected'], ['expired','Approval expired'], ['moonlight','Moonlight session'],
+  ['current-setup','Current · IP required'], ['any-ip','Proposed · Any IP'],
+  ['restricted-ip','Proposed · One IP'], ['any-waiting','Proposed · Ready to pair'],
+  ['any-pin','Proposed · Pairing request']
 ];
 const interfaces = {
   ethernet: {name:'Ethernet', ip:'192.168.1.12', example:'192.168.1.42'},
@@ -17,7 +20,7 @@ const deviceID = 'D7 2B 09 91 1F 58 5C 48  45 83 03 3C B0 7F 54 8D  76 9B 38 DC 
 const samplePIN = '4826';
 const permissionNames = ['input','sound','sendText','receiveText','sendFile','receiveFile'];
 function newHost() {
-  return {proposed:false, phase:'off', paired:false, route:'ethernet', address:interfaces.ethernet.example,
+  return {proposed:false, optionalIP:false, phase:'off', paired:false, route:'ethernet', address:interfaces.ethernet.example,
     discover:false, display:'studio', grants:{}, issue:'', transfers:{}, moonlight:false, deadline:0};
 }
 let host = newHost();
@@ -25,6 +28,8 @@ let approvalTimer;
 const hosting = () => host.phase !== 'off';
 const active = () => host.phase === 'live';
 const device = () => host.moonlight ? 'Moonlight' : 'Orchid';
+// The simulated device connects from the allowed IP, or its sample address when unrestricted.
+const sampleDeviceIP = () => host.address || interfaces[host.route].example;
 const displayName = () => screens.find(([id]) => id === host.display)[1];
 const hostVisible = () => !shell.hidden && shell.classList.contains('hosting');
 function hostNavigation(chosen) {
@@ -46,9 +51,28 @@ function retire(phase) {
 }
 function validPeer() {
   const peer = host.address, mac = interfaces[host.route].ip;
+  if (!peer) return host.optionalIP;
   const prefix = mac.slice(0,mac.lastIndexOf('.')+1);
+  if (host.optionalIP) {
+    const parts = peer.split('.');
+    if (parts.length !== 4 || !parts.every(p => /^(0|[1-9]\d{0,2})$/.test(p) && Number(p) <= 255)) return false;
+    const first = Number(parts[0]);
+    if (!first || first === 127 || first >= 224 || Object.values(interfaces).some(i => i.ip === peer)) return false;
+    // The two sample networks are /24. A routed device may be outside the selected subnet.
+    return !peer.startsWith(prefix) || !['0','255'].includes(parts[3]);
+  }
   const last = peer.slice(prefix.length);
   return peer.startsWith(prefix) && peer !== mac && /^[1-9]\d{0,2}$/.test(last) && Number(last) < 255;
+}
+function addressHint(valid) {
+  if (host.optionalIP) {
+    if (!valid) return 'Enter one IPv4 address for another device or leave blank for any IP.';
+    const who = host.address ? 'Only ' + host.address : 'Any IP';
+    return who + ' can request pairing on this network.\nEnter a PIN to pair. Approve each session separately.';
+  }
+  if (!host.address) return 'Enter the other device’s IPv4 address on this network.';
+  return valid ? 'Only the selected device can request pairing.' :
+    'Enter another device’s address on this network, such as ' + interfaces[host.route].example + '.';
 }
 function statusBlock() {
   const route = interfaces[host.route];
@@ -77,21 +101,25 @@ function statusBlock() {
 }
 function configuration() {
   const route = interfaces[host.route];
+  const label = host.optionalIP ? 'Allowed Device IP <small>(optional)</small>' : 'Allowed Device IP';
+  const placeholder = host.optionalIP ? 'Any IP address' : host.address ? route.example : 'IPv4 address';
   const error = host.issue === 'permission' ? 'Allow Screen Recording in System Settings, then try again.' :
     host.issue === 'network' ? 'Network disconnected. Check the connection and start hosting again.' : '';
   return `<section class="options">
     ${row('display','Display', choice('display','Display',screens,host.display))}
     ${row('network','Network',choice('route','Network',Object.entries(interfaces).map(([id,r]) =>
         [id,r.name + ' · ' + r.ip]),host.route))}
-    ${row('laptop','Allowed Device IP', `<input id="peer" aria-label="Allowed device IP" value="${escapeHTML(host.address)}"
-      inputmode="decimal" maxlength="15" placeholder="${route.example}">`)}
+    ${row('laptop',label, `<input id="peer" aria-label="Allowed device IP${host.optionalIP ? ' (optional)' : ''}"
+      ${error ? '' : 'aria-describedby="peerHelp"'} value="${escapeHTML(host.address)}" inputmode="decimal"
+      ${host.optionalIP ? '' : 'maxlength="15"'} placeholder="${placeholder}">`)}
     ${row('wifi','Show on Local Network', toggle('advertise','Show on Local Network',host.discover))}
     <small id="disclosure">${discoveryHint()}</small></section>
-    <footer class="foot">${error ? `<small class="error">${error}</small>` : '<small id="peerHelp">Only the selected device can request pairing.</small>'}
+    <footer class="foot">${error ? `<small class="error">${error}</small>` : '<small id="peerHelp" aria-live="polite"></small>'}
       ${host.issue === 'permission' ? button('Open System Settings…','settings','primary large push') :
         button('Start Hosting','startHosting','primary large push')}</footer>`;
 }
 function discoveryHint() {
+  if (host.optionalIP && host.discover) return 'Nearby devices can see Harbor in Daylight. This doesn’t change who can pair.';
   return host.discover ? 'Nearby devices can see Harbor. The allowed IP address still applies.' :
     'Connect by IP address. Daylight won’t advertise this Mac.';
 }
@@ -101,7 +129,7 @@ function waitingDetails() {
   return `<section class="options">
     ${row('display','Display',displayName())}
     ${row('network',route.name,route.ip)}
-    ${row('laptop',host.paired ? device() : 'Allowed Device IP',escapeHTML(host.address))}
+    ${row('laptop',host.paired && !host.optionalIP ? device() : 'Allowed Device IP',escapeHTML(host.address || 'Any IP address'))}
     ${row('wifi','Local discovery',host.discover ? 'On' : 'Off')}
     <small class="${host.issue ? 'error' : ''}">${host.issue ||
       (host.paired ? 'Pairing is saved. Session permissions expire when you disconnect.' : 'No paired devices. You’ll be asked to enter a PIN when the device requests pairing.')}</small>
@@ -116,7 +144,7 @@ function direction(key) {
 function liveDetails() {
   const {sendText,sendFile} = host.grants;
   return `<section class="options sharing">
-    ${row('laptop', device(), escapeHTML(host.address))}
+    ${row('laptop', device(), escapeHTML(sampleDeviceIP()))}
     ${row('clipboard','Clipboard', direction('Text') + (sendText ? button('Send Text…','sendText','btn') : ''))}
     ${row('folder','Files', direction('File') + (sendFile ? button('Send File…','sendFile','btn') : ''))}
     <div id="transfer"></div></section>
@@ -134,7 +162,7 @@ function showHost() {
   if (!hosting()) {
     $('#route').onchange = e => {
       host.route = e.target.value;
-      host.address = '';
+      if (!host.optionalIP) host.address = '';
       host.issue = '';
       showHost();
       $('#peer').focus();
@@ -147,13 +175,13 @@ function showHost() {
     $('#peer').oninput = () => {
       host.address = $('#peer').value.trim();
       const valid = validPeer();
-      $('#peer').setAttribute('aria-invalid', !valid);
+      const invalid = !valid && !!host.address;
+      $('#peer').setAttribute('aria-invalid', invalid);
       const start = $('[data-action="startHosting"]');
       if (start) start.disabled = !valid;
       if ($('#peerHelp')) {
-        $('#peerHelp').textContent = valid ? 'Only the selected device can request pairing.' :
-          'Enter another device’s address on this network, such as ' + interfaces[host.route].example + '.';
-        $('#peerHelp').classList.toggle('error', !valid);
+        $('#peerHelp').textContent = addressHint(valid);
+        $('#peerHelp').classList.toggle('error', invalid);
       }
     };
     $('#peer').oninput();
@@ -198,7 +226,7 @@ function expire() {
 function pairingPrompt() {
   if (host.phase !== 'waiting' || host.paired) return;
   host.phase = 'pairing';
-  modal('Pair a Device', `<p>Enter the four-digit PIN shown on the device at <b>${escapeHTML(host.address)}</b>. Only pair a device you recognise.</p>
+  modal('Pair a Device', `<p>Enter the four-digit PIN shown on the device at <b>${escapeHTML(sampleDeviceIP())}</b>. Only pair a device you recognise.</p>
     <div class="fingerprint"><b>Certificate fingerprint</b><code>${deviceID}</code></div>
     <label class="spread">Pairing PIN<input id="pin" type="text" inputmode="numeric" autofocus
       autocomplete="off" maxlength="4" placeholder="– – – –"></label>
@@ -233,7 +261,7 @@ function permissionRow(iconName, label, key) {
 function accessPrompt() {
   if (!host.paired || host.phase !== 'waiting') return;
   modal('Allow a Session', `<div class="identity">${icon('laptop',32)}
-    <div><strong>${device()}</strong><p>${escapeHTML(host.address)}</p></div>
+    <div><strong>${device()}</strong><p>${escapeHTML(sampleDeviceIP())}</p></div>
     <span class="push">${icon('lock',14)} Paired</span></div>
     <p>${device()} can see everything on <b>${displayName()}</b>, including notifications. Allow access only if you’re ready to share.</p>
     <label class="spread section"><span class="label">${icon('keyboard')}Keyboard and mouse</span>
@@ -274,7 +302,7 @@ function devices() {
 function details() {
   const g = host.grants;
   modal('Session Details',`<div class="identity">${icon('laptop',32)}<div><strong>${device()}</strong>
-    <p>${escapeHTML(host.address)}</p></div><b class="push">Connected</b></div>
+    <p>${escapeHTML(sampleDeviceIP())}</p></div><b class="push">Connected</b></div>
     ${row('display','Display',displayName())}
     ${row('keyboard','Keyboard and mouse',g.input ? 'On' : 'Off')}
     ${row('speaker','System audio',g.sound ? 'On' : 'Off')}
@@ -438,11 +466,13 @@ Object.assign(actions, {
 function previewHost(scene) {
   retire('off');
   host = newHost();
+  host.optionalIP = ['any-ip','restricted-ip','any-waiting','any-pin'].includes(scene);
+  if (scene === 'current-setup' || (host.optionalIP && scene !== 'restricted-ip')) host.address = '';
   if (scene === 'permission') host.issue = 'permission';
   else if (scene === 'lost') { host.issue = 'network'; host.paired = true; }
-  else if (scene !== 'hosting') {
+  else if (!['hosting','current-setup','any-ip','restricted-ip'].includes(scene)) {
     host.phase = 'waiting';
-    host.paired = !['waiting','pin'].includes(scene);
+    host.paired = !['waiting','pin','any-waiting','any-pin'].includes(scene);
     if (scene === 'expired') host.issue = 'Approval expired. Allow a new session to try again.';
     if (['armed','live','incoming','receiving','sent','failed','moonlight'].includes(scene)) {
       host.phase = scene === 'armed' ? 'armed' : 'live';
@@ -452,7 +482,7 @@ function previewHost(scene) {
     }
   }
   showHost();
-  if (scene === 'pin') pairingPrompt();
+  if (scene === 'pin' || scene === 'any-pin') pairingPrompt();
   if (scene === 'access') accessPrompt();
   if (scene === 'incoming') fileRequest(true);
   if (['receiving','failed','sent'].includes(scene)) {
