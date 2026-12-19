@@ -225,7 +225,7 @@ final class SharingSession: @unchecked Sendable {
         }
     }
 
-    /// Call only after explicit local approval. Reject changed pasteboards,
+    /// Call only with local permission to receive text. Reject changed pasteboards,
     /// then suppress the resulting local change count on the return path.
     @MainActor
     func applyClipboard(_ delivery: ClipboardDelivery, to board: SharingPasteboard, ifUnchanged count: Int) throws {
@@ -235,7 +235,7 @@ final class SharingSession: @unchecked Sendable {
         }
         // Pasteboard writes are synchronous on the main actor. A local
         // change leaves this delivery eligible for an explicit retry.
-        let written = try board.write(delivery.text, ifUnchanged: count)
+        let written = try board.write(delivery.text, ifUnchanged: count, fromRemote: true)
         guard let change = UInt64(exactly: written) else { throw SharingFailure.malformed }
         try queue.sync {
             if pendingClipboard === delivery { pendingClipboard = nil }

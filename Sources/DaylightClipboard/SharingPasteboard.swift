@@ -19,6 +19,12 @@ package struct SharingPasteboard {
 
     package var changeCount: Int { board.changeCount }
 
+    // The same Mac can be a client and a host. Attach the origin to the item
+    // itself, so every session can distinguish an incoming write from a new
+    // local copy of identical text. Include no session or device identifiers.
+    private static let remoteType = NSPasteboard.PasteboardType("app.daylight.remote-copy")
+    package var isRemoteCopy: Bool { board.types?.contains(Self.remoteType) == true }
+
     package func read() async throws -> (Int, String) {
         try Task.checkCancellation()
         let before = board.changeCount
@@ -51,13 +57,16 @@ package struct SharingPasteboard {
         return text
     }
 
-    package func write(_ text: String, ifUnchanged expected: Int) throws -> Int {
+    package func write(_ text: String, ifUnchanged expected: Int, fromRemote: Bool = false) throws -> Int {
         try ClipboardProtocol.validate(text)
-        guard board.changeCount == expected else { throw ClipboardFailure.changed }
-        let cleared = board.clearContents()
-        guard board.changeCount == cleared, board.setString(text, forType: .string) else {
+        let item = NSPasteboardItem()
+        guard item.setString(text, forType: .string), !fromRemote || item.setData(Data(), forType: Self.remoteType) else {
             throw ClipboardFailure.pasteboard
         }
+        guard board.changeCount == expected else { throw ClipboardFailure.changed }
+        let cleared = board.clearContents()
+        guard board.changeCount == cleared else { throw ClipboardFailure.changed }
+        guard board.writeObjects([item]) else { throw ClipboardFailure.pasteboard }
         return board.changeCount
     }
 }

@@ -4,6 +4,23 @@ import XCTest
 
 final class ClipboardProtocolTests: XCTestCase {
     @MainActor
+    func testIncomingClipboardMarkerBelongsToOneWriteAndPreservesPlainText() async throws {
+        let privateBoard = NSPasteboard.withUniqueName()
+        defer { privateBoard.releaseGlobally() }
+        let author = SharingPasteboard(privateBoard)
+        let observer = SharingPasteboard(NSPasteboard(name: privateBoard.name))
+        let first = try author.write("Lake 🌄", ifUnchanged: author.changeCount, fromRemote: true)
+        XCTAssertTrue(observer.isRemoteCopy)
+        XCTAssertEqual(privateBoard.string(forType: .string), "Lake 🌄")
+        privateBoard.clearContents()
+        XCTAssertTrue(privateBoard.setString("Lake 🌄", forType: .string))
+        XCTAssertFalse(observer.isRemoteCopy)
+        XCTAssertThrowsError(try author.write("Stale", ifUnchanged: first, fromRemote: true))
+        XCTAssertEqual(privateBoard.string(forType: .string), "Lake 🌄")
+        XCTAssertFalse(observer.isRemoteCopy)
+    }
+
+    @MainActor
     func testSensitiveAndNonTextTypesAreIgnored() async throws {
         try SystemClipboard.checkTypes([.string, .rtf])
         for marker in ["org.nspasteboard.TransientType", "org.nspasteboard.ConcealedType",

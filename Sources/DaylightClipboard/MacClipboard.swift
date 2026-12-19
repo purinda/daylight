@@ -43,11 +43,6 @@ struct SystemClipboard: MacClipboard {
     }
 
     func replace(with text: String, ifUnchanged count: Int) throws {
-        try ClipboardProtocol.validate(text)
-        let board = NSPasteboard.general
-        guard board.changeCount == count else { throw ClipboardFailure.changed }
-        let cleared = board.clearContents()
-        guard board.changeCount == cleared else { throw ClipboardFailure.changed }
-        guard board.setString(text, forType: .string) else { throw ClipboardFailure.pasteboard }
+        _ = try SharingPasteboard(.general).write(text, ifUnchanged: count, fromRemote: true)
     }
 }
