@@ -123,6 +123,74 @@ final class ClientHostTests: LoopbackTestCase {
     }
 }
 
+extension LoopbackStreamTests {
+    func testRejectedCancelPreservesApprovalAndLiveDesktop() async throws {
+        let store = IsolatedPairings(), otherStore = IsolatedPairings()
+        let (host, run, endpoint, client, der) = try await pairedHost(sharing: true, store: store)
+        defer { host.stop() }
+        let other = SunshineSessionClient(store: otherStore)
+        try await other.pair(id: run.id, endpoint: endpoint) { pin in
+            do { try run.approve(pin) } catch { XCTFail("Local approval failed") }
+        }
+        let owner = try XCTUnwrap(store.load(run.id))
+        let visitor = try XCTUnwrap(otherStore.load(run.id))
+        XCTAssertEqual(run.pairedCertificates().count, 2)
+        func cancel(_ pairing: Pairing?) async throws -> Data {
+            let trust = try pairing.map {
+                SunshineHTTP.Trust(port: Int(run.securePort), identity: try $0.client.identity(),
+                                  serverDER: $0.serverDER)
+            }
+            // A matching query parameter cannot stand in for the owner's certificate.
+            return try await SunshineHTTP(endpoint: endpoint, trust: trust)
+                .request("/cancel", query: "uniqueid=" + owner.client.uniqueID)
+        }
+        func launch() async throws -> StreamLaunch {
+            try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                           height: 720, fps: 60, bitrateKbps: 15_000)
+        }
+        let grants: SharingPermissions = [.sendText, .receiveText, .sendFiles, .receiveFiles]
+        let input = RecordingInput()
+        let desktop = HostDesktop(input: { _, _ in input }, open: HostDesktop.synthetic.open)
+        try run.authorize(der, desktop, grants)
+        let anonymous = try await cancel(nil)
+        XCTAssertThrowsError(try SunshineResponse(anonymous)) { XCTAssertEqual($0 as? SessionError, .unauthorized) }
+        let idle = try await cancel(visitor)
+        XCTAssertThrowsError(try SunshineResponse(idle)) { XCTAssertEqual($0 as? SessionError, .pairingBusy) }
+        let initial = try await launch()
+        let termination = LoopbackTermination()
+        try await receivePictures(initial, from: host, termination: termination) {
+            let address = try XCTUnwrap(initial.daylightEndpoint)
+            let ticket = try await client.sharingInvitation(id: run.id, endpoint: address)
+            let remote = try await SharingSession.connect(ticket, grants: grants)
+            defer { remote.stop() }
+            let local = try XCTUnwrap(run.sharing())
+            let denied = try await cancel(visitor)
+            XCTAssertThrowsError(try SunshineResponse(denied)) { XCTAssertEqual($0 as? SessionError, .unauthorized) }
+            XCTAssertTrue(run.sharing() === local)
+            try await input.exercise()
+            try await SharingPeer.exchangeTextAndFiles(local, remote)
+            XCTAssertFalse(termination.received)
+
+            // A real cancellation must also invalidate an unused resume decision.
+            try run.authorize(der, .synthetic, grants)
+            let accepted = try await cancel(owner)
+            XCTAssertEqual(try SunshineResponse(accepted).fields["cancel"], "1")
+            try await termination.expect()
+            XCTAssertEqual(input.releases, 1)
+            XCTAssertTrue(local.permissions.isEmpty)
+            XCTAssertNil(run.sharing())
+        }
+        XCTAssertEqual(host.status, .available)
+        do {
+            _ = try await launch()
+            XCTFail("Reused approval after the owner cancelled")
+        } catch let error as StartupFailure {
+            XCTAssertEqual(error.step, .launch)
+            XCTAssertEqual(error.cause, .rejected(403))
+        }
+    }
+}
+
 final class IsolatedPairings: PairingStore, @unchecked Sendable {
     private let lock = NSLock()
     private var items = [UUID: Pairing]()

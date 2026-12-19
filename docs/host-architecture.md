@@ -389,6 +389,12 @@ local revocation or stopping the host invalidates the decision. The
 loopback tests supply this decision directly. The app does not grant
 these permissions from a network request.
 
+The Swift adapter tears down a cancelled desktop only when Rust moves
+from in session to available. An anonymous request, a cancellation from
+another controller or a delayed request after disconnect cannot clear
+a fresh local launch decision. A successful owner cancellation clears
+any outstanding resume approval along with input and sharing.
+
 Each accepted launch or resume owns a [control reply](../Sources/DaylightHosting/HostRequestListener.swift).
 Until the first authenticated OPTIONS, a failed HTTP reply or five-second
 exchange timeout releases the pending media sockets and Rust session.

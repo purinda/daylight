@@ -308,6 +308,9 @@ final class HostRuntime: @unchecked Sendable {
         } else {
             grants = []
         }
+        // A rejected cancel can also leave Rust available. Only an actual
+        // session transition may clear the next local launch approval.
+        let cancelling = path == "/cancel" && daylight_host_status(handle) == DL_HOST_IN_SESSION
         var activation = DLStreamLaunch()
         let xml: String = try fingerprint.withUnsafeBufferPointer { bytes in
             guard let response = DLHostRespond(handle, peer == nil ? nil : bytes.baseAddress, path,
@@ -353,7 +356,7 @@ final class HostRuntime: @unchecked Sendable {
                 if service?.waitingForPlay == true { retire() }
             }
             return .init(xml, undelivered: undelivered)
-        } else if path == "/cancel", daylight_host_status(handle) == DL_HOST_AVAILABLE {
+        } else if cancelling, daylight_host_status(handle) == DL_HOST_AVAILABLE {
             service.endStream()
         }
         return .init(xml)

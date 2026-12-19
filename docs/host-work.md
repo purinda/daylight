@@ -1492,3 +1492,30 @@ request deadlines and cancellation assertions are unchanged. Forced
 temporary and persistent collisions verified one delivered request
 and the original address-in-use error respectively. All 23 related
 tests passed in debug and release. Repeating the full checks.
+
+## 05:55 AEDT · Full handshake checks and cancel ownership
+
+At adf1836 the second full run passed all 462 Swift tests, including
+196 hosting tests, and 68 Rust tests in each build mode. Formatting,
+Clippy, strict C11 checks and 18 Linux helper tests passed. The offline
+arm64 app build passed strict local signature, plist, dependency notice
+and linkage checks. Its only executable was Daylight. The bundle stayed
+in the build directory.
+
+A separate two-controller test then reproduced a 403 on the approved
+client's first launch after rejected cancellations. Rust correctly
+refused the idle cancellations, but the Swift adapter interpreted
+the unchanged available state as a disconnect and erased the local
+approval. It now requires a transition from in session to available.
+
+All ten focused tests passed in debug and release after the change.
+The selected controller decoded the desktop after both refusals.
+Another paired device could not interrupt input or two-way text and
+file transfers. The owner's cancellation ended playback, released
+input and sharing and invalidated an unused resume approval.
+
+Next repeat the full suite and local build including this last change.
+Exercise the handshake failures repeatedly, then run 32 reconnects
+and the nine 64 MiB simultaneous transfers during moving 4K streams.
+Check both codecs and forced sharing port conflicts. Continue to use
+loopback, generated media, recorded input and isolated pasteboards.
