@@ -32,8 +32,8 @@ final class HostAudioEncoderTests: XCTestCase {
                 let samples = try decodeBlock(encoder, from: tones, decoder: decoder, duration: duration)
                 if block == 0 { continue } // Encoder lookahead initially contains silence.
                 for channel in 0...1 {
-                    let wanted = magnitude(samples, channel: channel, frequency: 1000 * (1 + channel))
-                    let other = magnitude(samples, channel: channel, frequency: 1000 * (2 - channel))
+                    let wanted = StereoSignal.magnitude(samples, channel: channel, frequency: 1000 * (1 + channel))
+                    let other = StereoSignal.magnitude(samples, channel: channel, frequency: 1000 * (2 - channel))
                     XCTAssertGreaterThan(wanted, 5000)
                     XCTAssertGreaterThan(wanted, 5 * other)
                 }
@@ -98,9 +98,11 @@ final class HostAudioEncoderTests: XCTestCase {
         XCTAssertEqual(DLPlaybackRead(decoder, &samples, 480), 480)
         return samples
     }
+}
 
+enum StereoSignal {
     // Project onto both phases so the check is independent of codec delay.
-    private func magnitude(_ samples: [Int16], channel: Int, frequency: Int) -> Double {
+    static func magnitude(_ samples: [Int16], channel: Int, frequency: Int) -> Double {
         var real = 0.0, imaginary = 0.0
         let frames = samples.count / 2
         for i in 0..<frames {

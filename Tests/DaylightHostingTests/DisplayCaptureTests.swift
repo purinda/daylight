@@ -183,7 +183,9 @@ enum CaptureSamples {
         return sample
     }
 
-    static func pcm(_ left: [Float], planar: Bool, sampleRate: Double = 48_000) throws -> CMSampleBuffer {
+    static func pcm(_ left: [Float], right: [Float]? = nil, planar: Bool,
+                    sampleRate: Double = 48_000) throws -> CMSampleBuffer {
+        precondition(right == nil || right?.count == left.count)
         let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate,
                                                  channels: 2, interleaved: !planar))
         let audio = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(left.count)))
@@ -191,8 +193,9 @@ enum CaptureSamples {
         let channels = try XCTUnwrap(audio.floatChannelData)
         for frame in left.indices {
             channels[0][frame * audio.stride] = left[frame]
-            if planar { channels[1][frame] = -left[frame] }
-            else { channels[0][frame * 2 + 1] = -left[frame] }
+            let other = right?[frame] ?? -left[frame]
+            if planar { channels[1][frame] = other }
+            else { channels[0][frame * 2 + 1] = other }
         }
         let description = try CMAudioFormatDescription(audioStreamBasicDescription: format.streamDescription.pointee)
         let timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: Int32(sampleRate)),

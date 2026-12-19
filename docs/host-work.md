@@ -886,3 +886,23 @@ All 35 focused tests passed in debug and release plus five additional
 release runs. Video continued through both simulated changes. Next check
 the complete stereo path with synthetic samples and the production client
 decoder, routing the result only to memory so no test tones reach speakers.
+
+## 03:15 AEDT · Stereo end to end with and without packet loss
+
+The test feeds synthetic stereo Core Media samples to DisplayCapture
+and checks decoded PCM after host Opus encoding, encryption, UDP delivery,
+client recovery and decryption. The test driver replaces the client's
+audio device callbacks with a memory sink using the production decoder
+and preroll buffer. The initial build rejected a captured C callback.
+Explicit static callbacks now borrow the pointers synchronously under
+the decoder lock. No device receives the generated signal.
+
+The client recognized distinct 1 and 2 kHz channels, a swap when switching
+from planar to interleaved input and silence after the producer stopped.
+Each phase required five matching decoded blocks. This also passed while
+dropping two of every four encrypted data packets with video playing.
+The client reported at least eight more recovered packets during that
+check and no invalid packets or failed recoveries. Capture stopped once
+and the test decoder was released. All 17 focused tests passed in debug
+and release plus four extra release runs per stereo case. Actual system
+capture, physical speaker playback and listening quality remain untested.

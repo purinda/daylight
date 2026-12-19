@@ -307,8 +307,16 @@ timestamp and source. Repair packets do not advance the audio clock.
 Tests check 5 and 10 ms packets, exact parity bytes, counter wraparound,
 invalid sizes and inconsistent timestamps. The live loopback test drops
 both middle audio packets in every group of four. It checks recovery and
-invalid packet counts in the real Moonlight client audio queue. This covers
-transport recovery. A listening test with actual system audio remains open.
+invalid packet counts in the real Moonlight client audio queue.
+
+The [stereo integration tests](../Tests/DaylightHostingTests/LoopbackAudio.swift)
+feed synthetic Core Media samples to the capture adapter. They check two
+distinct tones, swap channels between planar and interleaved layouts and
+wait for silence after the source stops. The tests repeat the checks
+with two lost data packets per block while video continues. The actual
+client decoder writes to a bounded memory buffer. These tests never send
+tones to an audio device. A listening test with actual system audio
+remains open.
 
 ### Host input
 

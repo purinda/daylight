@@ -317,10 +317,27 @@ final class LoopbackStreamTests: XCTestCase {
         XCTAssertEqual(host.status, .available)
     }
 
-    func testClientRecoversTwoLostEncryptedAudioPacketsPerBlock() async throws {
-        let (host, run, endpoint, client, der) = try await pairedHost()
-        defer { host.stop() }
-        var desktop = HostDesktop.synthetic
+    private func displayDesktop(source: OSAllocatedUnfairLock<DisplayCapture?>,
+                                stops: OSAllocatedUnfairLock<Int>, input: HostInputFactory? = nil) -> HostDesktop {
+        // Only the SCStream producer is replaced. Feed synthetic Core Media
+        // samples through the same adapter used for a local display.
+        HostDesktop(input: input) { width, height, fps, failed in
+            DisplayCapture(displayID: 42, width: width, height: height, fps: fps, systemAudio: true,
+                           open: { _, _, capture in
+                source.withLock { $0 = capture }
+                return DisplayCaptureTests.Session(begin: { [weak capture] completion in
+                    do {
+                        let image = try CaptureSamples.video(.complete, width: width, height: height)
+                        capture?.receive(image, type: .screen)
+                        capture?.receive(try CaptureSamples.pcm([0, 0], planar: true), type: .audio)
+                        completion(nil)
+                    } catch { completion(error) }
+                }, end: { stops.withLock { $0 += 1 } })
+            }, failed: failed)
+        }
+    }
+
+    private func dropMiddleAudioPackets(in desktop: inout HostDesktop) -> OSAllocatedUnfairLock<Int> {
         let send = desktop.sendAudio
         let lost = OSAllocatedUnfairLock(initialState: 0)
         desktop.sendAudio = { sockets, packet in
@@ -332,6 +349,54 @@ final class LoopbackStreamTests: XCTestCase {
             }
             send(sockets, packet)
         }
+        return lost
+    }
+
+    func testCapturedStereoReachesClientDecoderWithoutSystemPlayback() async throws {
+        try await capturedStereo(recovery: false)
+    }
+
+    func testCapturedStereoSurvivesTwoMissingEncryptedPacketsPerBlock() async throws {
+        try await capturedStereo(recovery: true)
+    }
+
+    private func capturedStereo(recovery: Bool) async throws {
+        let (host, run, endpoint, client, der) = try await pairedHost()
+        defer { host.stop() }
+        let source = OSAllocatedUnfairLock(initialState: DisplayCapture?.none)
+        let stops = OSAllocatedUnfairLock(initialState: 0)
+        var desktop = displayDesktop(source: source, stops: stops)
+        let lost = recovery ? dropMiddleAudioPackets(in: &desktop) : nil
+        try run.authorize(der, desktop, [])
+        let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                                    height: 720, fps: 60, bitrateKbps: 15_000)
+        let decoder = VideoDecoder()
+        try await receivePictures(launch, from: host, stream: LoopbackAudio.stream(), decoder: decoder) {
+            let before = try XCTUnwrap(decoder.latest?.number)
+            let capture = try XCTUnwrap(source.withLock { $0 })
+            var beforeAudio = RTP_AUDIO_STATS()
+            LiGetRTPAudioStats(&beforeAudio)
+            try await LoopbackAudio.checkStereo(capture)
+            if let lost {
+                var afterAudio = RTP_AUDIO_STATS()
+                LiGetRTPAudioStats(&afterAudio)
+                XCTAssertGreaterThanOrEqual(lost.withLock { $0 }, 8)
+                XCTAssertGreaterThanOrEqual(afterAudio.packetCountFecRecovered, beforeAudio.packetCountFecRecovered + 8)
+                XCTAssertEqual(afterAudio.packetCountFecFailed, 0)
+                XCTAssertEqual(afterAudio.packetCountInvalid, 0)
+            }
+            XCTAssertGreaterThan(try XCTUnwrap(decoder.latest?.number), before)
+        }
+        try await expectDisconnect(host)
+        XCTAssertFalse(LoopbackAudio.isActive)
+        XCTAssertEqual(stops.withLock { $0 }, 1)
+    }
+
+    func testClientRecoversTwoLostEncryptedAudioPacketsPerBlock() async throws {
+        let (host, run, endpoint, client, der) = try await pairedHost()
+        defer { host.stop() }
+        var desktop = HostDesktop.synthetic
+        let lost = dropMiddleAudioPackets(in: &desktop)
         try run.authorize(der, desktop, [])
         let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
                                                      height: 720, fps: 60, bitrateKbps: 15_000)
@@ -533,22 +598,7 @@ final class LoopbackStreamTests: XCTestCase {
         let source = OSAllocatedUnfairLock<DisplayCapture?>(initialState: nil)
         let stops = OSAllocatedUnfairLock(initialState: 0)
         let input = RecordingInput()
-        // Only the SCStream producer is replaced. Feed synthetic Core Media
-        // samples through the same adapter used for a local display.
-        let desktop = HostDesktop(input: { _, _ in input }) { width, height, fps, failed in
-            DisplayCapture(displayID: 42, width: width, height: height, fps: fps, systemAudio: true,
-                           open: { _, _, capture in
-                source.withLock { $0 = capture }
-                return DisplayCaptureTests.Session(begin: { [weak capture] completion in
-                    do {
-                        let image = try CaptureSamples.video(.complete, width: width, height: height)
-                        capture?.receive(image, type: .screen)
-                        capture?.receive(try CaptureSamples.pcm([0, 0], planar: true), type: .audio)
-                        completion(nil)
-                    } catch { completion(error) }
-                }, end: { stops.withLock { $0 += 1 } })
-            }, failed: failed)
-        }
+        let desktop = displayDesktop(source: source, stops: stops, input: { _, _ in input })
         try run.authorize(der, desktop, [])
         let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
                                                      height: 720, fps: 60, bitrateKbps: 15_000)
@@ -570,10 +620,10 @@ final class LoopbackStreamTests: XCTestCase {
 
     private func receivePictures(_ launch: StreamLaunch,
                                  observe: @escaping @Sendable (Data, CMVideoCodecType) -> Void = { _, _ in },
-                                 from host: EmbeddedHost, decoder: VideoDecoder = VideoDecoder(),
+                                 from host: EmbeddedHost, stream: StreamSession = StreamSession(),
+                                 decoder: VideoDecoder = VideoDecoder(),
                                  allowHEVC: Bool = false, expectedCodec: HostVideoCodec = .h264,
                                  whileConnected: () async throws -> Void = {}) async throws {
-        let stream = StreamSession()
         let received = OSAllocatedUnfairLock(initialState: Set<CMVideoCodecType>())
         defer { decoder.shutdown() }
         try await stream.startLoopback(launch, allowHEVC: allowHEVC) { data, codec in

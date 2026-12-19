@@ -78,6 +78,7 @@ service starts as part of this milestone.
 - [x] End the session and release input and sharing on sustained local video send failure despite active control traffic.
 - [x] Recover after partial sends and repeated local errors in H.264 and HEVC. Cross the video timeout with healthy traffic and recover again.
 - [x] Add audio parity and recover two missing encrypted Opus packets per block through the client’s actual audio queue on loopback.
+- [x] Check captured stereo through encrypted transport, recovery and the client decoder in memory. Verify both sample layouts, channel swaps and silence after the producer stops.
 - [ ] Measure audio and video recovery on a physical LAN and verify against a separately installed Moonlight client.
 - [x] Implement the ScreenCaptureKit source, feed generated Core Media samples through the adapter and hardware H.264 stream, and stop on a blank screen.
 - [ ] Verify actual display capture and permissions on an unlocked Mac with the operator present.
