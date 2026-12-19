@@ -67,7 +67,8 @@ service starts as part of this milestone.
 - [x] Add Mac input and system audio adapters. Verify synthetic stereo through the client decoder, permission failures, coordinates, held input release and cancellation with isolated fixtures.
 - [ ] Exercise live audio, keyboard and mouse events with user consent. Verify all stop paths, key repeat and target-specific Command shortcuts.
 - [x] Measure H.264 latency, submission gaps and thermal state at 1440p and 4K with moving synthetic pictures on loopback.
-- [ ] Add hardware HEVC and negotiate it with the real client while preserving H.264.
+- [x] Verify hardware HEVC Main at 1440p and 4K through Daylight’s decoder, including forced keyframes.
+- [ ] Carry HEVC through Rust packetisation and negotiate it with the real client while preserving H.264.
 - [ ] Qualify sustained HEVC and 4K with two devices, real display motion, packet loss and thermal measurements.
 
 ## 7. Product and release gates

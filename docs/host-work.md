@@ -408,3 +408,15 @@ also runs on the host media queue. These numbers cannot isolate the
 bottleneck or predict two-device performance. Keep 4K qualification open.
 Next exercise hardware HEVC against the production decoder before adding
 it to the negotiated stream formats.
+
+## 01:19 AEDT · Hardware HEVC encoding
+
+The Mac encoder produced HEVC Main at 1440p and 4K. Daylight’s actual
+decoder showed the expected image orientation and size for an initial
+IDR, a dependent picture and another forced IDR. The parameter sets and
+slice headers fit inside the smallest permitted packet. Malformed and
+multilayer HEVC headers were rejected. All 17 focused debug and 19
+focused release tests passed, including existing H.264 streaming, video
+and audio loss, and the release sharing checks. The host still advertises
+H.264 only. Next pin the packetiser to the negotiated codec, validate the
+HEVC prefix and exercise the actual hardware bytes through the Rust ABI.

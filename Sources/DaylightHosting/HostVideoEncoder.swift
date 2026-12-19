@@ -2,7 +2,23 @@ import Foundation
 import os
 import VideoToolbox
 
-/// A hardware-only H.264 stream. Submit monotonically numbered frames and
+enum HostVideoCodec: Sendable {
+    case h264, hevc
+
+    var type: CMVideoCodecType {
+        self == .hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264
+    }
+
+    // Single-layer HEVC has a two-byte header and a nonzero temporal ID plus one.
+    func nalType(_ first: UInt8, _ second: UInt8?) -> UInt8? {
+        guard first & 0x80 == 0 else { return nil }
+        if self == .h264 { return first & 31 }
+        guard let second, first & 1 == 0, second & 0xf8 == 0, second & 7 != 0 else { return nil }
+        return first >> 1
+    }
+}
+
+/// A hardware-only SDR stream. Submit monotonically numbered frames and
 /// leave the source surfaces immutable while VideoToolbox retains them.
 final class HostVideoEncoder: @unchecked Sendable {
     enum Failure: Error, Equatable {
@@ -13,6 +29,7 @@ final class HostVideoEncoder: @unchecked Sendable {
     private let width: Int
     private let height: Int
     private let fps: Int
+    private let codec: HostVideoCodec
     private let submission = NSLock()
     private var session: VTCompressionSession?
     private var lastFrame: UInt64?
@@ -30,33 +47,40 @@ final class HostVideoEncoder: @unchecked Sendable {
     private let key = DispatchSpecificKey<Bool>()
     private let output: @Sendable (Data, Bool, UInt32) -> Void
 
-    init(width: Int, height: Int, fps: Int, bitrateKbps: Int,
+    init(width: Int, height: Int, fps: Int, bitrateKbps: Int, codec: HostVideoCodec = .h264,
          output: @escaping @Sendable (Data, Bool, UInt32) -> Void) throws {
         guard Self.validSize(width, height), (1...240).contains(fps),
               (1...500_000).contains(bitrateKbps) else { throw Failure.configuration }
         self.width = width
         self.height = height
         self.fps = fps
+        self.codec = codec
         self.output = output
         delivery.setSpecific(key: key, value: true)
 
-        // VT low-latency mode selects High profile without B frames or lookahead.
-        let specification = [
-            kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true,
-            kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true
-        ]
+        var specification = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true]
+        if codec == .h264 {
+            // VT low-latency rate control selects H.264 High profile.
+            specification[kVTVideoEncoderSpecification_EnableLowLatencyRateControl] = true
+        }
         var encoder: VTCompressionSession?
         let status = VTCompressionSessionCreate(
-            allocator: nil, width: Int32(width), height: Int32(height), codecType: kCMVideoCodecType_H264,
+            allocator: nil, width: Int32(width), height: Int32(height), codecType: codec.type,
             encoderSpecification: specification as CFDictionary, imageBufferAttributes: nil,
             compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &encoder)
         guard status == noErr, let encoder else { throw Failure.videoToolbox(status) }
-        let settings: [CFString: Any] = [
+        var settings: [CFString: Any] = [
             kVTCompressionPropertyKey_RealTime: true,
             kVTCompressionPropertyKey_AllowFrameReordering: false,
             kVTCompressionPropertyKey_ExpectedFrameRate: fps,
             kVTCompressionPropertyKey_AverageBitRate: bitrateKbps * 1000
         ]
+        if codec == .hevc {
+            // No lookahead or references spanning a forced random-access frame.
+            settings[kVTCompressionPropertyKey_ProfileLevel] = kVTProfileLevel_HEVC_Main_AutoLevel
+            settings[kVTCompressionPropertyKey_AllowOpenGOP] = false
+            settings[kVTCompressionPropertyKey_MaxFrameDelayCount] = 0
+        }
         let configured = VTSessionSetProperties(encoder, propertyDictionary: settings as CFDictionary)
         let ready = configured == noErr ? VTCompressionSessionPrepareToEncodeFrames(encoder) : configured
         guard ready == noErr else {
@@ -91,7 +115,7 @@ final class HostVideoEncoder: @unchecked Sendable {
         let status = VTCompressionSessionEncodeFrame(
             session, imageBuffer: buffer, presentationTimeStamp: CMTime(value: Int64(frame), timescale: Int32(fps)),
             duration: CMTime(value: 1, timescale: Int32(fps)), frameProperties: options, infoFlagsOut: nil
-        ) { [state, delivery, output] status, flags, sample in
+        ) { [state, delivery, output, codec] status, flags, sample in
             guard status == noErr, !flags.contains(.frameDropped), let sample else {
                 state.withLock {
                     $0.pending.remove(frame)
@@ -104,7 +128,7 @@ final class HostVideoEncoder: @unchecked Sendable {
                 }
                 return
             }
-            guard let (bytes, keyframe) = Self.annexB(sample) else {
+            guard let (bytes, keyframe) = Self.annexB(sample, codec: codec) else {
                 state.withLock {
                     $0.pending.remove(frame)
                     $0.failure = .malformedOutput
@@ -143,9 +167,10 @@ final class HostVideoEncoder: @unchecked Sendable {
     }
 
     /// Keep all slices. Omit optional metadata and delimiters so the first
-    /// GameStream packet starts with SPS, PPS and the IDR slice header.
-    private static func annexB(_ sample: CMSampleBuffer) -> (Data, Bool)? {
-        guard let format = sample.formatDescription, let length = format.nalUnitHeaderLength,
+    /// GameStream packet starts with the complete parameter sets and IDR.
+    private static func annexB(_ sample: CMSampleBuffer, codec: HostVideoCodec) -> (Data, Bool)? {
+        guard let format = sample.formatDescription, CMFormatDescriptionGetMediaSubType(format) == codec.type,
+              let length = format.nalUnitHeaderLength,
               [1, 2, 4].contains(length), let block = sample.dataBuffer else { return nil }
         return try? block.withContiguousStorage { bytes -> (Data, Bool)? in
             guard let base = bytes.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return nil }
@@ -159,25 +184,30 @@ final class HostVideoEncoder: @unchecked Sendable {
                 cursor += length
                 guard size > 0, size <= bytes.count - cursor else { return nil }
                 defer { cursor += size }
-                let type = bytes[cursor] & 31
-                guard type == 1 || type == 5 else { continue }
-                if keyframe == nil, type == 5 {
-                    var hasSPS = false
-                    var hasPPS = false
+                guard let type = codec.nalType(bytes[cursor], size > 1 ? bytes[cursor + 1] : nil) else { return nil }
+                let idr: Bool
+                switch (codec, type) {
+                case (.h264, 1), (.hevc, 0...9): idr = false
+                case (.h264, 5), (.hevc, 19...20): idr = true
+                case (.h264, 6...12), (.hevc, 32...40): continue
+                default: return nil
+                }
+                if keyframe == nil, idr {
+                    let order: [UInt8] = codec == .hevc ? [32, 33, 34] : [7, 8]
+                    var next = 0
                     for parameter in format.parameterSets {
-                        guard let byte = parameter.first else { return nil }
-                        switch byte & 31 {
-                        case 7: hasSPS = true
-                        case 8: hasPPS = true
-                        default: continue
-                        }
+                        guard let byte = parameter.first,
+                              let kind = codec.nalType(byte, parameter.dropFirst().first) else { return nil }
+                        guard order.contains(kind) else { continue }
+                        guard next < order.count, kind == order[next] else { return nil }
+                        next += 1
                         result.append(contentsOf: start)
                         result.append(contentsOf: parameter)
                     }
-                    guard hasSPS, hasPPS else { return nil }
+                    guard next == order.count else { return nil }
                 }
-                if let keyframe, keyframe != (type == 5) { return nil }
-                keyframe = type == 5
+                if let keyframe, keyframe != idr { return nil }
+                keyframe = idr
                 result.append(contentsOf: start)
                 result.append(base + cursor, count: size)
             }

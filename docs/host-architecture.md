@@ -169,6 +169,13 @@ trigger a fresh keyframe request. Resume replaces the transport and its counters
 startup, inactivity or stop retire the transport. A fresh launch key is
 required each time.
 
+The [hardware encoder](../Sources/DaylightHosting/HostVideoEncoder.swift)
+can also produce HEVC Main, 8-bit SDR. It requests no frame reordering,
+zero frame delay and closed GOPs. Each HEVC IDR starts with ordered VPS,
+SPS and PPS units. The encoder requires hardware acceleration and rejects
+malformed or multilayer headers. Only H.264 is advertised until packet
+validation and negotiation support HEVC end to end.
+
 ### Measuring moving pictures
 
 The [motion fixture](../Tests/DaylightHostingTests/MotionFixture.swift)

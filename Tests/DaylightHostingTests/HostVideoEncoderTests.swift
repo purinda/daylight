@@ -7,15 +7,37 @@ import XCTest
 
 final class HostVideoEncoderTests: XCTestCase {
     func testHardwareEncoderRoundTripsThroughDaylightDecoder() throws {
+        try roundTrip(.h264)
+    }
+
+    func testHardwareHEVCWithForcedIDRThroughDaylightDecoder() throws {
+        try roundTrip(.hevc, width: 2560, height: 1440, bitrate: 35_000)
+        try roundTrip(.hevc, width: 3840, height: 2160, bitrate: 60_000)
+    }
+
+    func testHEVCRejectsTruncatedForbiddenAndMultilayerHeaders() {
+        let codec = HostVideoCodec.hevc
+        XCTAssertEqual(codec.nalType(64, 1), 32)
+        XCTAssertEqual(codec.nalType(38, 1), 19)
+        XCTAssertNil(codec.nalType(64, nil))
+        XCTAssertNil(codec.nalType(38, 0))
+        XCTAssertNil(codec.nalType(38, 9))
+        XCTAssertNil(codec.nalType(39, 1))
+        XCTAssertNil(codec.nalType(0x80 | 38, 1))
+    }
+
+    private func roundTrip(_ codec: HostVideoCodec, width: Int = 1280, height: Int = 720,
+                           bitrate: Int = 15_000) throws {
         typealias Picture = (bytes: Data, keyframe: Bool, ticks: UInt32)
         let result = OSAllocatedUnfairLock(initialState: Picture?.none)
         let received = DispatchSemaphore(value: 0)
-        let encoder = try HostVideoEncoder(width: 1280, height: 720, fps: 60, bitrateKbps: 15_000) { data, key, ticks in
+        let encoder = try HostVideoEncoder(width: width, height: height, fps: 60, bitrateKbps: bitrate,
+                                           codec: codec) { data, key, ticks in
             result.withLock { $0 = (data, key, ticks) }
             received.signal()
         }
         defer { encoder.stop() }
-        let pattern = try HostVideoEncoder.testPattern(width: 1280, height: 720)
+        let pattern = try HostVideoEncoder.testPattern(width: width, height: height)
         let decoder = VideoDecoder()
         let context = CIContext()
         defer { decoder.shutdown() }
@@ -23,30 +45,33 @@ final class HostVideoEncoderTests: XCTestCase {
             try encoder.encode(pattern, frame: frame, forceKeyframe: frame == 2)
             XCTAssertEqual(received.wait(timeout: .now() + 3), .success)
             let picture = try XCTUnwrap(result.withLock { $0 })
-            let unit = try VideoAccessUnit(annexB: picture.bytes)
+            let unit = try VideoAccessUnit(annexB: picture.bytes, codec: codec.type)
             XCTAssertEqual(picture.ticks, UInt32(frame * 1500))
             XCTAssertEqual(picture.keyframe, frame != 1)
             XCTAssertEqual(picture.keyframe, unit.isRandomAccess)
             if picture.keyframe {
+                XCTAssertEqual(unit.vps != nil, codec == .hevc)
                 XCTAssertNotNil(unit.sps)
                 XCTAssertNotNil(unit.pps)
                 var cursor = 0
-                for type: UInt8 in [7, 8, 5] {
+                let order: [Set<UInt8>] = codec == .hevc ? [[32], [33], [34], [19, 20]] : [[7], [8], [5]]
+                for types in order {
                     let marker = try XCTUnwrap(picture.bytes.range(of: Data([0, 0, 0, 1]),
                                                                  in: cursor..<picture.bytes.endIndex))
                     cursor = marker.upperBound
-                    XCTAssertLessThan(cursor, 900)
-                    XCTAssertEqual(picture.bytes[cursor] & 31, type)
+                    XCTAssertLessThan(cursor, 480)
+                    let byte = picture.bytes[cursor]
+                    XCTAssertTrue(types.contains(codec == .hevc ? byte >> 1 : byte & 31))
                 }
             }
-            XCTAssertTrue(decoder.submit(picture.bytes))
+            XCTAssertTrue(decoder.submit(picture.bytes, codec: codec.type))
             let deadline = ContinuousClock.now.advanced(by: .seconds(3))
             while decoder.latest?.number != frame + 1, ContinuousClock.now < deadline {
                 Thread.sleep(forTimeInterval: 0.005)
             }
             let decoded = try XCTUnwrap(decoder.latest)
             XCTAssertEqual(decoded.number, frame + 1)
-            XCTAssertEqual(decoded.size, CGSize(width: 1280, height: 720))
+            XCTAssertEqual(decoded.size, CGSize(width: width, height: height))
             checkBrightness(decoded.pixels, context: context)
         }
     }
@@ -60,7 +85,7 @@ final class HostVideoEncoderTests: XCTestCase {
                            format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
             return rgba[0]
         }
-        XCTAssertGreaterThan(sample(620), 210)
+        XCTAssertGreaterThan(sample(image.extent.height - 100), 210)
         XCTAssertLessThan(sample(120), 40)
     }
 
