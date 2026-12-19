@@ -110,6 +110,7 @@ service starts as part of this milestone.
 - [x] Measure H.264 latency, submission gaps and thermal state at 1440p and 4K with moving synthetic pictures on loopback.
 - [x] Isolate 4K hardware submission and callback timings from transport and decoding. Check presentation timestamps against paced inputs for both codecs.
 - [x] Verify small text edges at 1440p and 4K with both codecs, moving synthetic content and a downsampled control.
+- [x] Check video range, Rec. 709 metadata and flat colors through the client's offscreen Metal renderer at 1440p and 4K. Test both codecs with sharpening off and at maximum against a wrong-matrix control.
 - [x] Drain cold decoder startup within a shared 16 ms budget. Verify the three-picture limit, failure paths and both resolution orders with H.264 and HEVC.
 - [x] Preserve video presentation time over missed timer intervals while keeping the transmitted picture numbers consecutive. Check the real client after a 250 ms stall.
 - [x] Keep audio, recorded input and revocation responsive during a blocked video read. Check both resumption and late completion after revocation on loopback.

@@ -329,6 +329,21 @@ their original contrast. An intentionally downsampled control must retain
 less than 75%. This checks one-to-one detail at the decoder. It does not
 measure chroma, capture scaling, display rendering or perceived legibility.
 
+The [SDR color test](../Tests/DaylightHostingTests/DesktopColorTests.swift)
+checks the path through the client's Metal presenter into an offscreen
+sRGB texture. The source draws six neutral and six colored patches into
+moving video-range NV12 at 1440p and 4K. An explicitly tagged Rec. 709
+reference checks that video black and white reach the sRGB endpoints.
+Rendering the same values with a Rec. 601 matrix must change a channel
+by more than 12 levels so a matrix error cannot pass unnoticed.
+
+For both H.264 and HEVC the test verifies the decoded Rec. 709 matrix,
+primaries and transfer function. With sharpening off and at maximum,
+each channel's mean over the central 8 × 8 pixels of a patch must be
+within eight levels of the reference on a 0–255 scale. The test covers
+flat colors at native resolution. It leaves fine chroma detail, real
+display capture, monitor calibration and HDR outside the measurement.
+
 To isolate compression from the rest of the stream, the [paced encoder
 test](../Tests/DaylightHostingTests/EncoderTiming.swift) feeds the same
 4K motion fixture to each hardware encoder at 60 Hz. It checks ordered

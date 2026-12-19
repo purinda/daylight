@@ -38,6 +38,8 @@ final class DisplayCaptureTests: XCTestCase {
                 XCTAssertEqual(config.height, 180)
                 XCTAssertEqual(config.minimumFrameInterval, CMTime(value: 1, timescale: 60))
                 XCTAssertEqual(config.pixelFormat, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+                XCTAssertEqual(config.colorMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+                XCTAssertEqual(config.colorSpaceName, CGColorSpace.itur_709)
                 XCTAssertTrue(config.preservesAspectRatio)
                 XCTAssertTrue(config.showsCursor)
                 XCTAssertEqual(config.queueDepth, 5)

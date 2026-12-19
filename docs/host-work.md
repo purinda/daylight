@@ -1681,3 +1681,28 @@ selection and revocation all rejected the original late result.
 All 29 distinct focused tests passed in both modes, including the two
 previous failures. Next run the full suite, repeat the provider cases
 and recheck clipboard latency during concurrent 4K file transfers.
+
+## 07:22 AEDT · Clipboard load and SDR rendering
+
+At df23d9e each build passed 480 Swift tests including 213 hosting
+tests, and 68 Rust tests. Formatting, Clippy, strict C11, the 18 Linux
+helper tests and local arm64 app checks passed. No installation. All 30
+repeated clipboard tests passed. The client completed 32 reconnects in
+22.69 seconds. In nine runs with moving 4K content and simultaneous
+64 MiB transfers each way the highest per-run p95 was 2.34 ms for
+clipboard and 6.10 ms for recorded input. No frame number gaps appeared.
+These are loopback measurements on one Mac.
+
+The new test took generated NV12 through the production stream and the
+client's Metal renderer into a private texture. It checked both codecs
+at 1440p and 4K, with sharpening off and at maximum. The decoded matrix,
+primaries and transfer function were Rec. 709. Black and white reached
+the expected endpoints. The largest difference in rounded channel means
+at flat patch centres was zero. Substituting the Rec. 601 matrix in the
+reference changed a channel by 28 levels. No encoder change was needed.
+
+All 25 related tests passed in each build and four fresh release runs
+reproduced the color results. This does not measure real capture, fine
+colored lettering, a physical display or LAN performance. Next include
+the new test in the combined run and finish private readiness checks.
+The in-app controls and permission journey remain deferred.
