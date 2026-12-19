@@ -288,14 +288,15 @@ uses the same settings and saved computers as the installed app.
 
 ## Mockups and plans
 
-Try the [earlier session controls mockup](docs/mockups/session-controls/index.html)
-to explore the handle, keyboard menu and clipboard directions offline.
+Open the [interactive mockups](docs/mockups/index.html) locally in a browser.
+The [computer picker](docs/mockups/01-hosts.png), [desktop controls](docs/mockups/02-desktop.png)
+and [statistics](docs/mockups/03-statistics.png) use one set of components
+modelled on the Mac app.
 
-The [original prototype](docs/mockups/index.html) illustrates the design
-with fictional data. Open it locally in a browser. The [host picker](docs/mockups/01-hosts.png),
-[remote desktop](docs/mockups/02-desktop.png) and [simple statistics](docs/mockups/03-statistics.png)
-are design references. The [developer mockup](docs/mockups/README.md)
-shows the detailed diagnostics and benchmarks planned for debug builds only.
+[Compare the current client and proposed host](docs/mockups/compare.html)
+or try [Host This Mac](docs/mockups/hosting/index.html) with fictional devices.
+The [walkthrough](docs/mockups/README.md) covers pairing, consent and recovery.
+All actions are simulated. The hosting screens are pending design approval.
 
 Validate [both clipboard directions](docs/clipboard.md#first-experiment)
 on each target desktop. The [desktop guide](docs/desktop.md), [architecture](docs/architecture.md),

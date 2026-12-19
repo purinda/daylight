@@ -9,12 +9,13 @@ function fit() {
   else shell.style.setProperty('--fit', Math.min(1, (innerWidth-24)/944, (stage.clientHeight-26)/650));
 }
 function reviewBar(view) {
-  const scenes = view === 'desktop' ? [['desktop','Desktop'],['one-way','One-way'],['unavailable','SSH unavailable'],
+  const scenes = view === 'hosting' ? hostScenes : view === 'desktop' ? [['desktop','Desktop'],['one-way','One-way'],['unavailable','SSH unavailable'],
     ['two-way','Two-way'],['stats','Statistics'],['debug','Debug statistics']] :
     [['computers','Computers'],['picture','Picture'],['discover','Add Computer']];
-  review.innerHTML = `<strong>Prototype</strong><nav>${[['computers','Computers'],['desktop','Desktop']].map(
+  review.innerHTML = `<strong>Prototype</strong><nav>${[['computers','Computers'],['desktop','Desktop'],['hosting','Hosting']].map(
     ([key,label]) => button(label,'navigate','',`data-view="${key}" aria-current="${key === view}"`)).join('')}</nav>
-    ${choice('scene','Sample state',[['','Show a state…'], ...scenes], '')}`;
+    ${choice('scene','Sample state',[['','Show a state…'], ...scenes], '')}
+    <span id="simulator" class="stackrow"></span><a href="compare.html">Compare</a>`;
   $('#scene').onchange = e => { if (e.target.value) navigate(e.target.value); };
 }
 function showWindow(view) {
@@ -23,7 +24,8 @@ function showWindow(view) {
   resetSession();
   shell.hidden = view === 'desktop';
   session.hidden = !shell.hidden;
-  document.title = 'Daylight · ' + (shell.hidden ? 'Remote desktop' : 'Computers');
+  document.title = 'Daylight · ' + (view === 'hosting' ? 'Host This Mac' : shell.hidden ? 'Remote desktop' : 'Computers');
+  shell.classList.toggle('hosting', view === 'hosting');
   reviewBar(view);
   fit();
 }
@@ -34,8 +36,13 @@ function navigate(view) {
   }
   start(view);
 }
-actions.navigate = b => navigate(b.dataset.view);
+actions.navigate = b => {
+  if (b.dataset.view === 'hosting' && host.proposed) showHost();
+  else navigate(b.dataset.view);
+};
 function start(view) {
+  if (hostScenes.some(([key]) => key === view)) return previewHost(view);
+  if (view === 'proposed') host.proposed = true;
   if (['desktop','one-way','two-way','unavailable','stats','debug'].includes(view)) {
     if (!selected?.paired) selected = computers.find(c => c.paired) || computer('Studio','studio.local',true);
     return openSession(view);

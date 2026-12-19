@@ -32,6 +32,7 @@ function sidebar(hosting = false) {
     <h3>Computers</h3><div id="list">${computers.map((c, index) =>
       button(icon('display', 19) + '<span>' + escapeHTML(c.name) + '</span>', 'selectComputer', '',
         `aria-current="${!hosting && selected === c}" data-index="${index}" title="${escapeHTML(c.address)}"`)).join('')}</div>
+    ${hostNavigation(hosting)}
     ${button(icon('plus') + 'Add Computer', 'add', 'add')}`;
 }
 function showComputers() {

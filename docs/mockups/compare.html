@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; connect-src 'none'; object-src 'none'; form-action 'none'">
+  <title>Daylight · Hosting design review</title>
+  <link rel="icon" href="../assets/daylight.png">
+  <link rel="stylesheet" href="daylight.css">
+  <link rel="stylesheet" href="compare.css">
+</head>
+<body>
+  <main>
+    <header class="spread">
+      <div class="stackrow"><img src="../assets/daylight.png" alt="" width="52">
+        <div><h1>Hosting in Daylight</h1><p>Mac design review · Offline prototype</p></div>
+      </div>
+      <a class="primary large" href="index.html?view=proposed">Open walkthrough</a>
+    </header>
+    <nav aria-label="Compare screens"></nav>
+    <section aria-label="Screen comparison">
+      <figure>
+        <figcaption><b>Current</b><span id="currentName"></span></figcaption>
+        <a id="current"><img alt=""></a><p id="before"></p>
+      </figure>
+      <figure>
+        <figcaption><b>Proposed</b><span id="proposalName"></span></figcaption>
+        <a id="proposal"><img alt=""></a><p id="after"></p>
+      </figure>
+    </section>
+    <footer><h3>Try the full journey</h3>
+      <ol>
+        <li>Choose <b>Host This Mac</b> and click <b>Start Hosting</b>. Sample addresses are filled in.</li>
+        <li>Click <b>Request Pairing</b> below the window to simulate Orchid. Enter its sample PIN <b>4826</b> on the Mac.</li>
+        <li>Choose <b>Allow Session…</b>, select sharing directions and click <b>Allow Once</b>. Then click <b>Connect as Orchid</b> below the window.</li>
+      </ol>
+      <p>The controls below the Mac window simulate the other device. Click either image to try that screen. Reloading clears all changes.</p>
+    </footer>
+  </main>
+  <script src="comparison.js"></script>
+</body>
+</html>

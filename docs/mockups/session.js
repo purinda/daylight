@@ -288,7 +288,7 @@ function showClipboard() {
   const ready = clipState === 'ready', busy = clipState === 'busy', issue = clipState === 'issue';
   const on = clipState !== 'off';
   capture(false);
-  const route = (toLinux, text) => `<div class="route ${toLinux ? '' : 'return'}">
+  const route = (toLinux, text) => `<div class="route ${toLinux ? '' : 'return'} ${ready || (toLinux && selected.paste) ? 'enabled' : ''}">
     ${icon('arrow',15)}<b>${toLinux ? 'Mac → Linux' : 'Linux → Mac'}</b>
     <span>${ready ? 'Shared clipboard' : text}</span><kbd>${toLinux ? '⌘V' : '⌘C'}</kbd></div>`;
   popover('clipboard', `<div class="spread"><h3>Clipboard</h3>${tool('close','Close','dismiss')}</div>

@@ -41,12 +41,16 @@ final class Mockups: NSObject, WKNavigationDelegate {
         var url = root.appendingPathComponent("mockups/index.html")
         url.append(queryItems: [URLQueryItem(name: "view", value: scene)])
         if capture { url.append(queryItems: [URLQueryItem(name: "capture", value: "1")]) }
+        try await load(url)
+        try await check("document.querySelector('#sidebar').children.length || !document.querySelector('#session').hidden")
+    }
+
+    func load(_ url: URL) async throws {
         try await withCheckedThrowingContinuation { continuation in
             loaded = continuation
             view.loadFileURL(url, allowingReadAccessTo: root)
         }
-        try await Task.sleep(for: .milliseconds(scene == "discover" ? 950 : 480))
-        try await check("document.querySelector('#sidebar').children.length || !document.querySelector('#session').hidden")
+        try await Task.sleep(for: .milliseconds(480))
     }
 
     func check(_ predicate: String) async throws {
@@ -59,6 +63,11 @@ final class Mockups: NSObject, WKNavigationDelegate {
 
     func render(_ scene: String, as name: String) async throws {
         try await open(scene)
+        try await check("""
+            [...document.images].every(i => i.complete && i.naturalWidth > 0) &&
+            (session.hidden || (getComputedStyle(bar).opacity === '1' && bar.clientHeight === 32)) &&
+            (!sheet.open || sheet.scrollHeight <= sheet.clientHeight + 1)
+            """)
         let config = WKSnapshotConfiguration()
         config.snapshotWidth = NSNumber(value: view.frame.width)
         let image = try await view.takeSnapshot(configuration: config)
@@ -70,23 +79,55 @@ final class Mockups: NSObject, WKNavigationDelegate {
     }
 
     func test(_ name: String) async throws {
-        let file = root.deletingLastPathComponent().appendingPathComponent("Tests/Mockups/\(name).js")
-        let script = try String(contentsOf: file, encoding: .utf8)
+        let tests = root.deletingLastPathComponent().appendingPathComponent("Tests/Mockups")
+        let script = try ["Browser", name].map { file in
+            try String(contentsOf: tests.appendingPathComponent("\(file).js"), encoding: .utf8)
+        }.joined(separator: "\n")
         _ = try await view.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page)
         try await check("errors.length === 0")
         print("\(name) passed")
     }
 
+    func checkLinks() async throws {
+        let base = root.appendingPathComponent("mockups")
+        try await load(base.appendingPathComponent("session-controls/index.html"))
+        try await check("!session.hidden && command('sharpen') && !document.querySelector('[data-action=benchmark]')")
+        view.frame.size = CGSize(width: 505, height: 540)
+        try await Task.sleep(for: .milliseconds(250))
+        try await check("session.classList.contains('compact') && bar.clientWidth === 164")
+        try await test("Compact")
+        view.frame.size = CGSize(width: 1080, height: 716)
+        try await load(base.appendingPathComponent("debug.html"))
+        try await check("!metrics.hidden && document.querySelector('[data-action=benchmark]')")
+        view.appearance = NSAppearance(named: .darkAqua)
+        try await load(base.appendingPathComponent("hosting/index.html"))
+        try await check("hostVisible() && getComputedStyle(content).color !== 'rgb(32, 33, 36)'")
+        try await open("pin", capture: false)
+        try await check("sheet.open && !$('#sheet').innerText.includes('4826') && $('#simulator').innerText.includes('4826')")
+        try await check("$('#simulator').getBoundingClientRect().bottom <= innerHeight")
+        view.appearance = NSAppearance(named: .aqua)
+        try await load(base.appendingPathComponent("compare.html"))
+        try await test("Comparison")
+    }
+
     func run() async throws {
         let scenes = [("computers","01-hosts"), ("desktop","02-desktop"),
-                      ("stats","03-statistics"), ("debug","04-debug-statistics")]
+                      ("stats","03-statistics"), ("debug","04-debug-statistics"),
+                      ("hosting","05-hosting"), ("pin","06-pairing"), ("access","07-access"),
+                      ("live","08-connected"), ("incoming","09-file"), ("lost","10-network"),
+                      ("proposed","11-proposed"), ("one-way","12-clipboard")]
         let selected = CommandLine.arguments.dropFirst()
         if selected.isEmpty || selected.contains("check") {
             try await open("computers", capture: false)
             try await test("Client")
+            try await open("hosting", capture: false)
+            try await test("Hosting")
         }
         for (scene, name) in scenes where selected.isEmpty || selected.contains(scene) {
             try await render(scene, as: name)
+        }
+        if selected.isEmpty || selected.contains("check") || selected.contains("links") {
+            try await checkLinks()
         }
     }
 }

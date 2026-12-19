@@ -9,7 +9,48 @@ network or device permissions are used.
 | --- | --- |
 | [Computers](index.html) | Discover or add a sample computer. Pair with Orchid, or edit Studio’s picture and connect. |
 | [Desktop](session-controls/index.html) | [Control guide](session-controls/README.md) for the pull-down bar, example clipboard and keyboard profiles. |
+| [Host This Mac](hosting/index.html) | Start the host, approve a device and share sample text and files. |
+| [Design comparison](compare.html) | Seven side-by-side views of the current Mac client and proposed Apple silicon hosting journey. Click any image to try that screen. |
 | [Debug](debug.html) | Example timing trace and simulated benchmark. The ordinary prototype never loads debug.js. |
+
+## Hosting walkthrough
+
+This proposal adds **Host This Mac** below the saved computers on Apple
+silicon. The current Mac app has no hosting controls. Outgoing connections
+to Sunshine keep their current picture settings, keyboard controls and
+SSH clipboard. The controls below the window simulate another device or
+load a sample state. They are outside the proposed interface.
+
+1. Open [Hosting](hosting/index.html) or use **Open walkthrough** in the
+   comparison and select **Host This Mac**. Choose a display, interface
+   and one permitted IP address. The example uses Harbor and Orchid on a
+   /24 LAN. Advertising is opt-in. Click **Start Hosting**.
+2. Below the window, click **Request Pairing**. Enter Orchid’s sample PIN
+   **4826** on Harbor within 90 seconds. A wrong PIN, denial or timeout
+   requires a fresh request. Only pairing is remembered. Names in this
+   sample are illustrative labels for the paired identities.
+3. Choose **Allow Session…**. The selected display is visible for that
+   session. Keyboard and mouse, system audio and four independent sharing
+   directions default off. Choose **Allow Once**, then **Connect as Orchid**
+   below the window within 60 seconds. **Let Expire** simulates a timeout.
+4. Try **Send Text…** and **Send File…**. Use **Offer Text** and **Offer
+   File** below the window to simulate Orchid sending to Harbor. The sample
+   client accepts only the approved directions. Each transfer requires a
+   decision. Folder and file choices are fictional. Run one transfer each
+   way and cancel either independently.
+5. **Session Details… → Stop Sharing** leaves the desktop connected.
+   **End Session** keeps hosting available. **Stop Hosting** closes the
+   host. **Paired Devices… → Forget…** removes trust and ends the session.
+   No settings survive reloading the prototype.
+
+Use **Show a state…** for denied screen recording, a dropped network,
+expired approval, a duplicate file name or a Moonlight connection without
+Daylight sharing. **Open System Settings…** simulates returning with
+permission granted. Hosting must be restarted explicitly. To recover
+from a file collision, choose a different folder.
+
+[Setup](05-hosting.png) · [Pairing](06-pairing.png) · [Permissions](07-access.png) ·
+[Connected](08-connected.png) · [File offer](09-file.png) · [Network loss](10-network.png)
 
 ## Shared implementation
 

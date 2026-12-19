@@ -1,0 +1,71 @@
+.this-mac { border-top: 1px solid var(--line); padding-top: 13px; margin-top: 5px }
+.status { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #93939b; flex: none }
+.this-mac .status { margin-left: auto; margin-right: 4px }
+.status.ready { background: #2bb756 }
+.status.live { background: var(--accent) }
+.hosting .heading .btn { gap: 5px }
+.host-summary {
+  display: grid; grid-template-columns: 220px 1fr; gap: 36px; align-items: center;
+  min-height: 197px; padding: 0 38px; border-radius: 13px; margin: 5px 0 0;
+  background: radial-gradient(ellipse at 16% 5%, light-dark(#ffecdc,#51443f),transparent 62%),
+    linear-gradient(130deg,light-dark(#dbe4eb,#344550),light-dark(#f0f3f6,#313238));
+  box-shadow: inset 0 0 0 .5px #52657921;
+}
+.host-state h2 { font-size: 22px; margin: 0 0 8px; letter-spacing: -.4px; gap: 8px }
+.host-state h2 .status { width: 10px; height: 10px }
+.host-state p { font-size: 14px; line-height: 1.43 }
+.host-state b { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text) }
+.monitor { position: relative; width: 220px; height: 155px; isolation: isolate }
+.monitor div {
+  position: relative; z-index: 1; width: 100%; height: 128px;
+  background: center / cover url(../alpine-dawn.png);
+  border: 5px solid #141416; border-radius: 7px;
+  box-shadow: 0 0 0 .8px #646465, 0 0 0 1.45px #e2e3e5, 0 7px 12px -4px #13192342;
+}
+.monitor div:before { content: ""; position: absolute; left: 50%; top: -4px; width: 3px; height: 3px;
+  border-radius: 50%; background: #263548 }
+.monitor:before { content: ""; position: absolute; width: 42px; height: 32px; bottom: 1px; left: 89px;
+  background: linear-gradient(#67696e 0%,#a3a6ab 39%,#cccdd0 88%, #a9aaaf);
+  clip-path: polygon(6% 0,94% 0,95% 76%,100% 100%,0 100%,5% 76%) }
+.monitor:after { content: ""; position: absolute; width: 66px; height: 3px; left: 77px; bottom: 0; border-radius: 2px;
+  background: linear-gradient(#f4f4f4,#b7b8bd 46%,#7e8186); box-shadow: 0 2px 3px #28303844, 0 1px 12px 1px #2e394842 }
+.options { display: flex; flex-direction: column }
+.options .row { min-height: 49px; padding: 0; font-size: 14px }
+.options .row > div { display: flex; align-items: center; gap: 18px }
+.options small, .hosting .foot small { font-size: 13px }
+.options input#peer { width: 168px; text-align: right; font-size: 13px; font-variant-numeric: tabular-nums }
+#peer[aria-invalid=true] { border-color: var(--warning) !important }
+.options select { max-width: 240px }
+.options:not(.sharing) > small { margin-left: 29px }
+.sharing .row { min-height: 52px }
+.sharing .row .btn { min-width: 105px }
+#transfer { margin-top: 8px }
+.transfer-row + .transfer-row { margin-top: 6px }
+.sharing:has(.transfer-row) .row { min-height: 44px }
+.sharing .transfer-row { padding: 7px 12px }
+.transfer-row > div:first-of-type { display: flex; align-items: baseline; gap: 8px }
+.transfer-row, .identity { display: flex; align-items: center; gap: 13px; padding: 12px 15px;
+  background: var(--soft); border-radius: 12px; font-size: 13px }
+.transfer-row svg, .identity > svg { color: var(--link) }
+.transfer-row progress { width: 136px; accent-color: var(--accent); margin-left: 15px }
+.identity { background: var(--paper) }
+.identity .push { display: flex; gap: 5px; align-items: center; color: var(--detail) }
+.identity strong { font-size: 15px }
+.fingerprint, .text-sample { padding: 13px; background: var(--soft); border-radius: 10px; font-size: 12px; line-height: 1.6 }
+.fingerprint code { display: block; font: 11px/1.6 Menlo,monospace; margin-top: 5px; overflow-wrap: anywhere; color: var(--detail) }
+#sheet #pin { font-size: 22px; width: 150px; text-align: center; letter-spacing: 6px; font-variant-numeric: tabular-nums }
+#sheet.access { width: 476px }
+#sheet.access label { font-size: 14px }
+.grant-row { display: grid; grid-template-columns: 1fr 108px 108px; align-items: center; min-height: 34px }
+.grant-row input { justify-self: center; width: 16px; height: 16px }
+.grant-head { font-size: 12px; text-align: center; color: var(--detail); min-height: 24px }
+.grant-head b { color: var(--text); font-size: 14px; text-align: left }
+.grant-row + small { margin-top: 8px }
+#simulator:empty { display: none }
+#simulator b { font-variant-numeric: tabular-nums; color: var(--text); letter-spacing: 1px }
+#simulator .btn { background: var(--paper) }
+@media (max-width:940px) {
+  #review:has(#simulator:not(:empty)) { font-size: 11px; gap: 6px }
+  #review nav button { padding: 6px 8px }
+  #review:has(#simulator:not(:empty)) strong { display: none }
+}

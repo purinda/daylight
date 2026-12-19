@@ -123,6 +123,7 @@ service starts as part of this milestone.
 
 ## 7. Product and release gates
 
-- [ ] Review rendered mockups and a clickable walkthrough before implementing host controls, pairing, visible session state, consent or recovery.
+- [x] Prepare [side-by-side renders](mockups/compare.html) and an [offline walkthrough](mockups/hosting/index.html) for hosting, pairing, session approval, sharing and recovery.
+- [ ] Review and approve the [proposed journey](mockups/README.md#hosting-walkthrough) before implementing host controls, pairing, visible session state, consent or recovery in the Mac app.
 - [ ] Test real devices, stock Moonlight compatibility, native sharing, reconnects, sleep, quit and client regressions. Confirm no background process or open listener after exit.
 - [ ] Review licensing, corresponding source, dependency notices, codec terms, privacy declarations and signing before distribution.
