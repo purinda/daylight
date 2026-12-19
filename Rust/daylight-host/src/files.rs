@@ -25,6 +25,8 @@ pub enum FileError {
     TooLarge,
     UnexpectedMessage,
     InvalidChunk,
+    InvalidProgress,
+    NoCredit,
     Truncated,
     DigestMismatch,
 }
@@ -32,7 +34,7 @@ pub enum FileError {
 /// Payloads deliberately have no Debug implementation. Never treat a display
 /// name as a path. Keep bytes in private staging until Verified.
 pub enum FileEvent {
-    /// A valid peer message crossed a local cancellation. Never publish it.
+    /// A crossed cancellation or progress that cannot resume a sender.
     Ignored {
         id: u64,
     },
@@ -51,6 +53,10 @@ pub enum FileEvent {
         id: u64,
         offset: u64,
         bytes: Vec<u8>,
+    },
+    Progress {
+        id: u64,
+        offset: u64,
     },
     Verified {
         id: u64,
@@ -71,10 +77,38 @@ enum Phase {
     AwaitingCommit,
 }
 
+// Bound the file bytes ahead of other traffic on the shared ordered channel.
+// An acknowledgement replaces the cumulative offset, never adds to credit.
+const WINDOW: u64 = 512 * 1024;
+
+#[derive(Default, Clone, Copy)]
+struct Window {
+    offset: u64,
+    written: u64,
+}
+
+impl Window {
+    fn remaining(&self) -> u64 {
+        WINDOW - (self.offset - self.written)
+    }
+
+    fn paused(&self) -> bool {
+        self.remaining() < MAX_CHUNK as u64
+    }
+
+    fn progress(&mut self, offset: u64) -> Result<(), FileError> {
+        if offset <= self.written || offset > self.offset {
+            return Err(FileError::InvalidProgress);
+        }
+        self.written = offset;
+        Ok(())
+    }
+}
+
 struct Transfer {
     id: u64,
     size: u64,
-    offset: u64,
+    window: Window,
     phase: Phase,
     hash: Sha256,
 }
@@ -125,7 +159,7 @@ impl Lane {
         self.active = Some(Transfer {
             id,
             size,
-            offset: 0,
+            window: Window::default(),
             phase: Phase::Offered,
             hash: Sha256::new(),
         });
@@ -163,7 +197,7 @@ impl Lane {
 
     fn chunk(&mut self, id: u64, offset: Option<u64>, bytes: &[u8]) -> Result<u64, FileError> {
         let transfer = self.expect(id, Phase::Streaming)?;
-        let start = transfer.offset;
+        let start = transfer.window.offset;
         if bytes.is_empty()
             || bytes.len() > MAX_CHUNK
             || offset.is_some_and(|value| value != start)
@@ -172,14 +206,22 @@ impl Lane {
             self.active = None;
             return Err(FileError::InvalidChunk);
         }
+        if bytes.len() as u64 > transfer.window.remaining() {
+            if offset.is_none() {
+                // The local caller can retry unchanged after a progress frame.
+                return Err(FileError::NoCredit);
+            }
+            self.active = None;
+            return Err(FileError::InvalidChunk);
+        }
         transfer.hash.update(bytes);
-        transfer.offset += bytes.len() as u64;
+        transfer.window.offset += bytes.len() as u64;
         Ok(start)
     }
 
     fn finish(&mut self, id: u64, reported: Option<[u8; 32]>) -> Result<[u8; 32], FileError> {
         let transfer = self.expect(id, Phase::Streaming)?;
-        if transfer.offset != transfer.size {
+        if transfer.window.offset != transfer.size {
             self.active = None;
             return Err(FileError::Truncated);
         }
@@ -194,13 +236,19 @@ impl Lane {
 }
 
 // Bound the history of unacknowledged local cancellations even if the peer
-// never replies. Only an ID and the permitted response phase are retained.
+// never replies. Retain just the counters needed to validate crossed replies.
 const CANCEL_HISTORY: usize = 8;
+
+struct CancelledSend {
+    id: u64,
+    phase: Phase,
+    window: Window,
+}
 
 pub struct Files {
     outgoing: Lane,
     incoming: Lane,
-    cancelled_sends: VecDeque<(u64, Phase)>,
+    cancelled_sends: VecDeque<CancelledSend>,
     // Only one cancelled receive can have data in flight. The peer's next
     // offer on this ordered channel supersedes it. Keep enough state to
     // validate offsets and the digest without delivering bytes to the app.
@@ -259,6 +307,20 @@ impl Files {
         Ok(Message::Chunk { id, offset, bytes })
     }
 
+    /// Check after each chunk, before reading another full block from disk.
+    pub fn paused(&mut self, id: u64) -> Result<bool, FileError> {
+        Ok(self.outgoing.expect(id, Phase::Streaming)?.window.paused())
+    }
+
+    /// Call only after a successful write to the private staging file.
+    pub fn progress(&mut self, id: u64, offset: u64) -> Result<Message, FileError> {
+        self.incoming
+            .expect(id, Phase::Streaming)?
+            .window
+            .progress(offset)?;
+        Ok(Message::Progress { id, offset })
+    }
+
     pub fn finish(&mut self, id: u64) -> Result<Message, FileError> {
         let digest = self.outgoing.finish(id, None)?;
         Ok(Message::Finish { id, digest })
@@ -274,11 +336,15 @@ impl Files {
     pub fn cancel(&mut self, id: u64, direction: Direction) -> Result<Message, FileError> {
         match direction {
             Direction::Send => {
-                let phase = self.outgoing.current(id)?.phase;
+                let transfer = self.outgoing.current(id)?;
                 if self.cancelled_sends.len() == CANCEL_HISTORY {
                     self.cancelled_sends.pop_front();
                 }
-                self.cancelled_sends.push_back((id, phase));
+                self.cancelled_sends.push_back(CancelledSend {
+                    id,
+                    phase: transfer.phase,
+                    window: transfer.window,
+                });
                 self.outgoing.active = None;
             }
             Direction::Receive => {
@@ -319,6 +385,7 @@ impl Files {
         let id = match message {
             Message::Accept { id }
             | Message::Decline { id }
+            | Message::Progress { id, .. }
             | Message::Committed { id }
             | Message::Cancel {
                 id,
@@ -326,13 +393,17 @@ impl Files {
             } => *id,
             _ => return Ok(None),
         };
-        let Some(index) = self.cancelled_sends.iter().position(|&(old, _)| old == id) else {
+        let Some(index) = self.cancelled_sends.iter().position(|old| old.id == id) else {
             return Ok(None);
         };
-        match (message, self.cancelled_sends[index].1) {
+        let cancelled = &mut self.cancelled_sends[index];
+        match (message, cancelled.phase) {
             (Message::Accept { .. }, Phase::Offered) => {
                 // A simultaneous receiver cancellation may follow its acceptance.
-                self.cancelled_sends[index].1 = Phase::Streaming;
+                cancelled.phase = Phase::Streaming;
+            }
+            (Message::Progress { offset, .. }, Phase::Streaming | Phase::AwaitingCommit) => {
+                cancelled.window.progress(*offset)?;
             }
             (Message::Decline { .. }, Phase::Offered)
             | (Message::Committed { .. }, Phase::AwaitingCommit)
@@ -365,6 +436,18 @@ impl Files {
             Message::Chunk { id, offset, bytes } => {
                 self.incoming.chunk(id, Some(offset), &bytes)?;
                 FileEvent::Chunk { id, offset, bytes }
+            }
+            Message::Progress { id, offset } => {
+                let transfer = self.outgoing.current(id)?;
+                if transfer.phase == Phase::Offered {
+                    return Err(FileError::UnexpectedMessage);
+                }
+                transfer.window.progress(offset)?;
+                if transfer.phase == Phase::AwaitingCommit || transfer.window.paused() {
+                    FileEvent::Ignored { id }
+                } else {
+                    FileEvent::Progress { id, offset }
+                }
             }
             Message::Finish { id, digest } => {
                 self.incoming.finish(id, Some(digest))?;

@@ -45,7 +45,8 @@ service starts as part of this milestone.
 - [x] Inject full-disk and partial-reservation failures. Verify staging cleanup and preservation of other files.
 - [ ] Exercise a stock Moonlight client without extensions.
 - [x] Run two Daylight endpoints under load. Measure input and clipboard latency while transferring a large file in each direction.
-- [ ] Reduce clipboard delay under load and repeat the measurements across a real network.
+- [x] Bound file data awaiting receiver confirmation and repeat the clipboard latency checks under load on loopback.
+- [ ] Repeat the measurements across a real network.
 
 ## 6. Streaming and input
 

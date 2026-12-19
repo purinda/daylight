@@ -22,7 +22,15 @@ final class SharingSession: @unchecked Sendable {
     private var active = true
     private var writing = false
     private var pending: [(Data, () -> Void)] = []
-    private var sending: (id: UInt64, source: SharedFileSource)?
+    // A local send completion only means the network stack accepted the
+    // bytes. Bound what can queue ahead of clipboard messages at the peer.
+    private struct Outgoing {
+        let id: UInt64
+        let source: SharedFileSource
+        var chunkPending = false
+        var waitingForPeer = false
+    }
+    private var sending: Outgoing?
     private var receiving: (id: UInt64, size: UInt64, destination: SharedFileDestination?)?
     // Reserving a large destination can suspend. Track the preparation
     // before leaving the control queue so stop and decline can invalidate it.
@@ -130,8 +138,8 @@ final class SharingSession: @unchecked Sendable {
         try Task.checkCancellation()
         return try queue.sync {
             guard sending == nil else { throw SharingFailure.busy }
-            let id = try send(.offer, value: source.size, data: Data(source.name.utf8))
-            sending = (id, source)
+            let id = try send(.offer, value: source.size, data: Data(source.name.utf8)).id
+            sending = Outgoing(id: id, source: source)
             return id
         }
     }
@@ -195,14 +203,14 @@ final class SharingSession: @unchecked Sendable {
     }
 
     private func send(_ action: ShareMessage.Kind, id: UInt64 = 0, value: UInt64 = 0,
-                      data: Data = Data(), then: @escaping () -> Void = {}) throws -> UInt64 {
+                      data: Data = Data(), then: @escaping () -> Void = {}) throws -> ShareMessage {
         guard active, pipe.isReady else { throw SharingFailure.inactive }
         guard pending.count < 8 else { throw SharingFailure.busy }
         let frame = try engine.apply(action, id: id, value: value, data: data)
         pending.append((frame.data, then))
         if [.offer, .chunk, .finish].contains(action) { sendProgress = .now }
         writeNext()
-        return frame.id
+        return frame
     }
 
     private func writeNext() {
@@ -256,6 +264,13 @@ final class SharingSession: @unchecked Sendable {
             publish(.sent(id))
         case .cancelSender, .cancelReceiver:
             cancelled(id, sending: event.kind == .cancelReceiver)
+        case .progress:
+            guard sending?.id == id else { throw SharingFailure.malformed }
+            sendProgress = .now
+            if sending?.waitingForPeer == true {
+                sending?.waitingForPeer = false
+                if sending?.chunkPending == false { readSource(id: id) }
+            }
         case .ignored: break
         default: throw SharingFailure.malformed
         }
@@ -263,7 +278,8 @@ final class SharingSession: @unchecked Sendable {
     }
 
     private func readSource(id: UInt64) {
-        guard let (current, source) = sending, current == id else { return }
+        guard let transfer = sending, transfer.id == id, !transfer.waitingForPeer else { return }
+        let source = transfer.source
         io.async { [weak self] in
             let result = Result { try source.read() }
             self?.queue.async { [weak self] in
@@ -271,7 +287,13 @@ final class SharingSession: @unchecked Sendable {
                 do {
                     switch result {
                     case .success(.some(let bytes)):
-                        _ = try self.send(.chunk, id: id, data: bytes) { [weak self] in self?.readSource(id: id) }
+                        self.sending?.chunkPending = true
+                        let frame = try self.send(.chunk, id: id, data: bytes) { [weak self] in
+                            guard let self, self.sending?.id == id else { return }
+                            self.sending?.chunkPending = false
+                            self.readSource(id: id)
+                        }
+                        self.sending?.waitingForPeer = frame.value == 1
                     case .success(nil): _ = try self.send(.finish, id: id)
                     case .failure: try self.abort(id, sending: true)
                     }
@@ -301,6 +323,12 @@ final class SharingSession: @unchecked Sendable {
                         self.receiving = nil
                         _ = try self.send(.committed, id: event.id)
                         self.publish(.received(event.id))
+                    } else {
+                        let end = event.value + UInt64(event.data.count)
+                        let interval: UInt64 = 256 * 1024
+                        if event.value / interval != end / interval {
+                            _ = try self.send(.progress, id: event.id, value: end)
+                        }
                     }
                 } catch {
                     do { try self.abort(event.id, sending: false) }

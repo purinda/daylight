@@ -238,6 +238,16 @@ enforces the kind-specific length before reading the tail.
 | 6 | Streamed file | 32-byte SHA-256 of the exact advertised contents |
 | 7 | Verified file | Empty acknowledgement after local publication |
 | 8 or 9 | Active file | Empty cancellation by sender or receiver |
+| 10 | Accepted file | Eight-byte cumulative offset written to private staging |
+
+Local socket completion says nothing about how many bytes the receiver
+has processed. A sender pauses file reads when the next 64 KiB chunk
+would exceed 512 KiB of unacknowledged data. The receiver reports its
+cumulative offset after a successful write crossing each 256 KiB boundary.
+Only strictly increasing offsets within sent data restore capacity.
+Clipboard and control frames can continue while file reads pause. A
+progress message never signals publication or replaces the final digest
+and commit acknowledgement. The limits apply independently per direction.
 
 The Rust state machine checks the sequence, phase and digest independently
 of TLS. After cancellation, valid messages already in flight are consumed

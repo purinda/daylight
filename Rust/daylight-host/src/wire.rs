@@ -22,6 +22,7 @@ const FINISH: u8 = 6;
 const COMMITTED: u8 = 7;
 const CANCEL_SENDER: u8 = 8;
 const CANCEL_RECEIVER: u8 = 9;
+const PROGRESS: u8 = 10;
 
 /// Deliberately lacks Debug to avoid accidental logging of user data.
 #[derive(PartialEq, Eq)]
@@ -46,6 +47,11 @@ pub enum Message {
         offset: u64,
         bytes: Vec<u8>,
     },
+    /// Cumulative contiguous bytes written at the receiver.
+    Progress {
+        id: u64,
+        offset: u64,
+    },
     Finish {
         id: u64,
         digest: [u8; 32],
@@ -68,6 +74,7 @@ fn validate(kind: u8, id: u64, len: usize) -> io::Result<()> {
         TEXT => (1..=MAX_TEXT).contains(&len),
         OFFER => (9..=8 + MAX_NAME).contains(&len),
         CHUNK => (9..=8 + MAX_CHUNK).contains(&len),
+        PROGRESS => len == 8,
         FINISH => len == 32,
         ACCEPT | DECLINE | COMMITTED | CANCEL_SENDER | CANCEL_RECEIVER => len == 0,
         _ => false,
@@ -90,6 +97,13 @@ fn read_bytes(input: &mut impl Read, len: usize) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn progress_offset(offset: u64) -> io::Result<u64> {
+    (1..=MAX_FILE)
+        .contains(&offset)
+        .then_some(offset)
+        .ok_or_else(invalid)
+}
+
 impl Message {
     pub fn encode(&self) -> io::Result<Vec<u8>> {
         let (kind, id, number, payload): (u8, u64, Option<u64>, &[u8]) = match self {
@@ -98,6 +112,7 @@ impl Message {
             Self::Accept { id } => (ACCEPT, *id, None, &[]),
             Self::Decline { id } => (DECLINE, *id, None, &[]),
             Self::Chunk { id, offset, bytes } => (CHUNK, *id, Some(*offset), bytes),
+            Self::Progress { id, offset } => (PROGRESS, *id, Some(progress_offset(*offset)?), &[]),
             Self::Finish { id, digest } => (FINISH, *id, None, digest),
             Self::Committed { id } => (COMMITTED, *id, None, &[]),
             Self::Cancel { id, by_sender } => (
@@ -158,6 +173,10 @@ impl Message {
                 }
             }
             ACCEPT => Self::Accept { id },
+            PROGRESS => Self::Progress {
+                id,
+                offset: progress_offset(u64::from_be_bytes(read_array(&mut input)?))?,
+            },
             DECLINE => Self::Decline { id },
             FINISH => Self::Finish {
                 id,

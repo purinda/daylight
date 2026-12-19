@@ -26,8 +26,9 @@ void dl_sharing_destroy(struct DLHost *host, DLSharing *sharing);
 // Synchronous borrowed bytes. Copy before returning. Never re-enter either
 // handle from this callback. Empty data can be null. Kind 0 is an outbound
 // frame with the assigned ID. Kinds 1 through 9 are received events.
-// Kind 11 identifies a valid in-flight message after local cancellation.
-// It carries the cancelled transfer ID and no payload. Continue reading.
+// Kind 11 means an in-flight message needs no action. Continue reading.
+// Kind 12 is transfer progress (id, cumulative offset). A paused sender can
+// continue when both this event and its last local send have completed.
 typedef void (*DLSharingResult)(void *context, uint8_t kind, uint64_t id, uint64_t value,
                                 const uint8_t *data, size_t count);
 
@@ -36,7 +37,10 @@ typedef void (*DLSharingResult)(void *context, uint8_t kind, uint64_t id, uint64
 // Send 1 text (value = change count), 2 offer (value = file size, data = name),
 // 3 accept, 4 decline, 5 chunk (data = bytes), 6 finish, 7 committed,
 // 8 cancel as sender, 9 cancel as receiver. Supply a transfer ID for 3..9.
+// Send 5 returns value 1 if the sender must pause for peer progress.
 // Receive 5 returns the chunk offset in value. Receive 6 means verified.
+// Operation 12 reports completed file writes (id, cumulative offset). Call
+// once for each 256 KiB boundary crossed. The protocol window is 512 KiB.
 // Operation 10 records a successful remote pasteboard write (value = change
 // count) without a callback. Pass zero for all unused numeric arguments.
 bool dl_sharing_apply(struct DLHost *host, DLSharing *sharing, uint8_t operation,

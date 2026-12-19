@@ -13,12 +13,12 @@ enum SharingFailure: Error {
     case inactive, denied, malformed, busy, unavailable
 }
 
-/// Wire event numbers are defined in DLSharing.h. All payload memory
+/// Host operation numbers are defined in DLSharing.h. All payload memory
 /// crossing this boundary is borrowed for the duration of the callback.
 struct ShareMessage {
     enum Kind: UInt8 {
         case frame = 0, text, offer, accept, decline, chunk, finish, committed
-        case cancelSender, cancelReceiver, remoteWrite, ignored
+        case cancelSender, cancelReceiver, remoteWrite, ignored, progress
     }
     let kind: Kind
     let id: UInt64

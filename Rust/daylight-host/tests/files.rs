@@ -329,3 +329,137 @@ fn cancelled_transfers_still_reject_invalid_phase_offset_and_digest() {
         Some(FileError::UnexpectedMessage)
     );
 }
+
+#[test]
+fn a_full_window_blocks_more_data_and_needs_a_full_chunk_to_resume() {
+    let (mut host, key) = endpoint(true, true);
+    let files = host.sharing(&key).unwrap().files();
+    files.offer("bulk", MAX_FILE).unwrap();
+    files.receive(Message::Accept { id: 1 }).unwrap();
+    let chunk = MAX_CHUNK as u64;
+    // The receiver can report early or partial progress. It must never
+    // wake the file reader while a full read would still overflow.
+    for _ in 0..7 {
+        files.chunk(1, vec![0; MAX_CHUNK]).unwrap();
+        assert!(!files.paused(1).unwrap());
+    }
+    files.chunk(1, vec![1]).unwrap();
+    assert!(files.paused(1).unwrap());
+    files.chunk(1, vec![2; MAX_CHUNK - 1]).unwrap();
+    assert_eq!(files.chunk(1, vec![3]).err(), Some(FileError::NoCredit));
+    let progress = |offset| Message::Progress { id: 1, offset };
+    assert!(matches!(
+        deliver(files, progress(chunk - 1)),
+        FileEvent::Ignored { id: 1 }
+    ));
+    assert!(files.paused(1).unwrap());
+    assert_eq!(
+        files.chunk(1, vec![4; MAX_CHUNK]).err(),
+        Some(FileError::NoCredit)
+    );
+    assert!(
+        matches!(deliver(files, progress(chunk)), FileEvent::Progress { id: 1, offset } if offset == chunk)
+    );
+    assert!(!files.paused(1).unwrap());
+    assert!(
+        matches!(files.chunk(1, vec![4; MAX_CHUNK]), Ok(Message::Chunk { offset, .. }) if offset == 8 * chunk)
+    );
+    assert!(files.paused(1).unwrap());
+}
+
+#[test]
+fn progress_only_acknowledges_more_written_bytes_in_the_correct_direction() {
+    let (mut sender, sk) = endpoint(true, false);
+    let (mut receiver, rk) = endpoint(false, true);
+    let a = sender.sharing(&sk).unwrap().files();
+    let b = receiver.sharing(&rk).unwrap().files();
+    let ack = |offset| Message::Progress { id: 1, offset };
+    deliver(b, a.offer("sample", 4).unwrap());
+    assert_eq!(a.receive(ack(1)).err(), Some(FileError::UnexpectedMessage));
+    assert_eq!(b.progress(1, 1).err(), Some(FileError::UnexpectedMessage));
+    deliver(a, b.accept(1).unwrap());
+    deliver(b, a.chunk(1, vec![0, 1, 2]).unwrap());
+    assert_eq!(a.progress(1, 1).err(), Some(FileError::Denied));
+    assert_eq!(b.receive(ack(1)).err(), Some(FileError::Denied));
+    assert_eq!(
+        a.receive(Message::Progress { id: 2, offset: 1 }).err(),
+        Some(FileError::StaleId)
+    );
+    assert_eq!(b.progress(2, 1).err(), Some(FileError::StaleId));
+    deliver(a, b.progress(1, 2).unwrap());
+    for offset in [0, 1, 2, 4, u64::MAX] {
+        assert_eq!(
+            b.progress(1, offset).err(),
+            Some(FileError::InvalidProgress)
+        );
+        assert_eq!(
+            a.receive(ack(offset)).err(),
+            Some(FileError::InvalidProgress)
+        );
+    }
+    deliver(a, b.progress(1, 3).unwrap());
+    deliver(b, a.chunk(1, vec![3]).unwrap());
+    let last = b.progress(1, 4).unwrap();
+    deliver(b, a.finish(1).unwrap());
+    assert!(matches!(deliver(a, last), FileEvent::Ignored { id: 1 }));
+    assert_eq!(a.receive(ack(4)).err(), Some(FileError::InvalidProgress));
+    deliver(a, b.committed(1).unwrap());
+    assert_eq!(a.receive(ack(4)).err(), Some(FileError::StaleId));
+}
+
+#[test]
+fn a_late_progress_frame_cannot_grant_credit_to_a_replacement() {
+    let (mut host, key) = endpoint(true, true);
+    let files = host.sharing(&key).unwrap().files();
+    files.offer("first", 8).unwrap();
+    files.receive(Message::Accept { id: 1 }).unwrap();
+    files.chunk(1, vec![7; 4]).unwrap();
+    let late = |offset| Message::Progress { id: 1, offset };
+    deliver(files, late(1));
+    files.cancel(1, Direction::Send).unwrap();
+    files.offer("next", MAX_FILE).unwrap();
+    files.receive(Message::Accept { id: 2 }).unwrap();
+    for _ in 0..8 {
+        files.chunk(2, vec![0; MAX_CHUNK]).unwrap();
+    }
+    for offset in [1, 5] {
+        assert_eq!(
+            files.receive(late(offset)).err(),
+            Some(FileError::InvalidProgress)
+        );
+    }
+    assert!(matches!(
+        deliver(files, late(4)),
+        FileEvent::Ignored { id: 1 }
+    ));
+    assert_eq!(
+        files.receive(late(4)).err(),
+        Some(FileError::InvalidProgress)
+    );
+    assert!(files.paused(2).unwrap());
+}
+
+#[test]
+fn an_uncooperative_sender_cannot_overrun_a_receiver_or_cancelled_drain() {
+    for cancel in [false, true] {
+        let (mut host, key) = endpoint(false, true);
+        let files = host.sharing(&key).unwrap().files();
+        files.receive(offer(1, MAX_FILE)).unwrap();
+        files.accept(1).unwrap();
+        if cancel {
+            files.cancel(1, Direction::Receive).unwrap();
+        }
+        let packet = |index| Message::Chunk {
+            id: 1,
+            offset: index * MAX_CHUNK as u64,
+            bytes: vec![1; MAX_CHUNK],
+        };
+        for index in 0..8 {
+            files.receive(packet(index)).unwrap();
+        }
+        assert_eq!(
+            files.receive(packet(8)).err(),
+            Some(FileError::InvalidChunk)
+        );
+    }
+}

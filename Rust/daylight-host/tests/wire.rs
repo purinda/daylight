@@ -25,6 +25,10 @@ fn frames_are_delimited_and_all_truncated_prefixes_fail() {
             digest: [7; 32],
         },
         Message::Committed { id: 1 },
+        Message::Progress {
+            id: 2,
+            offset: MAX_FILE,
+        },
         Message::Cancel {
             id: 1,
             by_sender: true,
@@ -47,6 +51,40 @@ fn frames_are_delimited_and_all_truncated_prefixes_fail() {
         assert!(Message::read_from(&mut stream).unwrap() == frame);
     }
     assert!(stream.is_empty());
+}
+
+#[test]
+fn progress_is_one_big_endian_cumulative_offset() {
+    let bytes = Message::Progress {
+        id: 42,
+        offset: 0x1_0203_0405,
+    }
+    .encode()
+    .unwrap();
+    assert_eq!(
+        bytes,
+        [
+            1, 10, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 42, 0, 0, 0, 1, 2, 3, 4, 5
+        ]
+    );
+    for size in [0, 7, 9] {
+        let mut malformed = bytes.clone();
+        malformed[5] = size;
+        assert_eq!(
+            Message::read_from(&malformed[..]).err().unwrap().kind(),
+            ErrorKind::InvalidData
+        );
+    }
+    assert!(Message::Progress { id: 0, offset: 1 }.encode().is_err());
+    for offset in [0, MAX_FILE + 1, u64::MAX] {
+        assert!(Message::Progress { id: 42, offset }.encode().is_err());
+        let mut malformed = bytes.clone();
+        malformed[14..].copy_from_slice(&offset.to_be_bytes());
+        assert_eq!(
+            Message::read_from(&malformed[..]).err().unwrap().kind(),
+            ErrorKind::InvalidData
+        );
+    }
 }
 
 #[test]

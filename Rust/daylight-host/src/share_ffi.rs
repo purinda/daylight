@@ -133,6 +133,7 @@ fn receive(state: &mut Sharing, mut bytes: &[u8]) -> Option<Output> {
             FileEvent::Accepted { id } => (3, id, 0, Vec::new()),
             FileEvent::Declined { id } => (4, id, 0, Vec::new()),
             FileEvent::Chunk { id, offset, bytes } => (5, id, offset, bytes),
+            FileEvent::Progress { id, offset } => (12, id, offset, Vec::new()),
             FileEvent::Verified { id } => (6, id, 0, Vec::new()),
             FileEvent::Committed { id } => (7, id, 0, Vec::new()),
             FileEvent::Cancelled { id, direction } => {
@@ -169,6 +170,7 @@ fn send(state: &mut Sharing, op: u8, id: u64, value: u64, data: &[u8]) -> Option
         7 => state.files().committed(id).ok()?,
         8 => state.files().cancel(id, Direction::Send).ok()?,
         9 => state.files().cancel(id, Direction::Receive).ok()?,
+        12 => state.files().progress(id, value).ok()?,
         _ => return None,
     };
     let id = match message {
@@ -179,7 +181,7 @@ fn send(state: &mut Sharing, op: u8, id: u64, value: u64, data: &[u8]) -> Option
     Some(Output {
         kind: 0,
         id,
-        value: 0,
+        value: u64::from(op == 5 && state.files().paused(id).ok()?),
         bytes: message.encode().ok()?,
     })
 }
@@ -222,6 +224,7 @@ pub unsafe extern "C" fn dl_sharing_apply(
         2 => id == 0 && (1..=MAX_NAME).contains(&count),
         5 => id != 0 && value == 0 && (1..=MAX_CHUNK).contains(&count),
         3 | 4 | 6..=9 => id != 0 && value == 0 && count == 0,
+        12 => id != 0 && value != 0 && count == 0,
         10 if id == 0 && count == 0 && grants.clipboard.receive => {
             state.clipboard().record_remote_write(value);
             return true;
@@ -638,5 +641,59 @@ mod tests {
         assert!(host.run(0, 0, 0, &chunk.bytes).is_none());
         assert_eq!(host.grants(), 0);
         assert!(host.run(1, 0, 1, b"refused").is_none());
+    }
+
+    #[test]
+    fn paused_send_keeps_clipboard_and_opposite_file_moving_until_disk_progress() {
+        let mut a = Side::new(Some(host()), ALL, ALL);
+        let mut b = Side::new(None, ALL, ALL);
+        let batch = 256 * 1024;
+        a.send(&mut b, 2, 0, 2 * batch + 1, b"bulk");
+        b.send(&mut a, 3, 1, 0, &[]);
+        let block = vec![0x42; MAX_CHUNK];
+        for index in 1..=8 {
+            let sent = a.run(5, 1, 0, &block).unwrap();
+            assert_eq!((sent.kind, sent.value), (0, u64::from(index == 8)));
+            let received = b.run(0, 0, 0, &sent.bytes).unwrap();
+            assert_eq!(received.value, (index - 1) * MAX_CHUNK as u64);
+        }
+        assert!(a.run(5, 1, 0, &[1]).is_none());
+        assert!(a.run(12, 1, batch, &[]).is_none());
+        a.send(&mut b, 1, 0, 5, b"clipboard");
+        b.send(&mut a, 2, 0, 1, b"opposite");
+        a.send(&mut b, 3, 1, 0, &[]);
+        b.send(&mut a, 5, 1, 0, &[7]);
+        b.send(&mut a, 6, 1, 0, &[]);
+        a.send(&mut b, 7, 1, 0, &[]);
+
+        assert!(b.run(12, 1, batch, &[1]).is_none());
+        let first = b.run(12, 1, batch, &[]).unwrap();
+        assert_eq!((first.kind, first.id, first.bytes[1]), (0, 1, 10));
+        let resume = a.run(0, 0, 0, &first.bytes).unwrap();
+        assert_eq!((resume.kind, resume.id, resume.value), (12, 1, batch));
+        assert!(resume.bytes.is_empty());
+        let second = b.run(12, 1, batch * 2, &[]).unwrap();
+        a.send(&mut b, 5, 1, 0, &[1]);
+        // No progress frame is needed for the final partial batch.
+        a.send(&mut b, 6, 1, 0, &[]);
+        let ignored = a.run(0, 0, 0, &second.bytes).unwrap();
+        assert_eq!((ignored.kind, ignored.id, ignored.value), (11, 1, 0));
+        assert!(ignored.bytes.is_empty());
+        b.send(&mut a, 7, 1, 0, &[]);
+    }
+
+    #[test]
+    fn replayed_or_excess_progress_disables_the_channel() {
+        for offset in [1, 3] {
+            let mut a = Side::new(Some(host()), ALL, ALL);
+            let mut b = Side::new(None, ALL, ALL);
+            b.send(&mut a, 2, 0, 3, b"file");
+            a.send(&mut b, 3, 1, 0, &[]);
+            b.send(&mut a, 5, 1, 0, &[1, 2]);
+            a.send(&mut b, 12, 1, 1, &[]);
+            let bad = Message::Progress { id: 1, offset }.encode().unwrap();
+            assert!(b.run(0, 0, 0, &bad).is_none());
+            assert_eq!(b.grants(), 0);
+        }
     }
 }

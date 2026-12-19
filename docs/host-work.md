@@ -168,3 +168,19 @@ is queued ahead of clipboard frames before setting a performance target.
 All 11 native file tests passed. The new preallocation checks inject a
 full-disk error and a short reservation. Both paths deny the transfer and
 remove only their own incomplete file. No disk was filled for testing.
+
+## 00:11 AEDT · Bounded file traffic
+
+Local network send completion was allowing a file to queue ahead of
+clipboard data. Enabling TCP_NODELAY alone still produced 44–49 ms
+clipboard outliers, so that experiment was removed. A receiver now reports
+progress every 256 KiB. Rust limits unacknowledged data to 512 KiB per
+direction, and Swift waits for local completion and peer capacity before
+reading more. Clipboard traffic can continue while a sender waits.
+
+Three more 64 MiB duplex release runs took 376–391 ms, up from 353–358 ms.
+The client advanced 22–23 frames during sampling. Each run recorded 38–40
+samples per direction. Clipboard medians were 1.35–1.89 ms and p95 values
+were 1.91–2.57 ms. Median input was 3.56–4.23 ms. Keep this trade-off for
+the local prototype and reassess throughput and delay on the LAN. All
+six received files matched their synthetic sources.
