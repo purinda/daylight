@@ -1539,3 +1539,27 @@ measure this Mac on loopback with synthetic pictures and private data.
 Next check a ticket request delayed across resume or reconnect on the
 same certificate. The current request identifies the paired host and
 controller but does not identify the particular launch.
+
+## 06:27 AEDT · Scope sharing requests to the desktop that started them
+
+Paused a verified ticket request before sending it over HTTPS. After
+resume or reconnect on the same pairing, releasing the old request
+obtained a ticket for the new desktop and displaced its valid invitation.
+The new connection then failed with connection refused (61). Requests
+without a usable launch identifier also succeeded.
+
+The client now retains the host, verified address and existing GameStream
+request UUID from each successful launch or resume. The host matches
+that UUID before replacing any sharing listener. The client checks
+the echoed identifier before using a ticket. This assumes a fresh
+request UUID for each launch, which Daylight generates. Certificate
+verification, per-stream approval and the secret one-use ticket are
+unchanged. Earlier internal builds without this check can stream but
+cannot exchange sharing tickets with this version.
+
+All 18 related tests passed per build. Released stale requests returned
+401 without displacing the new invitation. Both replacement desktops
+accepted input and exchanged text and files in both directions. Three
+missing or malformed identifier cases still streamed and accepted
+recorded input. An in-memory fixture rejected a missing or mismatched
+echo. Running the full suite and sustained transfer checks next.

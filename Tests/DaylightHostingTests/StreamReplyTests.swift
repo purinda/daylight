@@ -142,9 +142,10 @@ extension HostNetworkTests {
                 XCTAssertEqual(error.cause, .rejected(403))
             }
             try run.authorize(peer, .synthetic, [.receiveText])
-            let fresh = try await play(launch())
+            let next = try await launch()
+            let fresh = try await play(next)
             defer { fresh.stop() }
-            let ticket = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+            let ticket = try await client.sharingInvitation(for: XCTUnwrap(next.sharingRequest))
             let remote = try await SharingSession.connect(ticket, grants: [.sendText])
             defer { remote.stop() }
             XCTAssertEqual(run.sharing()?.permissions, [.receiveText])
@@ -186,7 +187,7 @@ extension HostNetworkTests {
         XCTAssertEqual(runtime.status, UInt8(DL_HOST_IN_SESSION))
         let active = try await play(replacement)
         defer { active.stop() }
-        let ticket = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+        let ticket = try await client.sharingInvitation(for: XCTUnwrap(replacement.sharingRequest))
         let remote = try await SharingSession.connect(ticket, grants: all)
         defer { remote.stop() }
         let local = try XCTUnwrap(run.sharing())
@@ -210,8 +211,8 @@ extension HostNetworkTests {
             try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
                                            height: 720, fps: 60, bitrateKbps: 15_000)
         }
-        func connect() async throws -> SharingSession {
-            let ticket = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+        func connect(_ launch: StreamLaunch) async throws -> SharingSession {
+            let ticket = try await client.sharingInvitation(for: XCTUnwrap(launch.sharingRequest))
             return try await SharingSession.connect(ticket, grants: all)
         }
         var stream: StreamSession?
@@ -220,8 +221,9 @@ extension HostNetworkTests {
         defer { previous?.stop(); stream?.stop() }
         if resume {
             try run.authorize(peer, HostDesktop(input: { _, _ in input }, open: HostDesktop.synthetic.open), all)
-            stream = try await play(launch())
-            previous = try await connect()
+            let initial = try await launch()
+            stream = try await play(initial)
+            previous = try await connect(initial)
             XCTAssertEqual(previous?.permissions, all)
             try await input.exercise()
         }
@@ -259,9 +261,10 @@ extension HostNetworkTests {
             XCTAssertEqual(error.cause, .rejected(403))
         }
         try run.authorize(peer, .synthetic, [.receiveText])
-        let fresh = try await play(launch())
+        let next = try await launch()
+        let fresh = try await play(next)
         defer { fresh.stop() }
-        let current = try await connect()
+        let current = try await connect(next)
         defer { current.stop() }
         XCTAssertEqual(current.permissions, [.sendText])
         XCTAssertEqual(run.sharing()?.permissions, [.receiveText])

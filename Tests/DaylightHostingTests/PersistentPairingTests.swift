@@ -57,7 +57,8 @@ final class PersistentPairingTests: LoopbackTestCase {
             XCTFail("Accepted a replacement host certificate")
         } catch { XCTAssertEqual(error as? SessionError, .changedCertificate) }
         do {
-            _ = try await client.sharingInvitation(id: run.id, endpoint: endpoint(run))
+            let request = try SharingRequest(hostID: run.id, endpoint: endpoint(run), launchID: UUID())
+            _ = try await client.sharingInvitation(for: request)
             XCTFail("Requested sharing with an unverified host")
         } catch { XCTAssertEqual(error as? SessionError, .changedCertificate) }
         XCTAssertEqual(host.status, .available)

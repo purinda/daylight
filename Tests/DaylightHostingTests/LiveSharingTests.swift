@@ -116,9 +116,9 @@ final class LiveSharingTests: LoopbackTestCase {
         try run.authorize(der, desktop, all)
         let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: width,
                                                      height: height, fps: 60, bitrateKbps: bitrate)
-        let verified = try XCTUnwrap(launch.daylightEndpoint)
-        XCTAssertEqual(verified, endpoint)
-        try await expectDenied(client, run, verified)
+        let request = try XCTUnwrap(launch.sharingRequest)
+        XCTAssertEqual(request.endpoint, endpoint)
+        try await expectDenied(client, request)
         let measureLoad = ProcessInfo.processInfo.environment["DAYLIGHT_HOST_LOAD_TEST"] == "1"
         let stream = measureLoad ? LoopbackVideoClock.stream() : StreamSession()
         let decoder = VideoDecoder()
@@ -135,15 +135,15 @@ final class LiveSharingTests: LoopbackTestCase {
         let first = try XCTUnwrap(decoder.latest?.number)
         XCTAssertEqual(decoder.latest?.size, CGSize(width: width, height: height))
         try await recorder.exercise()
-        try await expectDenied(other, run, endpoint)
-        let expired = try await client.sharingInvitation(id: run.id, endpoint: verified)
+        try await expectDenied(other, request)
+        let expired = try await client.sharingInvitation(for: request)
         clock.withLock { $0 = $0.advanced(by: .seconds(10)) }
         do {
             let stale = try await SharingSession.connect(expired, grants: all)
             stale.stop()
             XCTFail("Accepted an expired ticket")
         } catch {}
-        let invitation = try await client.sharingInvitation(id: run.id, endpoint: verified)
+        let invitation = try await client.sharingInvitation(for: request)
         let remote: SharingSession
         if exercise == .portConflict {
             remote = try await connectAfterPortConflict(invitation, on: run, grants: all)
@@ -155,7 +155,7 @@ final class LiveSharingTests: LoopbackTestCase {
         XCTAssertEqual(remote.permissions, all)
         XCTAssertEqual(local.permissions, all)
         let competing = try XCTUnwrap(otherStore.load(run.id))
-        try await checkOccupiedHost(run, at: verified, client: other, pairing: competing)
+        try await checkOccupiedHost(run, request: request, client: other, pairing: competing)
         XCTAssertEqual(host.status, .inSession)
         XCTAssertTrue(run.sharing() === local)
         XCTAssertEqual(recorder.releases, 0)
@@ -226,7 +226,7 @@ final class LiveSharingTests: LoopbackTestCase {
             }
             try await checkSharingClosed()
             XCTAssertNil(run.sharing())
-            try await expectDenied(client, run, verified)
+            try await expectDenied(client, request)
             XCTAssertEqual(run.pairedCertificates(), [der])
             XCTAssertEqual(recorder.releases, 0)
             let before = try XCTUnwrap(decoder.latest?.number)
@@ -370,8 +370,9 @@ final class LiveSharingTests: LoopbackTestCase {
         }
     }
 
-    private func checkOccupiedHost(_ run: HostRun, at endpoint: HostEndpoint,
+    private func checkOccupiedHost(_ run: HostRun, request: SharingRequest,
                                    client: SunshineSessionClient, pairing: Pairing) async throws {
+        let endpoint = request.endpoint
         // Even a new local authorization for a second controller cannot
         // transfer ownership of the running desktop, input or sharing.
         let der = try ClientCredentials.certificateDER(pairing.client.certificate)
@@ -388,7 +389,7 @@ final class LiveSharingTests: LoopbackTestCase {
         XCTAssertThrowsError(try SunshineResponse(cancel)) { error in
             XCTAssertEqual(error as? SessionError, .unauthorized)
         }
-        try await expectDenied(client, run, endpoint)
+        try await expectDenied(client, request)
         try run.revoke(der)
     }
 
@@ -398,10 +399,9 @@ final class LiveSharingTests: LoopbackTestCase {
         }
     }
 
-    private func expectDenied(_ client: SunshineSessionClient, _ run: HostRun,
-                              _ endpoint: HostEndpoint) async throws {
+    private func expectDenied(_ client: SunshineSessionClient, _ request: SharingRequest) async throws {
         do {
-            _ = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+            _ = try await client.sharingInvitation(for: request)
             XCTFail("Issued a ticket without an unused sharing grant for this controller")
         } catch { XCTAssertEqual(error as? SessionError, .unauthorized) }
     }

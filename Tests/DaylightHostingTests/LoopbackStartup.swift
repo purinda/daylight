@@ -69,7 +69,7 @@ extension LoopbackStreamTests {
         try run.authorize(der, display.desktop, all)
         let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
                                                     height: 720, fps: 60, bitrateKbps: 15_000)
-        let address = try XCTUnwrap(launch.daylightEndpoint)
+        let request = try XCTUnwrap(launch.sharingRequest)
         let started = ContinuousClock.now
         let stream = LoopbackAudio.stream()
         defer { stream.stop() }
@@ -91,7 +91,7 @@ extension LoopbackStreamTests {
         XCTAssertNotNil(capture.latestVideo())
         XCTAssertTrue(RemoteEvent.key(RemoteKey(0x41), down: true, modifiers: 0).send())
         do {
-            _ = try await client.sharingInvitation(id: run.id, endpoint: address)
+            _ = try await client.sharingInvitation(for: request)
             XCTFail("Issued a ticket before the first picture")
         } catch { XCTAssertEqual(error as? SessionError, .unauthorized) }
         XCTAssertEqual(host.status, .inSession)
@@ -137,7 +137,7 @@ extension LoopbackStreamTests {
                                                   height: 720, fps: 60, bitrateKbps: 15_000)
         XCTAssertFalse(launch.inputKey == next.inputKey)
         try await receivePictures(next, from: host) {
-            let ticket = try await client.sharingInvitation(id: run.id, endpoint: address)
+            let ticket = try await client.sharingInvitation(for: XCTUnwrap(next.sharingRequest))
             let remote = try await SharingSession.connect(ticket, grants: all)
             defer { remote.stop() }
             let local = try XCTUnwrap(run.sharing())

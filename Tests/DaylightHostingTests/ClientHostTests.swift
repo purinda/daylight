@@ -159,8 +159,8 @@ extension LoopbackStreamTests {
         let initial = try await launch()
         let termination = LoopbackTermination()
         try await receivePictures(initial, from: host, termination: termination) {
-            let address = try XCTUnwrap(initial.daylightEndpoint)
-            let ticket = try await client.sharingInvitation(id: run.id, endpoint: address)
+            let request = try XCTUnwrap(initial.sharingRequest)
+            let ticket = try await client.sharingInvitation(for: request)
             let remote = try await SharingSession.connect(ticket, grants: grants)
             defer { remote.stop() }
             let local = try XCTUnwrap(run.sharing())

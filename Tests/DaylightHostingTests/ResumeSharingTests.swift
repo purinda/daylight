@@ -34,7 +34,7 @@ extension LoopbackStreamTests {
             try manager.createDirectory(at: sources, withIntermediateDirectories: false)
             let contents = targets.indices.map { Data(repeating: UInt8(1 + pass * 2 + $0), count: 524_289) }
             try await receivePictures(current, from: host, termination: termination) {
-                let ticket = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+                let ticket = try await client.sharingInvitation(for: XCTUnwrap(current.sharingRequest))
                 let remote = try await SharingSession.connect(ticket, grants: all)
                 defer { remote.stop() }
                 let local = try XCTUnwrap(run.sharing())

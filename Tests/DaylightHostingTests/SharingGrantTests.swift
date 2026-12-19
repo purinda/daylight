@@ -18,7 +18,7 @@ extension HostNetworkTests {
                                                     height: 720, fps: 60, bitrateKbps: 15_000)
         let stream = try await play(launch)
         defer { stream.stop() }
-        let ticket = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+        let ticket = try await client.sharingInvitation(for: XCTUnwrap(launch.sharingRequest))
         func attempt() -> Task<SharingSession, Error> {
             Task { @MainActor in
                 try await SharingSession.connect(ticket, grants: [.receiveText, .sendFiles])
@@ -50,7 +50,7 @@ extension HostNetworkTests {
         XCTAssertLessThan(started.duration(to: .now), .seconds(2))
         XCTAssertNil(run.sharing())
         do {
-            _ = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+            _ = try await client.sharingInvitation(for: XCTUnwrap(launch.sharingRequest))
             XCTFail("Cancellation restored a spent sharing decision")
         } catch let error as SessionError { XCTAssertEqual(error, .unauthorized) }
         try await input.exercise()
@@ -89,27 +89,28 @@ extension HostNetworkTests {
             return try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
                                                   height: 720, fps: 60, bitrateKbps: 15_000)
         }
-        func connect() async throws -> SharingSession {
-            let ticket = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+        func connect(_ launch: StreamLaunch) async throws -> SharingSession {
+            let ticket = try await client.sharingInvitation(for: XCTUnwrap(launch.sharingRequest))
             return try await SharingSession.connect(ticket, grants: grants)
         }
-        func expectSpent() async throws {
+        func expectSpent(_ launch: StreamLaunch) async throws {
             do {
-                _ = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+                _ = try await client.sharingInvitation(for: XCTUnwrap(launch.sharingRequest))
                 XCTFail("Reissued an invitation after binding the stream")
             } catch let error as SessionError { XCTAssertEqual(error, .unauthorized) }
         }
-        let stream = try await play(launch(desktop))
+        let initial = try await launch(desktop)
+        let stream = try await play(initial)
         defer { stream.stop() }
         let started = ContinuousClock.now
         if outcome == .failure {
             do {
-                let unexpected = try await connect()
+                let unexpected = try await connect(initial)
                 unexpected.stop()
                 XCTFail("Established sharing after the grant write failed")
             } catch let error as SharingFailure { XCTAssertEqual(error, .denied) }
             XCTAssertNil(run.sharing())
-            try await expectSpent()
+            try await expectSpent(initial)
             try await input.exercise()
             XCTAssertEqual(runtime.status, UInt8(DL_HOST_IN_SESSION))
             return
@@ -117,12 +118,12 @@ extension HostNetworkTests {
 
         // The real client got the grant. Delay only the host's write
         // completion. Its pipe still has an outstanding send operation.
-        let remote = try await connect()
+        let remote = try await connect(initial)
         defer { remote.stop() }
         XCTAssertEqual(remote.permissions, grants)
         XCTAssertEqual(replies.pendingWrites, 1)
         XCTAssertNil(run.sharing())
-        try await expectSpent()
+        try await expectSpent(initial)
         try await input.exercise()
         XCTAssertEqual(input.releases, 0)
 
@@ -152,7 +153,7 @@ extension HostNetworkTests {
             let fresh = try await play(replacement)
             defer { fresh.stop() }
             XCTAssertEqual(input.releases, 1)
-            let current = try await connect()
+            let current = try await connect(replacement)
             defer { current.stop() }
             let local = try XCTUnwrap(run.sharing())
             try replies.completeOldestWrite(delivered: true)
@@ -173,7 +174,7 @@ extension HostNetworkTests {
             XCTAssertTrue(remote.permissions.isEmpty)
             try replies.completeOldestWrite(delivered: true)
             XCTAssertNil(run.sharing())
-            try await expectSpent()
+            try await expectSpent(initial)
             try await input.exercise()
             XCTAssertEqual(input.releases, 0)
             XCTAssertEqual(runtime.status, UInt8(DL_HOST_IN_SESSION))

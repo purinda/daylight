@@ -174,7 +174,7 @@ final class HostNetworkTests: LoopbackTestCase {
             XCTAssertTrue(bindings.withLock { $0.isEmpty })
             if grants.isEmpty {
                 do {
-                    _ = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+                    _ = try await client.sharingInvitation(for: XCTUnwrap(launch.sharingRequest))
                     XCTFail("Received a ticket without local grants")
                 } catch { XCTAssertEqual(error as? SessionError, .unauthorized) }
                 XCTAssertTrue(bindings.withLock { $0.isEmpty })
@@ -187,10 +187,10 @@ final class HostNetworkTests: LoopbackTestCase {
                 continue
             }
             defer { stream.stop() }
-            _ = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+            _ = try await client.sharingInvitation(for: XCTUnwrap(launch.sharingRequest))
             let original = try XCTUnwrap(bindings.withLock { $0.last })
             XCTAssertEqual(original.state, .ready)
-            let ticket = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+            let ticket = try await client.sharingInvitation(for: XCTUnwrap(launch.sharingRequest))
             let current = try XCTUnwrap(bindings.withLock { $0.last })
             XCTAssertFalse(current === original)
             try await expectRetired(original)
@@ -230,19 +230,19 @@ final class HostNetworkTests: LoopbackTestCase {
         let stream = try await play(launch)
         defer { stream.stop() }
         do {
-            _ = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+            _ = try await client.sharingInvitation(for: XCTUnwrap(launch.sharingRequest))
             XCTFail("Issued a ticket after failing to create its listener")
         } catch { XCTAssertEqual(error as? SessionError, .unauthorized) }
         XCTAssertFalse(failOnce.withLock { $0 })
         XCTAssertNil(bound.withLock { $0 })
         let issued = ContinuousClock.now
-        _ = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+        _ = try await client.sharingInvitation(for: XCTUnwrap(launch.sharingRequest))
         let idle = try XCTUnwrap(bound.withLock { $0 })
         try await expectRetired(idle, within: .seconds(12))
         XCTAssertGreaterThanOrEqual(issued.duration(to: .now), .seconds(9))
         XCTAssertNil(run.sharing())
         XCTAssertEqual(runtime.status, UInt8(DL_HOST_IN_SESSION))
-        let fresh = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+        let fresh = try await client.sharingInvitation(for: XCTUnwrap(launch.sharingRequest))
         let remote = try await SharingSession.connect(fresh, grants: [.sendFiles])
         defer { remote.stop() }
         XCTAssertEqual(remote.permissions, [.sendFiles])
@@ -276,7 +276,7 @@ final class HostNetworkTests: LoopbackTestCase {
             defer { stream?.stop() }
             if channel == .sharing {
                 stream = try await play(launch)
-                _ = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+                _ = try await client.sharingInvitation(for: XCTUnwrap(launch.sharingRequest))
             }
             XCTAssertEqual(runtime.status, UInt8(DL_HOST_IN_SESSION))
             // Simulate a listener disappearing independently of a normal stop.

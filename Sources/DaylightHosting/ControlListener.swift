@@ -26,7 +26,7 @@ final class ControlListener: @unchecked Sendable {
     init(queue: DispatchQueue, network: HostNetwork = .init(), identity: SecIdentity?, verify: @escaping (Data) -> Bool,
          requestTimeout: DispatchTimeInterval = .seconds(5),
          pendingPIN: (([String: String]) -> Pending?)? = nil,
-         pendingShare: ((Data, String?) -> Pending?)? = nil, handle: @escaping Handler) throws {
+         pendingShare: ((Data, [String: String]) -> Pending?)? = nil, handle: @escaping Handler) throws {
         let secure = identity != nil
         var tls: NWProtocolTLS.Options?
         if let identity {
@@ -66,7 +66,7 @@ final class ControlListener: @unchecked Sendable {
                         }
                         peer = der
                         if request.path == "/daylight-share",
-                           let pending = pendingShare?(der, request.query["version"]) {
+                           let pending = pendingShare?(der, request.query) {
                             return Self.deferred(pending)
                         }
                     }

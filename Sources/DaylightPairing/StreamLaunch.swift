@@ -1,12 +1,20 @@
 import DaylightHosts
 import Foundation
 
+/// Retain only this context for optional sharing. A resume on the same
+/// certificate and address still belongs to a different desktop.
+package struct SharingRequest: Sendable {
+    let hostID: UUID
+    package let endpoint: HostEndpoint
+    let launchID: UUID
+}
+
 /// Authenticated session parameters for one call to LiStartConnection.
 /// The input key, IV and session URL must stay out of diagnostics and saved settings.
 public struct StreamLaunch: Sendable {
     public let host: String
-    /// The paired Daylight control address for this launch only. Never persist it.
-    package let daylightEndpoint: HostEndpoint?
+    /// Only issued for a verified Daylight launch. Never persist it.
+    package let sharingRequest: SharingRequest?
     public let appVersion: String
     public let gfeVersion: String?
     public let codecSupport: UInt32

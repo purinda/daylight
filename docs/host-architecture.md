@@ -516,16 +516,36 @@ Existing connections to Sunshine on Linux keep their current behaviour.
 A paired client requests a ticket from `/daylight-share` over the pinned
 control channel. The client rechecks the verified numeric endpoint from
 the launch against the paired host and the connection that delivered the
-ticket. It takes only the port and ticket from the reply. An anonymous
-lookup or extra hostname in the ticket cannot redirect the connection.
-Only the owner of the active, authenticated
-stream can obtain it. A new ticket invalidates the previous one. The
+ticket. Neither an anonymous lookup nor an extra hostname in the ticket
+can redirect the connection. Only the owner of the active, authenticated
+stream can obtain a ticket. A new ticket invalidates the previous one. The
 separate TLS 1.3 connection requires both peer certificates, the ALPN
 identifier `daylight-sharing/1` and the 32-byte random ticket within ten
 seconds. The first message carries version, local grants and ticket. The
 response carries version and host grants. Each message on this connection
 has a four-byte big-endian length capped at 65,558 bytes. Only one successful
 binding is allowed per stream.
+
+The [client](../Sources/DaylightPairing/SunshineSessionClient.swift)
+generates a fresh GameStream request UUID for every launch and resume.
+It keeps that UUID, the host ID and the verified endpoint together for
+sharing. The ticket query carries `version=1` and `launch` with the
+32 hexadecimal digits sent as `uuid` on the launch or resume. The
+[host](../Sources/DaylightHosting/SharingGate.swift) matches this value
+before opening or replacing a listener. The client requires an identical
+`launch` field in the ticket reply. The UUID correlates requests only.
+The certificate, local decision, live stream and single-use ticket are
+still required. No media key or ticket goes into this query.
+
+For example, a controller can resume while an old request is still
+waiting for HTTPS. Even though the certificate and address are unchanged,
+the old request cannot replace the new invitation or use its grants.
+The [loopback tests](../Tests/DaylightHostingTests/SharingRequestTests.swift)
+cover both resume and disconnect followed by a new launch. Controllers
+that omit the request UUID can still stream. A missing or mismatched
+launch reference disables the optional sharing exchange with older
+development builds. Ordinary Sunshine sessions keep their existing wire
+format and never request this extension.
 
 The host opens the extension listener only for a verified request from
 the active controller after the first picture and a local sharing grant.

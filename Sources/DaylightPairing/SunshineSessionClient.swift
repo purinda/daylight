@@ -65,7 +65,7 @@ public actor SunshineSessionClient {
         let (http, initial) = try await authenticate(id, at: endpoint, port: port, pairing: pairing)
         let client = pairing.client
         var server = try DesktopStatus(initial.response)
-        let desktop = try await request(.applications, http, query: client.query) { reply, _ in try reply.desktopID() }
+        let desktop = try await request(.applications, http, query: client.query()) { reply, _ in try reply.desktopID() }
         if server.current != 0 {
             guard server.current == desktop else { throw SessionError.otherApp }
             // Sunshine resumes the running app regardless of the appid in the
@@ -84,7 +84,8 @@ public actor SunshineSessionClient {
         let keyID = Int32.random(in: .min ... .max)
         let iv = withUnsafeBytes(of: keyID.bigEndian) { Data($0) } + Data(count: 12)
         let hex = key.map { String(format: "%02x", $0) }.joined()
-        let query = client.query + "&appid=\(desktop)&mode=\(width)x\(height)x\(fps)"
+        let launchID = UUID()
+        let query = client.query(launchID) + "&appid=\(desktop)&mode=\(width)x\(height)x\(fps)"
             + "&additionalStates=1&sops=0&rikey=\(hex)&rikeyid=\(keyID)"
             + "&localAudioPlayMode=0&surroundAudioInfo=196610&hdrMode=0"
             + "&remoteControllersBitmap=0&gcmap=0&gcpersist=0"
@@ -98,7 +99,8 @@ public actor SunshineSessionClient {
             return url
         }
         try Task.checkCancellation()
-        return StreamLaunch(host: http.endpoint.host, daylightEndpoint: initial.daylightEndpoint,
+        let sharing = initial.daylightEndpoint.map { SharingRequest(hostID: id, endpoint: $0, launchID: launchID) }
+        return StreamLaunch(host: http.endpoint.host, sharingRequest: sharing,
                             appVersion: server.version, gfeVersion: server.gfeVersion,
                             codecSupport: server.codecs, sessionURL: url, inputKey: key, inputIV: iv,
                             width: width, height: height, fps: fps, bitrateKbps: bitrateKbps)
@@ -129,7 +131,7 @@ public actor SunshineSessionClient {
 
     private func verifiedInfo(_ id: UUID, http: SunshineHTTP, port: Int,
                               client: ClientCredentials) async throws -> VerifiedHost {
-        let (server, peer) = try await request(.verify, http, query: client.query) { reply, peer in
+        let (server, peer) = try await request(.verify, http, query: client.query()) { reply, peer in
             guard try reply.checkHost(id, authenticated: true) == port else { throw SessionError.invalidResponse }
             return (reply, peer)
         }
@@ -204,9 +206,13 @@ private struct DesktopStatus {
     }
 }
 
+private extension UUID {
+    var queryValue: String { uuidString.replacingOccurrences(of: "-", with: "") }
+}
+
 private extension ClientCredentials {
-    var query: String {
-        "uniqueid=\(uniqueID)&uuid=\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+    func query(_ requestID: UUID = UUID()) -> String {
+        "uniqueid=\(uniqueID)&uuid=\(requestID.queryValue)"
     }
 }
 
@@ -223,7 +229,8 @@ package struct SharingInvitation: @unchecked Sendable {
 extension SunshineSessionClient {
     /// Use the numeric endpoint from the verified Daylight launch. A discovered
     /// hostname or a redirect from the ticket can never select this connection.
-    package func sharingInvitation(id: UUID, endpoint: HostEndpoint) async throws -> SharingInvitation {
+    package func sharingInvitation(for request: SharingRequest) async throws -> SharingInvitation {
+        let id = request.hostID, endpoint = request.endpoint
         guard let address = DaylightIPv4(endpoint.host) else { throw SessionError.invalidResponse }
         guard !busy else { throw SessionError.busy }
         busy = true
@@ -232,11 +239,15 @@ extension SunshineSessionClient {
         let (port, _) = try await publicInfo(id, at: endpoint)
         let (http, verified) = try await authenticate(id, at: endpoint, port: port, pairing: pairing)
         guard verified.daylightEndpoint == endpoint else { throw SessionError.invalidResponse }
-        let ticketReply = try await send(http, "/daylight-share", "version=1", 5)
+        // Reuse the public GameStream request UUID, never any launch key.
+        // A delayed request cannot select a later stream of the same peer.
+        let launch = request.launchID.queryValue
+        let ticketReply = try await send(http, "/daylight-share", "version=1&launch=\(launch)", 5)
         try Task.checkCancellation()
         guard ticketReply.authenticatedPeer == address else { throw SessionError.invalidResponse }
         let reply = try SunshineResponse(ticketReply.body)
-        guard reply.fields["version"] == "1", let port = UInt16(reply.fields["port"] ?? ""), port != 0,
+        guard reply.fields["version"] == "1", reply.fields["launch"] == launch,
+              let port = UInt16(reply.fields["port"] ?? ""), port != 0,
               let ticket = reply.fields["binding"], let binding = Data(base64Encoded: ticket), binding.count == 32
         else { throw SessionError.invalidResponse }
         return try SharingInvitation(address: address, port: port, binding: binding,

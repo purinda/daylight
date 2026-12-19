@@ -47,7 +47,7 @@ extension HostNetworkTests {
         let unknown = action == .loseAfterWrite
         if unknown { XCTAssertEqual(runtime.status, UInt8(DL_HOST_IN_SESSION)) }
         do {
-            _ = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+            _ = try await client.sharingInvitation(for: XCTUnwrap(interrupted.sharingRequest))
             XCTFail("Issued sharing ticket before streaming")
         } catch { XCTAssertEqual(error as? SessionError, .unauthorized) }
         let deadline = started + .seconds(unknown ? 13 : 2)
@@ -65,9 +65,10 @@ extension HostNetworkTests {
             XCTAssertEqual(error.cause, .rejected(403))
         }
         try run.authorize(peer, .synthetic, [.sendText])
-        let fresh = try await play(launch())
+        let next = try await launch()
+        let fresh = try await play(next)
         defer { fresh.stop() }
-        let ticket = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+        let ticket = try await client.sharingInvitation(for: XCTUnwrap(next.sharingRequest))
         let remote = try await SharingSession.connect(ticket, grants: [.receiveText])
         defer { remote.stop() }
         XCTAssertEqual(run.sharing()?.permissions, [.sendText])
@@ -92,7 +93,7 @@ extension HostNetworkTests {
         let stream = try await play(launch)
         defer { stream.stop() }
         XCTAssertEqual(replies.pendingWrites, 0)
-        let ticket = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+        let ticket = try await client.sharingInvitation(for: XCTUnwrap(launch.sharingRequest))
         let remote = try await SharingSession.connect(ticket, grants: all)
         defer { remote.stop() }
         let local = try XCTUnwrap(run.sharing())

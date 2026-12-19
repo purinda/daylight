@@ -8,6 +8,12 @@ import Foundation
 final class SharingGate {
     private static let denied = #"<root status_code="401"/>"#
 
+    private struct Approval: Equatable {
+        let owner: Data
+        let launchID: String
+        let grants: SharingPermissions
+    }
+
     private final class Ticket {
         let token = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
         var deadline: ContinuousClock.Instant?
@@ -33,8 +39,7 @@ final class SharingGate {
     private let host: OpaquePointer
     private let network: HostNetwork
     private let pairing: HostPairing
-    private var grants: SharingPermissions = []
-    private var owner: Data?
+    private var approval: Approval?
     private var ticket: Ticket?
     private var binding: Binding?
     var session: SharingSession? {
@@ -51,22 +56,24 @@ final class SharingGate {
         self.pairing = pairing
     }
 
-    func activate(owner: Data, grants: SharingPermissions) {
+    func activate(owner: Data, launchID: String?, grants: SharingPermissions) {
         dispatchPrecondition(condition: .onQueue(queue))
-        guard !grants.isEmpty else { return }
-        self.grants = grants
-        self.owner = owner
+        // An ordinary Moonlight controller may omit the request UUID.
+        // It can still stream, but cannot request the Daylight extension.
+        guard !grants.isEmpty, let launchID, launchID.utf8.count == 32,
+              launchID.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return }
+        approval = Approval(owner: owner, launchID: launchID, grants: grants)
     }
 
     /// Wait for an ephemeral listener without blocking other control requests.
     /// No socket is opened until a verified owner asks for sharing.
-    func request(for der: Data, version: String?) -> ControlListener.Pending? {
+    func request(for der: Data, version: String?, launchID: String?) -> ControlListener.Pending? {
         dispatchPrecondition(condition: .onQueue(queue))
-        guard version == "1", owner == der, pairing.isTrusted(der), binding == nil,
-              !grants.isEmpty, ticket?.reply == nil else { return nil }
+        guard version == "1", let approval, approval.owner == der, approval.launchID == launchID,
+              pairing.isTrusted(der), binding == nil, ticket?.reply == nil else { return nil }
         let next = Ticket()
         return ControlListener.Pending(start: { [weak self] complete in
-            guard let self, self.owner == der, self.binding == nil else { return complete(Self.denied) }
+            guard let self, self.approval == approval, self.binding == nil else { return complete(Self.denied) }
             if let old = self.ticket { self.retire(old) }
             self.ticket = next
             next.reply = complete
@@ -97,17 +104,19 @@ final class SharingGate {
     }
 
     private func issue(_ current: Ticket, port: UInt16) {
+        guard let approval else { return retire(current) }
         current.deadline = now().advanced(by: .seconds(10))
         queue.asyncAfter(deadline: .now() + 10) { [weak self, weak current] in
             if let current { self?.retire(current) }
         }
         current.complete("<root status_code=\"200\"><version>1</version><port>\(port)</port>"
+                         + "<launch>\(approval.launchID)</launch>"
                          + "<binding>\(current.token.base64EncodedString())</binding></root>")
     }
 
     private func permits(_ der: Data, for current: Ticket) -> Bool {
         guard ticket === current, let deadline = current.deadline, now() < deadline else { return false }
-        return der == owner && binding == nil && pairing.isTrusted(der)
+        return der == approval?.owner && binding == nil && pairing.isTrusted(der)
     }
 
     private func retire(_ current: Ticket, keeping pipe: SharingPipe? = nil) {
@@ -130,20 +139,18 @@ final class SharingGate {
         pipe.receive { [weak self, weak pipe, weak current] hello in
             guard let pipe else { return }
             guard let self, let current, DispatchTime.now() < deadline, self.permits(der, for: current),
-                  let hello, hello.count == 34,
+                  let grants = self.approval?.grants, let hello, hello.count == 34,
                   hello.first == 1, let remote = hello.dropFirst().first,
                   current.token.withUnsafeBytes({ expected in
                       hello.suffix(32).withUnsafeBytes { timingsafe_bcmp(expected.baseAddress!, $0.baseAddress!, 32) == 0 }
                   }) else { return pipe.stop() }
             self.retire(current, keeping: pipe)
             do {
-                let grants = self.grants
                 let engine = try SharingProtocol(host: self.host, fingerprint: Array(SHA256.hash(data: der)),
                                                  local: grants, remote: remote)
                 // A successful Rust binding spends the stream's approval.
                 // Dropping a closed channel must never reopen ticket issuance.
-                self.owner = nil
-                self.grants = []
+                self.approval = nil
                 let session = SharingSession(queue: self.queue, pipe: pipe, engine: engine, now: self.now) {
                     [weak self] closed in
                     if self?.binding?.session === closed { self?.binding = nil }
@@ -160,8 +167,7 @@ final class SharingGate {
     }
 
     func invalidate() {
-        owner = nil
-        grants = []
+        approval = nil
         if let ticket { retire(ticket) }
         binding?.session.close()
         binding = nil

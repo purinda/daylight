@@ -15,13 +15,14 @@ final class DiscoveredHostTests: XCTestCase {
         var streamURL = "rtspenc://192.168.5.7:48010"
         var ticketIP = "192.168.5.7"
         let requests = OSAllocatedUnfairLock(initialState: [String]())
+        let launchID = OSAllocatedUnfairLock(initialState: String?.none)
 
         func client() throws -> SunshineSessionClient {
             let store = MemoryStore()
             let identity = try ClientCredentials.generate()
             let der = try ClientCredentials.certificateDER(identity.certificate)
             store.save(Pairing(client: identity, serverDER: der), for: id)
-            return SunshineSessionClient(store: store) { [self] http, path, _, _ in
+            return SunshineSessionClient(store: store) { [self] http, path, query, _ in
                 requests.withLock { $0.append(http.endpoint.host + path) }
                 let secure = http.trust != nil
                 let fields: String
@@ -40,11 +41,15 @@ final class DiscoveredHostTests: XCTestCase {
                 case "/applist":
                     fields = "<App><AppTitle>Desktop</AppTitle><ID>1</ID></App>"
                 case "/launch", "/resume":
+                    let uuid = try XCTUnwrap(query.split(separator: "&").first { $0.hasPrefix("uuid=") })
+                    launchID.withLock { $0 = String(uuid.dropFirst(5)) }
                     let flag = path == "/launch" ? "gamesession" : "resume"
                     fields = "<\(flag)>1</\(flag)><sessionUrl0>\(streamURL)</sessionUrl0>"
                 case "/daylight-share":
+                    let uuid = try XCTUnwrap(launchID.withLock { $0 })
+                    XCTAssertEqual(query, "version=1&launch=\(uuid)")
                     let ticket = Data(repeating: 3, count: 32).base64EncodedString()
-                    fields = "<version>1</version><port>49110</port><binding>\(ticket)</binding>"
+                    fields = "<version>1</version><port>49110</port><launch>\(uuid)</launch><binding>\(ticket)</binding>"
                 default:
                     XCTFail("Unexpected request")
                     throw SessionError.invalidResponse
@@ -67,11 +72,12 @@ final class DiscoveredHostTests: XCTestCase {
             let fixture = Fixture(busy: resume)
             let client = try fixture.client()
             let launch = try await fixture.launch(client)
-            let peer = try XCTUnwrap(launch.daylightEndpoint)
+            let request = try XCTUnwrap(launch.sharingRequest)
+            let peer = request.endpoint
             XCTAssertEqual(peer.host, fixture.connectedIP)
             XCTAssertEqual(peer.port, 51234)
             XCTAssertEqual(launch.host, peer.host)
-            let ticket = try await client.sharingInvitation(id: fixture.id, endpoint: peer)
+            let ticket = try await client.sharingInvitation(for: request)
             XCTAssertEqual(ticket.address.literal, peer.host)
             let requests = fixture.requests.withLock { $0 }
             XCTAssertEqual(requests.prefix(2), ["studio.local/serverinfo", "studio.local/serverinfo"])
@@ -84,7 +90,7 @@ final class DiscoveredHostTests: XCTestCase {
     func testUnmarkedSunshineKeepsTheOriginalHostname() async throws {
         let fixture = Fixture(marker: false, streamURL: "rtsp://10.1.2.4:48010")
         let launch = try await fixture.launch(fixture.client())
-        XCTAssertNil(launch.daylightEndpoint)
+        XCTAssertNil(launch.sharingRequest)
         XCTAssertEqual(launch.host, "studio.local")
         XCTAssertTrue(fixture.requests.withLock { $0 }.allSatisfy { $0.hasPrefix("studio.local/") })
     }
@@ -117,9 +123,9 @@ final class DiscoveredHostTests: XCTestCase {
         let fixture = Fixture(ticketIP: "192.168.5.8")
         let client = try fixture.client()
         let launch = try await fixture.launch(client)
-        let peer = try XCTUnwrap(launch.daylightEndpoint)
+        let request = try XCTUnwrap(launch.sharingRequest)
         do {
-            _ = try await client.sharingInvitation(id: fixture.id, endpoint: peer)
+            _ = try await client.sharingInvitation(for: request)
             XCTFail("Trusted a ticket from a different address")
         } catch { XCTAssertEqual(error as? SessionError, .invalidResponse) }
     }

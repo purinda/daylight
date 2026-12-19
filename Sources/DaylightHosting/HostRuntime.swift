@@ -69,8 +69,8 @@ final class HostRuntime: @unchecked Sendable {
             sharing = gate
             rtsp = streaming ? try RTSPListener(queue: queue, network: network) : nil
             https = try ControlListener(queue: queue, network: network, identity: pairing.identity,
-                                        verify: pairing.permitsTLS, pendingShare: { [weak gate] der, version in
-                gate?.request(for: der, version: version)
+                                        verify: pairing.permitsTLS, pendingShare: { [weak gate] der, fields in
+                gate?.request(for: der, version: fields["version"], launchID: fields["launch"])
             }, handle: handle)
             http = try ControlListener(queue: queue, network: network, identity: nil, verify: { _ in false }, pendingPIN: {
                 [weak pairing] fields in pairing?.waitForPIN(fields, queue: queue)
@@ -331,10 +331,11 @@ final class HostRuntime: @unchecked Sendable {
             let finished: @Sendable () -> Void = { [weak self] in
                 self?.queue.async(execute: retire)
             }
+            let launchID = fields["uuid"]
             let connected: @Sendable () -> Void = { [weak self, weak next] in
                 self?.queue.async { [weak self, weak next] in
                     guard let next, let active = self?.service, active.transport === next else { return }
-                    active.sharing?.activate(owner: peer, grants: grants)
+                    active.sharing?.activate(owner: peer, launchID: launchID, grants: grants)
                 }
             }
             // Before PLAY the control queue owns setup. After PLAY only

@@ -53,12 +53,12 @@ extension LoopbackStreamTests {
         let input = RecordingInput()
         try run.authorize(der, HostDesktop(input: { _, _ in input }, open: HostDesktop.synthetic.open), all)
         let initial = try await launch(client)
-        let address = try XCTUnwrap(initial.daylightEndpoint)
+        let request = try XCTUnwrap(initial.sharingRequest)
         let decoder = VideoDecoder()
         let termination = LoopbackTermination()
         var replacement: StreamLaunch?
         try await receivePictures(initial, from: host, decoder: decoder, termination: termination) {
-            let ticket = try await client.sharingInvitation(id: run.id, endpoint: address)
+            let ticket = try await client.sharingInvitation(for: request)
             let remote = try await SharingSession.connect(ticket, grants: all)
             defer { remote.stop() }
             let local = try XCTUnwrap(run.sharing())
@@ -109,7 +109,7 @@ extension LoopbackStreamTests {
             XCTAssertTrue(remote.permissions.isEmpty)
             XCTAssertThrowsError(try remote.sendClipboard(from: b.board))
             do {
-                _ = try await client.sharingInvitation(id: run.id, endpoint: address)
+                _ = try await client.sharingInvitation(for: request)
                 XCTFail("Shared a desktop before PLAY")
             } catch let error as SessionError { XCTAssertEqual(error, .unauthorized) }
             try await requireGrant(.resume)
@@ -129,7 +129,7 @@ extension LoopbackStreamTests {
         }
         let fresh = try XCTUnwrap(replacement)
         try await receivePictures(fresh, from: host) {
-            let invitation = try await client.sharingInvitation(id: run.id, endpoint: address)
+            let invitation = try await client.sharingInvitation(for: XCTUnwrap(fresh.sharingRequest))
             let remote = try await SharingSession.connect(invitation, grants: all)
             defer { remote.stop() }
             XCTAssertEqual(remote.permissions, [.receiveText])

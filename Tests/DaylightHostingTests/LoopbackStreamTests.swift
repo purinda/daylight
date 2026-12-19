@@ -85,7 +85,7 @@ final class LoopbackStreamTests: LoopbackTestCase {
         try run.authorize(der, desktop, all)
         let initial = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 2560,
                                                     height: 1440, fps: 60, bitrateKbps: 35_000)
-        let address = try XCTUnwrap(initial.daylightEndpoint)
+        let request = try XCTUnwrap(initial.sharingRequest)
         var replacement: StreamLaunch?
         let source = NSPasteboard.withUniqueName(), destination = NSPasteboard.withUniqueName()
         defer { source.releaseGlobally(); destination.releaseGlobally() }
@@ -95,7 +95,7 @@ final class LoopbackStreamTests: LoopbackTestCase {
         let termination = LoopbackTermination()
         try await receivePictures(initial, from: host, allowHEVC: true, expectedCodec: .hevc,
                                   termination: termination) {
-            let invitation = try await client.sharingInvitation(id: run.id, endpoint: address)
+            let invitation = try await client.sharingInvitation(for: request)
             let remote = try await SharingSession.connect(invitation, grants: all)
             defer { remote.stop() }
             let local = try XCTUnwrap(run.sharing())
@@ -122,16 +122,18 @@ final class LoopbackStreamTests: LoopbackTestCase {
             XCTAssertTrue(remote.permissions.isEmpty)
             try await termination.expect()
             do {
-                _ = try await client.sharingInvitation(id: run.id, endpoint: address)
+                _ = try await client.sharingInvitation(for: request)
                 XCTFail("Sharing started before the replacement stream delivered a picture")
             } catch { XCTAssertEqual(error as? SessionError, .unauthorized) }
         }
 
         let resumed = try XCTUnwrap(replacement)
         XCTAssertFalse(initial.inputKey == resumed.inputKey)
-        XCTAssertEqual(resumed.daylightEndpoint, address)
+        let freshRequest = try XCTUnwrap(resumed.sharingRequest)
+        XCTAssertEqual(freshRequest.endpoint, request.endpoint)
+        XCTAssertNotEqual(freshRequest.launchID, request.launchID)
         try await receivePictures(resumed, from: host) {
-            let invitation = try await client.sharingInvitation(id: run.id, endpoint: address)
+            let invitation = try await client.sharingInvitation(for: freshRequest)
             let remote = try await SharingSession.connect(invitation, grants: [.receiveText, .sendText])
             defer { remote.stop() }
             let local = try XCTUnwrap(run.sharing())
@@ -173,8 +175,8 @@ final class LoopbackStreamTests: LoopbackTestCase {
             let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
                                                         height: 720, fps: 60, bitrateKbps: 15_000)
             try await receivePictures(launch, from: host) {
-                let address = try XCTUnwrap(launch.daylightEndpoint)
-                let ticket = try await client.sharingInvitation(id: run.id, endpoint: address)
+                let request = try XCTUnwrap(launch.sharingRequest)
+                let ticket = try await client.sharingInvitation(for: request)
                 let remote = try await SharingSession.connect(ticket, grants: [.receiveFiles])
                 defer { remote.stop() }
                 let local = try XCTUnwrap(run.sharing())
@@ -234,8 +236,8 @@ final class LoopbackStreamTests: LoopbackTestCase {
                 var connected: (host: SharingSession, client: SharingSession)?
                 defer { connected?.client.stop() }
                 try await receivePictures(launch, from: host, allowHEVC: hevc, expectedCodec: hevc ? .hevc : .h264) {
-                    let address = try XCTUnwrap(launch.daylightEndpoint)
-                    let ticket = try await client.sharingInvitation(id: run.id, endpoint: address)
+                    let request = try XCTUnwrap(launch.sharingRequest)
+                    let ticket = try await client.sharingInvitation(for: request)
                     let remote = try await SharingSession.connect(ticket, grants: all)
                     let local = try XCTUnwrap(run.sharing())
                     connected = (local, remote)
@@ -582,8 +584,8 @@ final class LoopbackStreamTests: LoopbackTestCase {
                                                     height: 720, fps: 60, bitrateKbps: 15_000)
         let termination = LoopbackTermination()
         try await receivePictures(launch, from: host, termination: termination) {
-            let address = try XCTUnwrap(launch.daylightEndpoint)
-            let invitation = try await client.sharingInvitation(id: run.id, endpoint: address)
+            let request = try XCTUnwrap(launch.sharingRequest)
+            let invitation = try await client.sharingInvitation(for: request)
             let remote = try await SharingSession.connect(invitation, grants: all)
             defer { remote.stop() }
             let local = try XCTUnwrap(run.sharing())
