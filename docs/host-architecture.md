@@ -369,6 +369,24 @@ effect. Separate control and bulk queues so a file cannot stall input,
 video or paste. Bound frame lengths before allocating. Close the extension
 on malformed framing without taking down the desktop.
 
+### Reconnecting on the same pairing
+
+The loopback test keeps the host and certificate pair alive. Each cycle
+first verifies that launch without a fresh local grant is denied. It
+then starts a new authorized desktop, alternates H.264 and HEVC, exercises
+recorded input, copies text in both directions and transfers a file. The
+client stops media while its sharing connection stays open. The host must
+release input and close sharing at both ends before the next launch.
+
+The usual four cycles cover empty, one-byte, 512 KiB and 512 KiB plus one
+byte files. Run 32 consecutive cycles with the same checks using
+
+```sh
+DAYLIGHT_HOST_RECONNECT_TEST=1 swift test -c release \
+  --scratch-path .build/daylight-host-swift \
+  --filter LoopbackStreamTests/testReconnectClosesSharingAndRequiresNewGrantsOnEachStream
+```
+
 ### Clipboard
 
 Start with explicit plain UTF-8 text in either direction. Preserve newlines

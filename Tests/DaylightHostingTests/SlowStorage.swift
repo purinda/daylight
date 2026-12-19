@@ -57,7 +57,7 @@ private final class SlowStorage: SharedFileSink {
 }
 
 extension LiveSharingTests {
-    func checkRevocation(_ host: LoadPeer, _ client: LoadPeer, _ input: RecordingInput,
+    func checkRevocation(_ host: SharingPeer, _ client: SharingPeer, _ input: RecordingInput,
                          during stage: StoragePause.Stage, revoke: @escaping @Sendable () throws -> Void) async throws {
         let manager = FileManager.default
         let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -108,7 +108,7 @@ extension LiveSharingTests {
         XCTAssertTrue(try Data(contentsOf: source) == data)
     }
 
-    func checkSlowStorage(_ host: LoadPeer, _ client: LoadPeer,
+    func checkSlowStorage(_ host: SharingPeer, _ client: SharingPeer,
                           _ input: RecordingInput, _ decoder: VideoDecoder) async throws {
         let manager = FileManager.default
         for (from, to, stage) in [(host, client, StoragePause.Stage.append), (client, host, .flush)] {

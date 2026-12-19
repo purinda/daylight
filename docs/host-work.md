@@ -760,3 +760,22 @@ After the cleanup fix, all 31 focused tests passed in both configurations
 with no warnings. Six additional release runs passed across both held
 operations. Revocation and input release finished before storage resumed,
 the unfinished file disappeared and the selected source was unchanged.
+
+## 02:45 AEDT · Repeated reconnects with the real controller
+
+The new loopback test keeps one pairing and host run. Every cycle first
+attempts to launch without approval, expects a rejection, obtains a new
+local grant and decodes at least ten pictures through the real client.
+It exercises recorded input, two clipboard writes and a file transfer
+before stopping only media. Both sharing endpoints must lose access and
+held input must be released once. The four ordinary cycles alternate
+H.264 and HEVC and transfer 0, 1, 524288 and 524289 bytes. The longer
+mode repeats that sequence eight times. Test diagnostics now preserve
+the numeric reason for a lookup or pairing network failure without
+printing addresses, credentials or content.
+
+All ten focused tests passed in debug and release, including 32 cycles
+in each configuration (22.37 and 22.42 seconds). The earlier transient
+connection failure did not recur. These tests cannot establish its
+cause. Next cancel and replace an incoming offer on a live channel
+while the old storage operation is still suspended.

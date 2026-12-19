@@ -52,6 +52,12 @@ final class LiveSharingTests: XCTestCase {
     private enum Exercise { case ordinary, expiry, fileConflicts, slowStorage }
 
     private func exchange(ending: Ending, codec: HostVideoCodec = .h264, exercise: Exercise = .ordinary) async throws {
+        try await withLoopbackDiagnostics {
+            try await runExchange(ending: ending, codec: codec, exercise: exercise)
+        }
+    }
+
+    private func runExchange(ending: Ending, codec: HostVideoCodec, exercise: Exercise) async throws {
         let workspace = NotificationCenter()
         let clock = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
         let host = try XCTUnwrap(EmbeddedHost(workspace: workspace, now: { clock.withLock { $0 } }))
@@ -153,8 +159,8 @@ final class LiveSharingTests: XCTestCase {
         try remote.sendClipboard(from: second)
         let toHost = try await localInbox.takeText("late reply")
         XCTAssertGreaterThan(try XCTUnwrap(decoder.latest?.number), first)
-        let a = LoadPeer(session: local, inbox: localInbox, board: isolated)
-        let b = LoadPeer(session: remote, inbox: remoteInbox, board: second)
+        let a = SharingPeer(session: local, inbox: localInbox, board: isolated)
+        let b = SharingPeer(session: remote, inbox: remoteInbox, board: second)
         switch exercise {
         case .ordinary: break
         case .expiry:
@@ -215,7 +221,7 @@ final class LiveSharingTests: XCTestCase {
         }
     }
 
-    private func checkFileConflict(sender: LoadPeer, receiver: LoadPeer, changeSource: Bool) async throws {
+    private func checkFileConflict(sender: SharingPeer, receiver: SharingPeer, changeSource: Bool) async throws {
         let manager = FileManager.default
         let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try manager.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -276,7 +282,7 @@ final class LiveSharingTests: XCTestCase {
         XCTAssertTrue(manager.contentsEqual(atPath: source.path, andPath: fresh.path))
     }
 
-    private func checkUnansweredOffers(_ host: LoadPeer, _ client: LoadPeer, advance: (Duration) -> Void) async throws {
+    private func checkUnansweredOffers(_ host: SharingPeer, _ client: SharingPeer, advance: (Duration) -> Void) async throws {
         let manager = FileManager.default
         let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try manager.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -462,27 +468,7 @@ final class LiveSharingTests: XCTestCase {
         XCTAssertEqual(try manager.contentsOfDirectory(atPath: directory.path).count, 4)
     }
 
-    @MainActor
-    struct LoadPeer {
-        let session: SharingSession
-        let inbox: SharingInbox
-        let board: SharingPasteboard
-
-        func copy(to peer: LoadPeer, sequence: Int) async throws -> Duration {
-            let text = "Sample \(sequence) 🌄"
-            _ = try board.write(text, ifUnchanged: board.changeCount)
-            let before = peer.board.changeCount
-            let started = ContinuousClock.now
-            try session.sendClipboard(from: board)
-            let delivery = try await peer.inbox.takeText(text)
-            try peer.session.applyClipboard(delivery, to: peer.board, ifUnchanged: before)
-            let elapsed = started.duration(to: .now)
-            XCTAssertTrue(try peer.board.read().1 == text)
-            return elapsed
-        }
-    }
-
-    private func concurrentTransfers(_ host: LoadPeer, _ client: LoadPeer,
+    private func concurrentTransfers(_ host: SharingPeer, _ client: SharingPeer,
                                      _ recorder: RecordingInput, _ decoder: VideoDecoder,
                                      revoke: (() throws -> Void)? = nil) async throws {
         let manager = FileManager.default

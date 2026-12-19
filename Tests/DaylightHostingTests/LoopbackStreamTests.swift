@@ -167,6 +167,67 @@ final class LoopbackStreamTests: XCTestCase {
         }
     }
 
+    func testReconnectClosesSharingAndRequiresNewGrantsOnEachStream() async throws {
+        let (host, run, endpoint, client, der) = try await pairedHost(allowHEVC: true, sharing: true)
+        defer { host.stop() }
+        let all: SharingPermissions = [.sendText, .receiveText, .sendFiles, .receiveFiles]
+        let origin = NSPasteboard.withUniqueName(), target = NSPasteboard.withUniqueName()
+        defer { origin.releaseGlobally(); target.releaseGlobally() }
+        let extended = ProcessInfo.processInfo.environment["DAYLIGHT_HOST_RECONNECT_TEST"] == "1"
+        let lengths = [0, 1, 524_288, 524_289]
+        let cycles = extended ? 32 : lengths.count
+        for cycle in 1...cycles {
+            try await withLoopbackDiagnostics(cycle: cycle) {
+                let hevc = cycle.isMultiple(of: 2)
+                let input = RecordingInput()
+                let desktop = HostDesktop(input: { _, _ in input }, open: HostDesktop.synthetic.open)
+                do {
+                    _ = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                                       height: 720, fps: 60, bitrateKbps: 15_000)
+                    XCTFail("Connected without a new local grant")
+                } catch let failure as StartupFailure {
+                    guard failure.cause == .rejected(403) else { throw failure }
+                }
+                try run.authorize(der, desktop, all)
+                let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                                            height: 720, fps: 60, bitrateKbps: 15_000)
+                var connected: (host: SharingSession, client: SharingSession)?
+                defer { connected?.client.stop() }
+                try await receivePictures(launch, from: host, allowHEVC: hevc, expectedCodec: hevc ? .hevc : .h264) {
+                    let address = try XCTUnwrap(launch.daylightEndpoint)
+                    let ticket = try await client.sharingInvitation(id: run.id, endpoint: address)
+                    let remote = try await SharingSession.connect(ticket, grants: all)
+                    let local = try XCTUnwrap(run.sharing())
+                    connected = (local, remote)
+                    let a = SharingPeer(session: local, inbox: SharingInbox(local), board: SharingPasteboard(origin))
+                    let b = SharingPeer(session: remote, inbox: SharingInbox(remote), board: SharingPasteboard(target))
+                    _ = try await a.copy(to: b, sequence: 2 * cycle)
+                    _ = try await b.copy(to: a, sequence: 2 * cycle + 1)
+                    try await input.exercise()
+                    let count = lengths[(cycle - 1) % lengths.count]
+                    let bytes = Data(repeating: UInt8(cycle), count: count)
+                    try await (hevc ? b : a).transfer(bytes, to: hevc ? a : b)
+                    XCTAssertEqual(input.releases, 0)
+                }
+                // Leave the TLS extension connected while the real client
+                // stops only its media stream. The host owns this teardown.
+                try await expectDisconnect(host)
+                let peers = try XCTUnwrap(connected)
+                XCTAssertEqual(input.releases, 1)
+                XCTAssertNil(run.sharing())
+                XCTAssertTrue(peers.host.permissions.isEmpty)
+                let deadline = ContinuousClock.now + .seconds(3)
+                while !peers.client.permissions.isEmpty, ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                XCTAssertTrue(peers.client.permissions.isEmpty)
+                XCTAssertThrowsError(try peers.client.sendClipboard(from: SharingPasteboard(target)))
+                XCTAssertThrowsError(try peers.host.sendClipboard(from: SharingPasteboard(origin)))
+            }
+        }
+        if extended { print("loopback reconnects=\(cycles)") }
+    }
+
     func testEitherPeerCanRestrictTheStreamToH264() async throws {
         for hostOffersHEVC in [true, false] {
             let (host, run, endpoint, client, der) = try await pairedHost(allowHEVC: hostOffersHEVC)

@@ -1,4 +1,6 @@
+import DaylightClipboard
 import Foundation
+import XCTest
 @testable import DaylightHosting
 
 @MainActor
@@ -68,5 +70,42 @@ final class SharingInbox {
         return try await withCheckedThrowingContinuation {
             waiting = (matches, $0)
         }
+    }
+}
+
+@MainActor
+struct SharingPeer {
+    let session: SharingSession
+    let inbox: SharingInbox
+    let board: SharingPasteboard
+
+    func transfer(_ data: Data, to peer: SharingPeer) async throws {
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: folder) }
+        let source = folder.appendingPathComponent("source.bin")
+        let target = folder.appendingPathComponent("received.bin")
+        try data.write(to: source)
+        let outgoing = try await session.offer(source)
+        let incoming = try await peer.inbox.takeOffer(for: outgoing, source: source, size: data.count)
+        try await peer.session.accept(incoming, at: target)
+        try await peer.inbox.take(.received(incoming))
+        try await inbox.take(.sent(outgoing))
+        XCTAssertTrue(try Data(contentsOf: target) == data)
+        XCTAssertEqual(try manager.contentsOfDirectory(atPath: folder.path).count, 2)
+    }
+
+    func copy(to peer: SharingPeer, sequence: Int) async throws -> Duration {
+        let text = "Sample \(sequence) 🌄"
+        _ = try board.write(text, ifUnchanged: board.changeCount)
+        let before = peer.board.changeCount
+        let started = ContinuousClock.now
+        try session.sendClipboard(from: board)
+        let delivery = try await peer.inbox.takeText(text)
+        try peer.session.applyClipboard(delivery, to: peer.board, ifUnchanged: before)
+        let elapsed = started.duration(to: .now)
+        XCTAssertTrue(try peer.board.read().1 == text)
+        return elapsed
     }
 }
