@@ -2,18 +2,25 @@
 # Build a Finder-ready native bundle for this Mac.
 set -eu
 cd "$(dirname "$0")/.."
-configuration=${1:-release}
-case "$configuration" in
-  debug|release) ;;
-  *) echo "Usage: $0 [debug|release]" >&2; exit 2 ;;
+configuration=release
+case "${1-}" in
+  debug|release) configuration=$1; shift ;;
 esac
+if [ "$#" -eq 1 ] && [ "$1" = --local ]; then
+  scratch=${DAYLIGHT_SCRATCH_PATH:-.build/daylight-host-swift}
+  app=.build/daylight-host-app/$configuration/Daylight.app
+elif [ "$#" -eq 0 ]; then
+  scratch=${DAYLIGHT_SCRATCH_PATH:-.build/app}
+  version=$(plutil -extract CFBundleShortVersionString raw Packaging/Info.plist)
+  app=build/$version/Daylight.app
+else
+  echo "Usage: $0 [debug|release] [--local]" >&2
+  exit 2
+fi
 
 ./Scripts/prepare-dependencies.sh
-scratch=${DAYLIGHT_SCRATCH_PATH:-.build/app}
 swift build --scratch-path "$scratch" -c "$configuration" --product Daylight
 bin=$(swift build --scratch-path "$scratch" -c "$configuration" --show-bin-path)
-version=$(plutil -extract CFBundleShortVersionString raw Packaging/Info.plist)
-app=build/$version/Daylight.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/Licenses"
 # Replace the signed executable in one rename so a running copy keeps its own image.
 executable=$(mktemp "$app/Contents/MacOS/Daylight.XXXXXXXX")

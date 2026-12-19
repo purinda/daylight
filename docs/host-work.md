@@ -184,3 +184,13 @@ samples per direction. Clipboard medians were 1.35–1.89 ms and p95 values
 were 1.91–2.57 ms. Median input was 3.56–4.23 ms. Keep this trade-off for
 the local prototype and reassess throughput and delay on the LAN. All
 six received files matched their synthetic sources.
+
+## 00:12 AEDT · Local Mac build
+
+`./Scripts/build-app.sh release --local` produced an arm64 Daylight.app
+under `.build/daylight-host-app/release`. Its local signature and property
+list passed verification. The only executable is Daylight and all dynamic
+libraries resolve to system paths. The bundle contains dependency notices.
+It was not opened or installed. It shares the installed app’s identity,
+so running it would also use the existing client settings. The local
+bundle retains the repository version and the host remains dormant.

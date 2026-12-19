@@ -268,6 +268,11 @@ using isolated pasteboards and temporary files.
 See the [architecture](docs/host-architecture.md) and
 [delivery checklist](docs/host-milestones.md).
 
+Run `./Scripts/build-app.sh release --local` to build
+`.build/daylight-host-app/release/Daylight.app` without replacing the installed
+app or release artifacts. This isolates the build output only. Launching it
+uses the same settings and saved computers as the installed app.
+
 ## Mockups and plans
 
 Try the [earlier session controls mockup](docs/mockups/session-controls/index.html)
