@@ -1,0 +1,54 @@
+import CoreGraphics
+import CoreVideo
+
+/// Start only for an authenticated controller. The media clock pulls the
+/// newest surface and an exact number of interleaved 48 kHz stereo samples.
+protocol HostMediaSource: AnyObject, Sendable {
+    func start() async throws
+    func latestVideo() -> CVPixelBuffer?
+    func drainStereo(into buffer: UnsafeMutableBufferPointer<Float>)
+    func stop()
+}
+
+/// Only a local authorization supplies this configuration. A remote
+/// launch may negotiate a stream size, never change the selected display.
+struct HostDesktop: Sendable {
+    typealias Open = @Sendable (_ width: Int, _ height: Int, _ fps: Int,
+                                _ failed: @escaping @Sendable () -> Void) throws -> HostMediaSource
+
+    let input: HostInputFactory?
+    let open: Open
+
+    init(input: HostInputFactory? = nil, open: @escaping Open) {
+        self.input = input
+        self.open = open
+    }
+
+    static func display(_ id: CGDirectDisplayID, systemAudio: Bool = false,
+                        remoteInput: Bool = false) -> HostDesktop {
+        let input: HostInputFactory?
+        if remoteInput {
+            input = { width, height in MacInput(displayID: id, width: width, height: height) }
+        } else { input = nil }
+        return HostDesktop(input: input) { width, height, fps, failed in
+            DisplayCapture(displayID: id, width: width, height: height, fps: fps,
+                           systemAudio: systemAudio, failed: failed)
+        }
+    }
+
+    static let synthetic = HostDesktop { width, height, _, _ in
+        try Pattern(width: width, height: height)
+    }
+
+    /// A single immutable frame, usable without capture privileges.
+    private final class Pattern: HostMediaSource, @unchecked Sendable {
+        let pixels: CVPixelBuffer
+        init(width: Int, height: Int) throws {
+            pixels = try HostVideoEncoder.testPattern(width: width, height: height)
+        }
+        func start() async throws {}
+        func latestVideo() -> CVPixelBuffer? { pixels }
+        func drainStereo(into buffer: UnsafeMutableBufferPointer<Float>) { buffer.update(repeating: 0) }
+        func stop() {}
+    }
+}

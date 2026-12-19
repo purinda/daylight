@@ -21,6 +21,14 @@ void dl_media_destroy(DLMedia *media);
 int dl_media_poll(DLMedia *media, uint8_t *control, size_t capacity);
 bool dl_media_ready(const DLMedia *media, bool video);
 bool dl_media_send(DLMedia *media, bool video, const uint8_t *bytes, size_t size);
-int dl_opus_silence(uint32_t duration_ms, uint8_t *packet, int capacity);
+
+// One encoder per stream. Each call consumes 480 or 960 interleaved
+// Float32 values (5 or 10 ms of 48 kHz stereo) and returns a byte count.
+typedef struct OpusEncoder DLOpusEncoder;
+DLOpusEncoder *dl_opus_create(void);
+void dl_opus_destroy(DLOpusEncoder *encoder);
+int dl_opus_encode(DLOpusEncoder *encoder, const float *pcm, size_t samples,
+                   uint8_t *packet, size_t capacity);
+
 
 #endif

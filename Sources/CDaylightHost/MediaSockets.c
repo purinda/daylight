@@ -2,6 +2,7 @@
 #include <arpa/inet.h>
 #include <enet/enet.h>
 #include <fcntl.h>
+#include <math.h>
 #include <opus.h>
 #include <stdlib.h>
 #include <string.h>
@@ -143,13 +144,37 @@ bool dl_media_send(DLMedia *media, bool video, const uint8_t *bytes, size_t size
                   sizeof(ch->target)) == (ssize_t)size;
 }
 
-int dl_opus_silence(uint32_t duration_ms, uint8_t *packet, int capacity) {
-    if (!packet || capacity <= 0 || (duration_ms != 5 && duration_ms != 10)) return -1;
+// The receiver groups packets into equal-sized audio recovery blocks.
+// Keep the payload size constant across silence and changing content.
+enum { stereo_bitrate = 192000 };
+
+DLOpusEncoder *dl_opus_create(void) {
     int error;
     OpusEncoder *encoder = opus_encoder_create(48000, 2, OPUS_APPLICATION_RESTRICTED_LOWDELAY, &error);
-    if (!encoder) return -1;
-    const opus_int16 silence[480 * 2] = {0};
-    int size = opus_encode(encoder, silence, 48 * duration_ms, packet, capacity);
-    opus_encoder_destroy(encoder);
-    return size;
+    if (!encoder) return NULL;
+    if (opus_encoder_ctl(encoder, OPUS_SET_BITRATE(stereo_bitrate)) != OPUS_OK ||
+        opus_encoder_ctl(encoder, OPUS_SET_VBR(0)) != OPUS_OK ||
+        opus_encoder_ctl(encoder, OPUS_SET_FORCE_CHANNELS(2)) != OPUS_OK) {
+        opus_encoder_destroy(encoder);
+        return NULL;
+    }
+    return encoder;
+}
+
+void dl_opus_destroy(DLOpusEncoder *encoder) {
+    if (encoder) opus_encoder_destroy(encoder);
+}
+
+int dl_opus_encode(DLOpusEncoder *encoder, const float *pcm, size_t samples,
+                   uint8_t *packet, size_t capacity) {
+    if (!encoder || !pcm || !packet || (samples != 480 && samples != 960)) return OPUS_BAD_ARG;
+    const int frames = (int)samples / 2;
+    const int bytes = stereo_bitrate * frames / (48000 * 8);
+    if (capacity < (size_t)bytes) return OPUS_BUFFER_TOO_SMALL;
+    for (size_t i = 0; i < samples; ++i) {
+        if (!isfinite(pcm[i])) return OPUS_BAD_ARG;
+    }
+    int count = opus_encode_float(encoder, pcm, frames, packet, bytes);
+    if (count < 0) return count;
+    return count == bytes ? count : OPUS_INTERNAL_ERROR;
 }

@@ -42,7 +42,7 @@ final class LiveSharingTests: XCTestCase {
         let clock = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
         let host = try XCTUnwrap(EmbeddedHost(workspace: workspace, now: { clock.withLock { $0 } }))
         let recorder = RecordingInput()
-        let desktop = HostDesktop(input: { _, _ in recorder })
+        let desktop = HostDesktop(input: { _, _ in recorder }, open: HostDesktop.synthetic.open)
         let run = try await host.startLoopback(name: "Mac", streaming: true, sharing: true)
         defer { host.stop() }
         let endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))

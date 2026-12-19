@@ -108,3 +108,25 @@ were denied. Injected monotonic time avoids sleeping through the deadlines.
 Pre-start control messages cannot keep the media handshake open indefinitely.
 The focused run included the live stream tests and both native adapter
 test suites using synthetic data. No user-facing prompts were added.
+
+## 00:03 AEDT · Mac capture, audio and input adapters
+
+Selected-display capture, independent system audio and input are now
+connected to the stream lifetime. The actual client decoded frames through
+the display adapter using an injected sample producer. Injecting a blank
+status returned the host to available and released the capture and input
+device once. The adapter never queried real displays. The Mac input tests
+used a private event source and recorded events without posting them.
+
+The low-delay stereo Opus encoder passed generated tone and silence checks
+through the existing client decoder. An initial test signal had a DC offset
+on one channel. Centering both channels retained the original silence
+threshold. The pinned client audio queue uses millisecond timestamp
+increments. The host now follows that clock. Debug and release each passed
+79 focused tests including the in-memory identity store checks. Clang
+syntax checks also passed with warnings treated as errors.
+
+Still unverified are the actual Mac permission prompts, desktop pixels,
+audio output, event delivery, device changes and target-specific keyboard
+shortcuts. Input follows system focus and audio is system-wide. Sharing
+one display does not create an isolated workspace.

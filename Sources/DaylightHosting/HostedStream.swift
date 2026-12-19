@@ -2,14 +2,6 @@ import CDaylightHost
 import CoreVideo
 import Foundation
 
-/// Local permissions are established before a launch and cannot be
-/// changed by a client request. The synthetic desktop is view-only.
-struct HostDesktop: Sendable {
-    let input: HostInputFactory?
-
-    static let synthetic = HostDesktop(input: nil)
-}
-
 /// One stream from launch until disconnect.
 /// Own all mutable transport resources on the media queue. The control
 /// queue can drain this queue on shutdown, never the reverse.
@@ -19,6 +11,11 @@ final class HostedStream: @unchecked Sendable {
     private let queue = DispatchQueue(label: "app.daylight.host.media", qos: .userInteractive)
     private let desktop: HostDesktop
     private var input: HostInputSink?
+    private var source: HostMediaSource?
+    private var startup: Task<Void, Never>?
+    private var audio: HostAudioEncoder?
+    private var sourceReady = false
+    private var firstPictureSent = false
     private var sockets: OpaquePointer?
     private var packetizer: OpaquePointer?
     private var encoder: HostVideoEncoder?
@@ -72,6 +69,12 @@ final class HostedStream: @unchecked Sendable {
         connected = nil
         input?.releaseAll()
         input = nil
+        startup?.cancel()
+        startup = nil
+        source?.stop()
+        source = nil
+        audio = nil
+        sourceReady = false
         videoTimer?.cancel()
         videoTimer = nil
         pump?.cancel()
@@ -95,11 +98,7 @@ final class HostedStream: @unchecked Sendable {
         guard let video = dl_video_create(UInt32(packetSize)) else { throw Failure.codec }
         packetizer = video
         cipher = MediaCipher(launch)
-        var bytes = [UInt8](repeating: 0, count: 1200)
-        let count = dl_opus_silence(UInt32(audioMs), &bytes, Int32(bytes.count))
-        guard count > 0 else { throw Failure.codec }
-        let silence = Data(bytes.prefix(Int(count)))
-        let pattern = try HostVideoEncoder.testPattern(width: launch.width, height: launch.height)
+        audio = try HostAudioEncoder(durationMs: audioMs)
         encoder = try HostVideoEncoder(width: launch.width, height: launch.height, fps: launch.fps,
                                        bitrateKbps: bitrate) { [weak self] bytes, idr, timestamp in
             self?.queue.async { [weak self] in
@@ -109,18 +108,44 @@ final class HostedStream: @unchecked Sendable {
         deadline = .now() + .seconds(10)
         let network = DispatchSource.makeTimerSource(queue: queue)
         network.schedule(deadline: .now(), repeating: .milliseconds(audioMs), leeway: .microseconds(200))
-        network.setEventHandler { [weak self] in self?.poll(silence: silence, audioMs: audioMs, width: launch.width, height: launch.height) }
+        let width = launch.width, height = launch.height, fps = launch.fps
+        network.setEventHandler { [weak self] in
+            self?.poll(audioMs: audioMs, width: width, height: height, fps: fps)
+        }
         pump = network
         network.resume()
         let videoTimer = DispatchSource.makeTimerSource(queue: queue)
         videoTimer.schedule(deadline: .now(), repeating: .nanoseconds(1_000_000_000 / launch.fps),
                             leeway: .microseconds(500))
-        videoTimer.setEventHandler { [weak self] in self?.submit(pattern) }
+        videoTimer.setEventHandler { [weak self] in self?.submit() }
         self.videoTimer = videoTimer
         videoTimer.resume()
     }
 
-    private func poll(silence: Data, audioMs: Int, width: Int, height: Int) {
+    /// Never block the network clock waiting for the screen capture service.
+    /// This stream owns one source. Late callbacks can only target this stream.
+    private func startSource(width: Int, height: Int, fps: Int) {
+        let failed: @Sendable () -> Void = { [weak self] in
+            self?.queue.async { [weak self] in self?.finish() }
+        }
+        do {
+            let capture = try desktop.open(width, height, fps, failed)
+            source = capture
+            startup = Task { [weak self] in
+                do {
+                    try await capture.start()
+                    try Task.checkCancellation()
+                    self?.queue.async { [weak self] in
+                        guard let self, self.source === capture else { return }
+                        self.sourceReady = true
+                        self.startup = nil
+                    }
+                } catch { failed() }
+            }
+        } catch { finish() }
+    }
+
+    private func poll(audioMs: Int, width: Int, height: Int, fps: Int) {
         guard let sockets, let cipher else { return }
         guard DispatchTime.now() < deadline else { return finish() }
         for _ in 0..<32 {
@@ -131,29 +156,33 @@ final class HostedStream: @unchecked Sendable {
             if message.type == 0x0302 { forceIDR = true }
             if message.type == 0x0307, message.payload == Data([0]), !authenticated {
                 authenticated = true
-                input = desktop.input?(width, height)
-                connected?()
-                connected = nil
+                deadline = .now() + .seconds(10)
             }
-            if authenticated, message.type == 0x0206 {
-                input?.receive(message.payload)
+            // The controller must have a picture before it can interact.
+            if firstPictureSent {
+                if message.type == 0x0206, source?.latestVideo() != nil {
+                    input?.receive(message.payload)
+                }
+                deadline = .now() + .seconds(10)
             }
-            // Pre-start traffic cannot extend the fixed startup timeout.
-            if authenticated { deadline = .now() + .seconds(10) }
         }
-        guard authenticated, dl_media_ready(sockets, false) else { return }
+        guard authenticated, dl_media_ready(sockets, false), dl_media_ready(sockets, true) else { return }
+        if source == nil { return startSource(width: width, height: height, fps: fps) }
+        guard sourceReady, let audio else { return }
         do {
-            let data = try cipher.audio(silence, sequence: audioSequence, timestamp: audioTimestamp)
+            let packet = try audio.packet(from: source)
+            let data = try cipher.audio(packet, sequence: audioSequence, timestamp: audioTimestamp)
             _ = data.withUnsafeBytes {
                 dl_media_send(sockets, false, $0.bindMemory(to: UInt8.self).baseAddress, $0.count)
             }
             audioSequence &+= 1
-            audioTimestamp &+= UInt32(audioMs * 48)
+            // GameStream measures these RTP timestamps in milliseconds.
+            audioTimestamp &+= UInt32(audioMs)
         } catch { finish() }
     }
 
-    private func submit(_ buffer: CVPixelBuffer) {
-        guard authenticated, let sockets, dl_media_ready(sockets, true), let encoder else { return }
+    private func submit() {
+        guard sourceReady, let buffer = source?.latestVideo(), let encoder else { return }
         do {
             try encoder.encode(buffer, frame: frame, forceKeyframe: forceIDR)
             forceIDR = false
@@ -174,7 +203,13 @@ final class HostedStream: @unchecked Sendable {
                 return stream.sendPacket(UnsafeRawBufferPointer(start: packet, count: size), frame: frame)
             }
         }
-        if !sent { forceIDR = true }
+        guard sent else { forceIDR = true; return }
+        if keyframe, !firstPictureSent, let pixels = source?.latestVideo() {
+            firstPictureSent = true
+            input = desktop.input?(CVPixelBufferGetWidth(pixels), CVPixelBufferGetHeight(pixels))
+            connected?()
+            connected = nil
+        }
     }
 
     private func sendPacket(_ packet: UnsafeRawBufferPointer, frame: UInt32) -> Bool {

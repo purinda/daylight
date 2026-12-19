@@ -74,9 +74,9 @@ transport. The client negotiates encrypted RTSP before the host starts
 VideoToolbox. Only a valid encrypted control start and the corresponding
 UDP probes enable media transmission.
 
-The host feeds a synthetic test pattern to the hardware encoder. Rust
-packetises Annex B H.264 into GameStream RTP. The Mac transport encrypts
-video, sends encrypted stereo Opus silence, and uses the same pinned ENet
+The host accepts either a synthetic source or an explicitly selected
+display. Rust packetises Annex B H.264 into GameStream RTP. The Mac
+transport encrypts video and stereo Opus, and uses the same pinned ENet
 library as the client with its own server instance. The initial loopback
 path sends data packets without parity. Missing frames can trigger an IDR
 request. Resume replaces the transport and its counters. Disconnect, failed
@@ -93,6 +93,24 @@ local revocation or stopping the host invalidates the decision. The
 loopback tests supply this decision directly. The app does not grant
 these permissions from a network request.
 
+### Selected display and system audio
+
+After the encrypted control start and both UDP probes, the Mac adapter
+preflights Screen Recording and looks up only the selected display ID.
+A missing display, denied permission, blanked screen, capture failure or
+ten seconds without the first picture ends the session. Another monitor
+can never substitute for the selected one. ScreenCaptureKit retains the
+aspect ratio and captures the cursor. It supplies video-range NV12 SDR
+surfaces directly to VideoToolbox. The media clock pulls the latest
+surface, including on a static desktop. Shutdown rejects late callbacks.
+
+Audio is an independent grant. ScreenCaptureKit excludes Daylight’s audio
+and never requests the microphone. The adapter bounds stereo PCM buffering
+at 60 ms, dropping oldest samples on overflow and padding underflow with
+silence. The Opus encoder uses 48 kHz stereo and 192 kbps constant bitrate
+for fixed-size 5 or 10 ms packets. The GameStream timestamp advances in
+milliseconds. The host sends silence without an audio grant.
+
 ### Host input
 
 A control message must first pass authentication and the replay window.
@@ -102,7 +120,13 @@ transitions, absolute and relative motion, five mouse buttons and both
 scroll axes. Unsupported controllers and malformed messages cannot create
 events. Input is off by default. The media queue owns the device and
 releases held input on every teardown, including resume and sleep.
-The client integration test uses a recording device with no OS event sink.
+Only the first successfully sent keyframe enables the input device and
+sharing. The Mac device preflights event posting and checks display bounds
+and permission on each event. Movement uses the aspect-fit image and
+ignores clicks in the bars. The client integration test uses a recording
+device. Native mapping tests record Core Graphics events without posting
+them to the desktop. Keyboard input affects the system’s focused app.
+Selecting one display does not isolate system audio or keyboard focus.
 
 ## Two independent sharing features
 

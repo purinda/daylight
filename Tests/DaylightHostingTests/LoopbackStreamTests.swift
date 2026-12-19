@@ -1,6 +1,8 @@
 import DaylightHosts
 import DaylightStream
 import XCTest
+import os
+import ScreenCaptureKit
 @testable import DaylightDesktop
 @testable import DaylightHosting
 @testable import DaylightPairing
@@ -33,7 +35,57 @@ final class LoopbackStreamTests: XCTestCase {
         }
     }
 
-    private func receivePictures(_ launch: StreamLaunch, from host: EmbeddedHost) async throws {
+    func testDisplayAdapterStreamEndsOnBlankAndReleasesControl() async throws {
+        let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter()))
+        let run = try await host.startLoopback(name: "Test Mac", streaming: true)
+        defer { host.stop() }
+        let endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))
+        let store = IsolatedPairings()
+        let client = SunshineSessionClient(store: store)
+        try await client.pair(id: run.id, endpoint: endpoint) { pin in
+            do { try run.approve(pin) } catch { XCTFail("Local approval failed") }
+        }
+        let der = try ClientCredentials.certificateDER(XCTUnwrap(store.load(run.id)).client.certificate)
+        let source = OSAllocatedUnfairLock<DisplayCapture?>(initialState: nil)
+        let stops = OSAllocatedUnfairLock(initialState: 0)
+        let input = RecordingInput()
+        // Only the SCStream producer is replaced. Feed synthetic Core Media
+        // samples through the same adapter used for a local display.
+        let desktop = HostDesktop(input: { _, _ in input }) { width, height, fps, failed in
+            DisplayCapture(displayID: 42, width: width, height: height, fps: fps, systemAudio: true,
+                           open: { _, _, capture in
+                source.withLock { $0 = capture }
+                return DisplayCaptureTests.Session(begin: { [weak capture] completion in
+                    do {
+                        let image = try CaptureSamples.video(.complete, width: width, height: height)
+                        capture?.receive(image, type: .screen)
+                        capture?.receive(try CaptureSamples.pcm([0, 0], planar: true), type: .audio)
+                        completion(nil)
+                    } catch { completion(error) }
+                }, end: { stops.withLock { $0 += 1 } })
+            }, failed: failed)
+        }
+        try run.authorize(der, desktop, [])
+        let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                                     height: 720, fps: 60, bitrateKbps: 15_000)
+        XCTAssertNil(source.withLock { $0 })
+        try await receivePictures(launch, from: host) {
+            let active = try XCTUnwrap(source.withLock { $0 })
+            XCTAssertNotNil(active.latestVideo())
+            active.receive(try CaptureSamples.video(.blank), type: .screen)
+            let until = ContinuousClock.now.advanced(by: .seconds(3))
+            while (host.status == .inSession || stops.withLock({ $0 }) == 0), ContinuousClock.now < until {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            XCTAssertNil(active.latestVideo())
+            XCTAssertEqual(host.status, .available)
+            XCTAssertEqual(input.releases, 1)
+            XCTAssertEqual(stops.withLock { $0 }, 1)
+        }
+    }
+
+    private func receivePictures(_ launch: StreamLaunch, from host: EmbeddedHost,
+                                 whileConnected: () async throws -> Void = {}) async throws {
         let stream = StreamSession()
         let decoder = VideoDecoder()
         defer { decoder.shutdown() }
@@ -54,5 +106,6 @@ final class LoopbackStreamTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(frame.number, 10)
         XCTAssertEqual(frame.size, CGSize(width: launch.width, height: launch.height))
         XCTAssertEqual(host.status, .inSession)
+        try await whileConnected()
     }
 }
