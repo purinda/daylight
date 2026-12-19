@@ -64,11 +64,14 @@ final class HostRuntime: @unchecked Sendable {
             self.publication = publication
             self.route = network.route
             self.pairing = pairing
-            sharing = sharingEnabled ? try SharingGate(queue: queue, network: network, host: host,
-                                                        pairing: pairing, now: now) : nil
+            let gate = sharingEnabled ? SharingGate(queue: queue, network: network, host: host,
+                                                    pairing: pairing, now: now) : nil
+            sharing = gate
             rtsp = streaming ? try RTSPListener(queue: queue, network: network) : nil
             https = try ControlListener(queue: queue, network: network, identity: pairing.identity,
-                                        verify: pairing.permitsTLS, handle: handle)
+                                        verify: pairing.permitsTLS, pendingShare: { [weak gate] der, version in
+                gate?.request(for: der, version: version)
+            }, handle: handle)
             http = try ControlListener(queue: queue, network: network, identity: nil, verify: { _ in false }, pendingPIN: {
                 [weak pairing] fields in pairing?.waitForPIN(fields, queue: queue)
             }, handle: handle)
@@ -88,7 +91,7 @@ final class HostRuntime: @unchecked Sendable {
             publication?.stop()
             monitor.cancel()
             authorization = nil
-            sharing?.stop()
+            sharing?.invalidate()
             rtsp?.stop()
             transport?.stop()
             transport = nil
@@ -178,7 +181,6 @@ final class HostRuntime: @unchecked Sendable {
                     run.hevc = offer
                 }
             }
-            try await run.sharing?.start()
             let streamPort = try await run.rtsp?.start()
             let securePort = try await run.https.start()
             let port = try await run.http.start()
@@ -285,10 +287,8 @@ final class HostRuntime: @unchecked Sendable {
             return #"<root status_code="200"><paired>0</paired></root>"#
         }
         if let peer, !pairing.isTrusted(peer) { return #"<root status_code="401"/>"# }
-        if path == "/daylight-share" {
-            guard let peer, let gate = service.sharing else { return #"<root status_code="401"/>"# }
-            return gate.issue(for: peer, version: fields["version"])
-        }
+        // Only the verified HTTPS handler can start a ticket request.
+        if path == "/daylight-share" { return #"<root status_code="401"/>"# }
         // The control listener rejects NUL and duplicate fields before dispatch.
         let fingerprint = peer.map { Array(SHA256.hash(data: $0)) } ?? []
         let launching = path == "/launch" || path == "/resume"

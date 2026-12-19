@@ -45,9 +45,10 @@ for one run. Loopback uses 127.0.0.1 and ephemeral ports. The dormant LAN
 path requires a host identity store, an explicitly selected Ethernet or
 Wi-Fi interface, its private IPv4 address and one distinct controller
 address on the same subnet. It excludes network and broadcast addresses.
-HTTP uses port 47989 on that interface. HTTPS, RTSP and sharing bind
-ephemeral ports on the same address. The launch URL, server metadata
-and SDP origin use only those local settings.
+HTTP uses port 47989 on that interface. HTTPS and RTSP use ephemeral
+ports on the same address. Sharing uses a temporary port per ticket.
+The launch URL, server metadata and SDP origin use only those local
+settings.
 
 Network.framework restricts each TCP listener to the selected interface
 and address. Connections from other addresses are dropped before reading
@@ -76,7 +77,7 @@ data, client IDs, ticket or key material is published.
 
 Advertising reveals the service to other devices on the same network.
 The source-address check and pairing still apply to connections. All
-listeners must be ready and Rust must have its metadata before the
+startup listeners must be ready and Rust must have its metadata before the
 registration starts. The call waits up to five seconds for confirmation.
 A refusal, timeout, cancellation or later loss ends the host run.
 Stopping withdraws the record before closing the ports. Tests inject an
@@ -348,8 +349,16 @@ identifier `daylight-sharing/1` and the 32-byte random ticket within ten
 seconds. The first message carries version, local grants and ticket. The
 response carries version and host grants. Each message on this connection
 has a four-byte big-endian length capped at 65,558 bytes. Only one successful
-binding is allowed per stream. The extension listener stays off when the
-host grants nothing.
+binding is allowed per stream.
+
+The host opens the extension listener only for a verified request from
+the active controller after the first picture and a local sharing grant.
+The HTTPS reply waits for that port to be ready. A failure to create the
+listener leaves the desktop running and the owner may request a fresh
+ticket. Expiry, replacement, failed reply or teardown closes the port.
+On a successful binding the host keeps the authenticated connection and
+closes the listener and all other pending connections. Unexpected loss of
+a required listener still stops the host.
 
 For both clipboard and files, local send requires peer receive, and local
 receive requires peer send. Each permission defaults off. Exchanging

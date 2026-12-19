@@ -80,15 +80,9 @@ final class LiveSharingTests: XCTestCase {
         let stream = StreamSession()
         let decoder = VideoDecoder()
         defer { decoder.shutdown() }
-        try await Task.detached {
-            try stream.start(host: launch.host, appVersion: launch.appVersion, gfeVersion: launch.gfeVersion,
-                             codecSupport: launch.codecSupport, sessionURL: launch.sessionURL,
-                             inputKey: launch.inputKey, inputIV: launch.inputIV,
-                             width: launch.width, height: launch.height,
-                             fps: launch.fps, bitrateKbps: launch.bitrateKbps,
-                             allowHEVC: codec == .hevc,
-                             video: { $1 == codec.type && decoder.submit($0, codec: $1) }, terminated: { _ in })
-        }.value
+        try await stream.startLoopback(launch, allowHEVC: codec == .hevc) {
+            $1 == codec.type && decoder.submit($0, codec: $1)
+        }
         defer { stream.stop() }
         let deadline = ContinuousClock.now.advanced(by: .seconds(4))
         while decoder.latest == nil, ContinuousClock.now < deadline {

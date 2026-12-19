@@ -1,8 +1,10 @@
 import CDaylightHost
 import DaylightHosts
+import DaylightStream
 import Network
 import XCTest
 import os
+@testable import DaylightDesktop
 @testable import DaylightHosting
 @testable import DaylightPairing
 
@@ -123,6 +125,130 @@ final class HostNetworkTests: XCTestCase {
         }
     }
 
+    private func play(_ launch: StreamLaunch) async throws -> StreamSession {
+        let stream = StreamSession()
+        let decoder = VideoDecoder()
+        try await stream.startLoopback(launch) { decoder.submit($0, codec: $1) }
+        let limit = ContinuousClock.now + .seconds(4)
+        do {
+            while decoder.latest == nil, ContinuousClock.now < limit {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            _ = try XCTUnwrap(decoder.latest)
+            return stream
+        } catch {
+            stream.stop()
+            throw error
+        }
+    }
+
+    private func expectRetired(_ listener: NWListener, within duration: Duration = .seconds(2)) async throws {
+        let deadline = ContinuousClock.now + duration
+        while listener.state != .cancelled, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(listener.state, .cancelled)
+    }
+
+    func testSharingListenerOnlyExistsForAnOutstandingTicket() async throws {
+        let runtime = try XCTUnwrap(HostRuntime(store: nil, now: { .now }))
+        defer { runtime.stop() }
+        let bindings = OSAllocatedUnfairLock(initialState: [NWListener]())
+        let run = try await runtime.listen(name: "Studio", streaming: true, sharing: true) { role, parameters in
+            let listener = try NWListener(using: parameters)
+            if role == .sharing { bindings.withLock { $0.append(listener) } }
+            return listener
+        }
+        XCTAssertTrue(bindings.withLock { $0.isEmpty })
+        let client = SunshineSessionClient(store: IsolatedPairings())
+        let endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))
+        try await client.pair(id: run.id, endpoint: endpoint) { pin in
+            do { try run.approve(pin) } catch { XCTFail("Local approval failed") }
+        }
+        let peer = try XCTUnwrap(run.pairedCertificates().first)
+        for grants: SharingPermissions in [[], [.sendText]] {
+            try run.authorize(peer, .synthetic, grants)
+            let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                                        height: 720, fps: 60, bitrateKbps: 15_000)
+            let stream = try await play(launch)
+            XCTAssertTrue(bindings.withLock { $0.isEmpty })
+            if grants.isEmpty {
+                do {
+                    _ = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+                    XCTFail("Received a ticket without local grants")
+                } catch { XCTAssertEqual(error as? SessionError, .unauthorized) }
+                XCTAssertTrue(bindings.withLock { $0.isEmpty })
+                stream.stop()
+                let limit = ContinuousClock.now + .seconds(3)
+                while runtime.status == DL_HOST_IN_SESSION, ContinuousClock.now < limit {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                XCTAssertEqual(runtime.status, UInt8(DL_HOST_AVAILABLE))
+                continue
+            }
+            defer { stream.stop() }
+            _ = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+            let original = try XCTUnwrap(bindings.withLock { $0.last })
+            XCTAssertEqual(original.state, .ready)
+            let ticket = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+            let current = try XCTUnwrap(bindings.withLock { $0.last })
+            XCTAssertFalse(current === original)
+            try await expectRetired(original)
+            XCTAssertEqual(current.state, .ready)
+            let remote = try await SharingSession.connect(ticket, grants: [.receiveText])
+            defer { remote.stop() }
+            try await expectRetired(current)
+            XCTAssertEqual(remote.permissions, [.receiveText])
+            XCTAssertEqual(run.sharing()?.permissions, [.sendText])
+            XCTAssertEqual(runtime.status, UInt8(DL_HOST_IN_SESSION))
+        }
+    }
+
+    func testFailedBindAndUnusedTicketLeaveTheStreamAvailableForSharing() async throws {
+        let runtime = try XCTUnwrap(HostRuntime(store: nil, now: { .now }))
+        defer { runtime.stop() }
+        let failOnce = OSAllocatedUnfairLock(initialState: true)
+        let bound = OSAllocatedUnfairLock<NWListener?>(initialState: nil)
+        let run = try await runtime.listen(name: "Studio", streaming: true, sharing: true) { role, parameters in
+            if role == .sharing, failOnce.withLock({ flag in
+                defer { flag = false }
+                return flag
+            }) { throw POSIXError(.EADDRINUSE) }
+            let listener = try NWListener(using: parameters)
+            if role == .sharing { bound.withLock { $0 = listener } }
+            return listener
+        }
+        let endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))
+        let client = SunshineSessionClient(store: IsolatedPairings())
+        try await client.pair(id: run.id, endpoint: endpoint) { pin in
+            do { try run.approve(pin) } catch { XCTFail("Local approval failed") }
+        }
+        let peer = try XCTUnwrap(run.pairedCertificates().first)
+        try run.authorize(peer, .synthetic, [.receiveFiles])
+        let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                                    height: 720, fps: 60, bitrateKbps: 15_000)
+        let stream = try await play(launch)
+        defer { stream.stop() }
+        do {
+            _ = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+            XCTFail("Issued a ticket after failing to create its listener")
+        } catch { XCTAssertEqual(error as? SessionError, .unauthorized) }
+        XCTAssertFalse(failOnce.withLock { $0 })
+        XCTAssertNil(bound.withLock { $0 })
+        let issued = ContinuousClock.now
+        _ = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+        let idle = try XCTUnwrap(bound.withLock { $0 })
+        try await expectRetired(idle, within: .seconds(12))
+        XCTAssertGreaterThanOrEqual(issued.duration(to: .now), .seconds(9))
+        XCTAssertNil(run.sharing())
+        XCTAssertEqual(runtime.status, UInt8(DL_HOST_IN_SESSION))
+        let fresh = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+        let remote = try await SharingSession.connect(fresh, grants: [.sendFiles])
+        defer { remote.stop() }
+        XCTAssertEqual(remote.permissions, [.sendFiles])
+        XCTAssertEqual(run.sharing()?.permissions, [.receiveFiles])
+    }
+
     func testLosingAnyListenerEndsTheLaunchAndAllowsAFreshStart() async throws {
         let store = HostIdentityStore(storage: MemoryHostIdentityStorage())
         let runtime = try XCTUnwrap(HostRuntime(store: store, now: { .now }))
@@ -144,8 +270,14 @@ final class HostNetworkTests: XCTestCase {
             }
             let peer = try XCTUnwrap(run.pairedCertificates().first)
             try run.authorize(peer, .synthetic, [.sendText, .receiveFiles])
-            _ = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
-                                               height: 720, fps: 60, bitrateKbps: 15_000)
+            let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                                        height: 720, fps: 60, bitrateKbps: 15_000)
+            var stream: StreamSession?
+            defer { stream?.stop() }
+            if channel == .sharing {
+                stream = try await play(launch)
+                _ = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+            }
             XCTAssertEqual(runtime.status, UInt8(DL_HOST_IN_SESSION))
             // Simulate a listener disappearing independently of a normal stop.
             try XCTUnwrap(captured.withLock { $0 }).cancel()

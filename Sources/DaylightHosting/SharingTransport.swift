@@ -63,7 +63,7 @@ final class SharingListener: @unchecked Sendable {
     // Never wait on the owner queue from stop(). The lock guards admission
     // and ownership only. All application callbacks run outside the lock.
     private let lock = NSLock()
-    private enum Phase { case idle, starting(CheckedContinuation<UInt16, Error>), listening, stopped }
+    private enum Phase { case idle, starting((Result<UInt16, Error>) -> Void), listening, stopped }
     private var phase = Phase.idle
     private var pipes: [ObjectIdentifier: SharingPipe] = [:]
 
@@ -76,7 +76,7 @@ final class SharingListener: @unchecked Sendable {
         let tls = SharingTLS.options(queue: queue, verify: verify)
         sec_protocol_options_set_local_identity(tls.securityProtocolOptions, local)
         listener = try network.listener(.sharing, tls: tls)
-        network.configure(listener, ready: { [weak self] in
+        network.configure(listener, retired: { [weak self] in self?.retired ?? true }, ready: { [weak self] in
             self?.ready()
         }, ended: { [weak self] _ in self?.stop() }, accept: { [weak self] connection in
             guard let self else { return connection.cancel() }
@@ -86,32 +86,46 @@ final class SharingListener: @unchecked Sendable {
 
     deinit { stop() }
 
+    private var retired: Bool {
+        lock.withLock {
+            if case .stopped = phase { return true }
+            return false
+        }
+    }
+
     func start() async throws -> UInt16 {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                let started = lock.withLock {
-                    guard case .idle = phase else { return false }
-                    phase = .starting(continuation)
-                    listener.start(queue: queue)
-                    return true
-                }
-                guard started else { return continuation.resume(throwing: SharingTransportError.unavailable) }
-                queue.asyncAfter(deadline: .now() + 5) { [weak self] in
-                    guard let self, case .starting = self.lock.withLock({ self.phase }) else { return }
-                    self.stop()
-                }
+                start { continuation.resume(with: $0) }
             }
         } onCancel: { self.stop() }
     }
 
+    /// Resolve on the same queue as ticket creation, cancellation and TLS.
+    func start(completion: @escaping (Result<UInt16, Error>) -> Void) {
+        let started = lock.withLock {
+            guard case .idle = phase else { return false }
+            phase = .starting(completion)
+            listener.start(queue: queue)
+            return true
+        }
+        guard started else {
+            return queue.async { completion(.failure(SharingTransportError.unavailable)) }
+        }
+        queue.asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard let self, case .starting = self.lock.withLock({ self.phase }) else { return }
+            self.stop()
+        }
+    }
+
     private func ready() {
         guard let port = listener.port?.rawValue, port != 0 else { return stop() }
-        let continuation = lock.withLock { () -> CheckedContinuation<UInt16, Error>? in
+        let completion = lock.withLock { () -> ((Result<UInt16, Error>) -> Void)? in
             guard case .starting(let pending) = phase else { return nil }
             phase = .listening
             return pending
         }
-        continuation?.resume(returning: port)
+        completion?(.success(port))
     }
 
     private func admit(_ connection: NWConnection) {
@@ -136,7 +150,9 @@ final class SharingListener: @unchecked Sendable {
         })
     }
 
-    func stop() {
+    /// On a successful binding, the session takes ownership of its pipe.
+    /// Retire the listening socket and every other pending connection.
+    func stop(keeping active: SharingPipe? = nil) {
         let closing = lock.withLock { () -> (Phase, [SharingPipe]) in
             defer {
                 phase = .stopped
@@ -146,8 +162,10 @@ final class SharingListener: @unchecked Sendable {
         }
         if case .stopped = closing.0 { return }
         listener.cancel()
-        for pipe in closing.1 { pipe.stop() }
-        if case .starting(let pending) = closing.0 { pending.resume(throwing: CancellationError()) }
+        for pipe in closing.1 where pipe !== active { pipe.stop() }
+        if case .starting(let pending) = closing.0 {
+            queue.async { pending(.failure(CancellationError())) }
+        }
     }
 }
 

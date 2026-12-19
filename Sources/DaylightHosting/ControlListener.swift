@@ -16,7 +16,8 @@ final class ControlListener: @unchecked Sendable {
 
     init(queue: DispatchQueue, network: HostNetwork = .init(), identity: SecIdentity?, verify: @escaping (Data) -> Bool,
          requestTimeout: DispatchTimeInterval = .seconds(5),
-         pendingPIN: (([String: String]) -> Pending?)? = nil, handle: @escaping Handler) throws {
+         pendingPIN: (([String: String]) -> Pending?)? = nil,
+         pendingShare: ((Data, String?) -> Pending?)? = nil, handle: @escaping Handler) throws {
         let secure = identity != nil
         var tls: NWProtocolTLS.Options?
         if let identity {
@@ -47,9 +48,7 @@ final class ControlListener: @unchecked Sendable {
                     guard let request = try buffer.append(data) else { return nil }
                     if !secure, request.path == "/pair", request.query["phrase"] == "getservercert",
                        let pending = pendingPIN?(request.query) {
-                        return .deferred(start: { complete in
-                            pending.start { body in complete(try? Self.reply(body)) }
-                        }, cancel: pending.cancel)
+                        return Self.deferred(pending)
                     }
                     var peer: Data?
                     if secure {
@@ -57,6 +56,10 @@ final class ControlListener: @unchecked Sendable {
                             throw Failure.identity
                         }
                         peer = der
+                        if request.path == "/daylight-share",
+                           let pending = pendingShare?(der, request.query["version"]) {
+                            return Self.deferred(pending)
+                        }
                     }
                     return .immediate(try Self.reply(handle(request.path, request.query, peer)))
                 } catch let error as Failure {
@@ -70,6 +73,12 @@ final class ControlListener: @unchecked Sendable {
 
     func start() async throws -> UInt16 { try await listener.start() }
     func stop() { listener.stop() }
+
+    private static func deferred(_ pending: Pending) -> HostRequestListener.Reply {
+        .deferred(start: { complete in
+            pending.start { body in complete(try? Self.reply(body)) }
+        }, cancel: pending.cancel)
+    }
 
     private static func reply(_ body: String) throws -> Data {
         guard body.utf8.count <= 1024 * 1024 else { throw Failure.oversized }

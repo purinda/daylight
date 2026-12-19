@@ -649,3 +649,23 @@ per run. Next close the gap between the documented sharing lifetime and
 the actual listener. Enabling sharing currently opens its TLS port at host
 startup, even before there are grants. The gate already denies tickets
 until the approved desktop is sending pictures.
+
+## 02:15 AEDT · Sharing ports exist only for outstanding tickets
+
+Reproduced the sharing port opening at host startup and remaining open
+with no local grants and after a successful binding. Ticket denial already
+worked. I assumed an idle host and a streaming-only client should expose
+no sharing port, and each ticket should expire ten seconds after its
+port becomes ready. The verified HTTPS request now waits for its own
+listener without blocking other control traffic. A replacement retires
+the old ticket. Successful negotiation keeps just the authenticated pipe.
+
+All 30 focused tests passed in debug and release without warnings. They
+observed the real listener states on loopback, including expiry without a
+connection, replacement and a bound session that kept its grants after
+the port closed. Simulated creation failure allowed another request.
+Unexpected loss of a required listener still stopped the host. The new
+tests use the same controller startup as video and live sharing tests.
+
+Next isolate an unanswered file offer. The existing timeout closes the
+whole sharing channel and can interrupt clipboard and the opposite file.

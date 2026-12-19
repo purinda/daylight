@@ -40,10 +40,14 @@ struct HostNetwork: Sendable {
         return try make(channel, parameters)
     }
 
-    func configure(_ listener: NWListener, ready: @escaping @Sendable () -> Void,
+    func configure(_ listener: NWListener, retired: @escaping @Sendable () -> Bool = { false },
+                   ready: @escaping @Sendable () -> Void,
                    ended: @escaping @Sendable (Error) -> Void,
                    accept: @escaping @Sendable (NWConnection) -> Void) {
         listener.stateUpdateHandler = { [failed] state in
+            // A single-use sharing listener retires during a live run.
+            // Losing a listener still in use must end the run.
+            guard !retired() else { return }
             switch state {
             case .ready: ready()
             case .failed(let error), .waiting(let error):
@@ -56,7 +60,7 @@ struct HostNetwork: Sendable {
             }
         }
         listener.newConnectionHandler = { [route, failed] connection in
-            guard route.permits(connection.endpoint) else { return connection.cancel() }
+            guard !retired(), route.permits(connection.endpoint) else { return connection.cancel() }
             guard route.available else {
                 connection.cancel()
                 return failed()

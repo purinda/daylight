@@ -5,38 +5,38 @@ import Foundation
 /// Confined to the host control queue. Only a controller that has completed
 /// the encrypted stream startup can request an additional TLS connection.
 final class SharingGate {
-    private struct Ticket {
-        let token: Data
-        let deadline: ContinuousClock.Instant
+    private static let denied = #"<root status_code="401"/>"#
+
+    private final class Ticket {
+        let token = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        var deadline: ContinuousClock.Instant?
+        var listener: SharingListener?
+        var reply: ((String) -> Void)?
+
+        func complete(_ body: String) {
+            let completion = reply
+            reply = nil
+            completion?(body)
+        }
     }
 
     private let queue: DispatchQueue
     private let now: HostRuntime.Clock
     private let host: OpaquePointer
+    private let network: HostNetwork
+    private let pairing: HostPairing
     private var grants: SharingPermissions = []
-    private var listener: SharingListener?
-    private var port: UInt16?
     private var owner: Data?
     private var ticket: Ticket?
     private(set) var session: SharingSession?
 
     init(queue: DispatchQueue, network: HostNetwork, host: OpaquePointer, pairing: HostPairing,
-         now: @escaping HostRuntime.Clock) throws {
+         now: @escaping HostRuntime.Clock) {
         self.now = now
         self.queue = queue
         self.host = host
-        listener = try SharingListener(queue: queue, network: network, identity: pairing.identity, verify: { [weak self] der in
-            self?.owner == der && pairing.isTrusted(der)
-        }, accept: { [weak self] der, pipe in
-            guard let self else { return pipe.stop() }
-            self.accept(der, pipe: pipe)
-        })
-    }
-
-    func start() async throws {
-        guard let listener else { throw SharingFailure.denied }
-        let bound = try await listener.start()
-        queue.sync { port = bound }
+        self.network = network
+        self.pairing = pairing
     }
 
     func activate(owner: Data, grants: SharingPermissions) {
@@ -46,31 +46,80 @@ final class SharingGate {
         self.owner = owner
     }
 
-    func issue(for der: Data, version: String?) -> String {
+    /// Wait for an ephemeral listener without blocking other control requests.
+    /// No socket is opened until a verified owner asks for sharing.
+    func request(for der: Data, version: String?) -> ControlListener.Pending? {
         dispatchPrecondition(condition: .onQueue(queue))
-        guard owner == der, version == "1", let port, session == nil else {
-            return #"<root status_code="401"/>"#
-        }
-        let token = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
-        ticket = Ticket(token: token, deadline: now().advanced(by: .seconds(10)))
-        return "<root status_code=\"200\"><version>1</version><port>\(port)</port>"
-            + "<binding>\(token.base64EncodedString())</binding></root>"
+        guard version == "1", owner == der, pairing.isTrusted(der), session == nil,
+              !grants.isEmpty, ticket?.reply == nil else { return nil }
+        let next = Ticket()
+        return ControlListener.Pending(start: { [weak self] complete in
+            guard let self, self.owner == der, self.session == nil else { return complete(Self.denied) }
+            if let old = self.ticket { self.retire(old) }
+            self.ticket = next
+            next.reply = complete
+            self.open(next)
+        }, cancel: { [weak self] in self?.retire(next) })
     }
 
-    private func accept(_ der: Data, pipe: SharingPipe) {
-        guard der == owner, ticket != nil, session == nil else { return pipe.stop() }
+    private func open(_ current: Ticket) {
+        do {
+            let listener = try SharingListener(queue: queue, network: network, identity: pairing.identity,
+                                             verify: { [weak self, weak current] der in
+                guard let self, let current else { return false }
+                return self.permits(der, for: current)
+            }, accept: { [weak self, weak current] der, pipe in
+                guard let self, let current else { return pipe.stop() }
+                self.accept(der, ticket: current, pipe: pipe)
+            })
+            current.listener = listener
+            listener.start { [weak self, weak current] result in
+                guard let self, let current, self.ticket === current else { return }
+                guard case .success(let port) = result, self.network.route.available
+                else { return self.retire(current) }
+                self.issue(current, port: port)
+            }
+        } catch {
+            retire(current)
+        }
+    }
+
+    private func issue(_ current: Ticket, port: UInt16) {
+        current.deadline = now().advanced(by: .seconds(10))
+        queue.asyncAfter(deadline: .now() + 10) { [weak self, weak current] in
+            if let current { self?.retire(current) }
+        }
+        current.complete("<root status_code=\"200\"><version>1</version><port>\(port)</port>"
+                         + "<binding>\(current.token.base64EncodedString())</binding></root>")
+    }
+
+    private func permits(_ der: Data, for current: Ticket) -> Bool {
+        guard ticket === current, let deadline = current.deadline, now() < deadline else { return false }
+        return der == owner && session == nil && pairing.isTrusted(der)
+    }
+
+    private func retire(_ current: Ticket, keeping pipe: SharingPipe? = nil) {
+        guard ticket === current else { return }
+        ticket = nil
+        current.listener?.stop(keeping: pipe)
+        current.listener = nil
+        current.complete(Self.denied)
+    }
+
+    private func accept(_ der: Data, ticket current: Ticket, pipe: SharingPipe) {
+        guard permits(der, for: current) else { return pipe.stop() }
         queue.asyncAfter(deadline: .now() + 5) { [weak self, weak pipe] in
             if let pipe, self?.session?.pipe !== pipe { pipe.stop() }
         }
-        pipe.receive { [weak self, weak pipe] hello in
+        pipe.receive { [weak self, weak pipe, weak current] hello in
             guard let pipe else { return }
-            guard let self, self.owner == der, self.session == nil, let ticket = self.ticket,
-                  self.now() < ticket.deadline, let hello, hello.count == 34,
+            guard let self, let current, self.permits(der, for: current),
+                  let hello, hello.count == 34,
                   hello.first == 1, let remote = hello.dropFirst().first,
-                  ticket.token.withUnsafeBytes({ expected in
+                  current.token.withUnsafeBytes({ expected in
                       hello.suffix(32).withUnsafeBytes { timingsafe_bcmp(expected.baseAddress!, $0.baseAddress!, 32) == 0 }
                   }) else { return pipe.stop() }
-            self.ticket = nil
+            self.retire(current, keeping: pipe)
             do {
                 let engine = try SharingProtocol(host: self.host, fingerprint: Array(SHA256.hash(data: der)),
                                                  local: self.grants, remote: remote)
@@ -86,14 +135,9 @@ final class SharingGate {
     func invalidate() {
         owner = nil
         grants = []
-        ticket = nil
+        if let ticket { retire(ticket) }
         session?.close()
         session = nil
-    }
-
-    func stop() {
-        invalidate()
-        listener?.stop()
     }
 }
 

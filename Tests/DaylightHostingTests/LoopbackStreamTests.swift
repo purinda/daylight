@@ -477,18 +477,11 @@ final class LoopbackStreamTests: XCTestCase {
         let stream = StreamSession()
         let received = OSAllocatedUnfairLock(initialState: Set<CMVideoCodecType>())
         defer { decoder.shutdown() }
-        try await Task.detached {
-            try stream.start(host: launch.host, appVersion: launch.appVersion, gfeVersion: launch.gfeVersion,
-                             codecSupport: launch.codecSupport, sessionURL: launch.sessionURL,
-                             inputKey: launch.inputKey, inputIV: launch.inputIV,
-                             width: launch.width, height: launch.height,
-                             fps: launch.fps, bitrateKbps: launch.bitrateKbps,
-                             allowHEVC: allowHEVC, video: { data, codec in
-                                 received.withLock { _ = $0.insert(codec) }
-                                 observe(data, codec)
-                                 return decoder.submit(data, codec: codec)
-                             }, terminated: { _ in })
-        }.value
+        try await stream.startLoopback(launch, allowHEVC: allowHEVC) { data, codec in
+            received.withLock { _ = $0.insert(codec) }
+            observe(data, codec)
+            return decoder.submit(data, codec: codec)
+        }
         defer { stream.stop() }
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         while (decoder.latest?.number ?? 0) < 10, ContinuousClock.now < deadline {
