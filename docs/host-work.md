@@ -906,3 +906,48 @@ check and no invalid packets or failed recoveries. Capture stopped once
 and the test decoder was released. All 17 focused tests passed in debug
 and release plus four extra release runs per stereo case. Actual system
 capture, physical speaker playback and listening quality remain untested.
+
+## 03:18 AEDT · Extended release checks
+
+Two 30-second samples per codec used a synthetic moving desktop, one
+paired host and the real client on the same Mac. Delay runs from the
+source-ready timestamp to observing the decoded frame.
+
+| Codec | Resolution | Measured FPS | Median | p95 |
+| --- | --- | --- | --- | --- |
+| HEVC | 2560 × 1440 | 60.00 | 23.43 ms | 27.12 ms |
+| HEVC | 3840 × 2160 | 59.99 | 24.81 ms | 26.29 ms |
+| H.264 | 2560 × 1440 | 59.99 | 11.79 ms | 13.29 ms |
+| H.264 | 3840 × 2160 | 53.86 | 21.14 ms | 22.25 ms |
+
+No gaps before the decoder, missed submissions or failed recoveries were
+observed. Peak thermal state was nominal. H.264 at 4K again fell short of
+60 FPS. These counts cannot distinguish a late source, timer scheduling,
+encoder throughput or backpressure. Capture and physical presentation
+are outside these measurements. No defaults were changed.
+
+The 32-cycle reconnect test passed again in 23.45 seconds. Three more
+64 MiB simultaneous transfers each way during 4K HEVC took 347–351 ms.
+Recorded input p95 stayed below 6.1 ms and clipboard p95 under 2.1 ms.
+
+## 03:24 AEDT · Full verification and unresolved startup errors
+
+Release passed all 411 Swift tests. Debug passed 407 of 411 on the
+first run. Four loopback starts failed after roughly five seconds. The
+codec restriction, stale file approval and idle input tests failed at
+lookup. Native input failed while pairing. XCTest printed the POSIX type
+without a numeric code. All four passed together on immediate debug
+retest. A separate debug run of all 18 loopback stream tests also passed.
+This remains intermittent. No timeout, retry or assertion changed.
+
+Rust formatting, Clippy, all 68 Rust tests per configuration, strict C11,
+18 Linux tests and the local arm64 single-executable release bundle checks
+passed. Signature, plist, dependency notices and system linkage were
+verified. No installation, publication, live capture, real input posting,
+public listener or shared clipboard was involved.
+
+Next extend sanitized network diagnostics to every loopback setup and
+launch. The current helper only covers live sharing and the repeated
+reconnect case. Reproduce the intermittent network error with
+the numeric code before deciding on any transport change. Also exercise
+disconnect during capture startup, before a first frame or sharing grant.
