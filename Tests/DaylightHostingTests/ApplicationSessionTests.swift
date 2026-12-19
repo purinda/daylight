@@ -1,5 +1,6 @@
 import AppKit
 import CoreMedia
+import DaylightClipboard
 import DaylightHosts
 import XCTest
 import os
@@ -61,6 +62,110 @@ private final class ApplicationSurface: SessionSurface {
 
 @MainActor
 final class ApplicationSessionTests: LoopbackTestCase {
+    func testSharingCanRetryAnUnavailableInvitationAndCancelWhileWaiting() async throws {
+        let sharing = ClientSharing()
+        var requests = 0
+        sharing.start {
+            requests += 1
+            if requests == 1 { throw SessionError.timedOut }
+            try await Task.sleep(for: .seconds(10))
+            XCTFail("A cancelled ticket request should not finish")
+            return nil
+        }
+        try await waitUntil { sharing.state == .unavailable }
+        XCTAssertFalse(sharing.canSend)
+        XCTAssertFalse(sharing.canReceive)
+        sharing.retry()
+        sharing.retry()
+        try await waitUntil { requests == 2 }
+        sharing.stop()
+        await sharing.drain()
+        sharing.retry()
+        XCTAssertEqual(requests, 2)
+        XCTAssertEqual(sharing.state, .ended)
+    }
+
+    func testAutomaticSharingOnRealAppStreamWithPrivateClipboardsAndDownloads() async throws {
+        let fixture = try HostPanelFixture()
+        let root = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+        let local = root.appending(component: "Client"), remote = root.appending(component: "Host")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for directory in [local, remote] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let host = await fixture.makeModel(downloads: remote)
+        defer { host.stop() }
+        host.peer = ""
+        host.start()
+        try await fixture.wait { host.hosting }
+        let (client, endpoint) = try await fixture.pair(host)
+        let info = try await SunshineClient().serverInfo(at: endpoint)
+        let computer = try SavedComputer(info: info, endpoint: endpoint)
+        let workspace = NotificationCenter()
+        let app = SessionModel(client: ApplicationClient(client: client), workspace: workspace,
+                               makeSurface: { ApplicationSurface() })
+        app.makeSharing = {
+            ClientSharing(model: HostSharingModel(board: SharingPasteboard(board), downloads: local))
+        }
+        defer { app.disconnect() }
+        await app.refreshPairing(for: computer)
+        let all: SharingPermissions = [.sendText, .receiveText, .sendFiles, .receiveFiles]
+        let device = try XCTUnwrap(host.selectedDevice)
+        let localBoard = SharingPasteboard(board), remoteBoard = SharingPasteboard(fixture.clipboard)
+        for grants: SharingPermissions in [all, [.receiveText], []] {
+            let initial = try localBoard.write("Existing client text", ifUnchanged: localBoard.changeCount)
+            let previous = try remoteBoard.write("Existing host text", ifUnchanged: remoteBoard.changeCount)
+            host.beginApproval()
+            host.allow(device, access: HostAccess(sharing: grants))
+            try await fixture.wait { host.session != nil }
+            app.connect(computer, displayPixels: CGSize(width: 1920, height: 1080))
+            await app.operation?.value
+            XCTAssertNil(app.failure)
+            let sharing = try XCTUnwrap(app.sharing)
+            try await fixture.wait { sharing.state != .connecting && host.sharing.permissions == grants }
+            XCTAssertEqual(app.phase, .playing)
+            XCTAssertEqual(sharing.state, grants.isEmpty ? .denied : .connected)
+            XCTAssertEqual(localBoard.changeCount, initial)
+            XCTAssertEqual(remoteBoard.changeCount, previous)
+            if grants == all {
+                let clientChange = try localBoard.write("Mac → Mac ☀️", ifUnchanged: initial)
+                try await fixture.wait { fixture.clipboard.string(forType: .string) == "Mac → Mac ☀️" }
+                let hostChange = try remoteBoard.write("Return\ntext", ifUnchanged: remoteBoard.changeCount)
+                try await fixture.wait { board.string(forType: .string) == "Return\ntext" }
+                XCTAssertNotEqual(localBoard.changeCount, clientChange)
+                XCTAssertTrue(localBoard.isRemoteCopy)
+                for (sender, recipient, from, to) in [(sharing.model, host.sharing, local, remote),
+                                                       (host.sharing, sharing.model, remote, local)] {
+                    let source = from.appending(component: "Sample.txt")
+                    let content = Data("File from \(from.lastPathComponent)".utf8)
+                    try content.write(to: source)
+                    sender.sendFile(source)
+                    try await fixture.wait { recipient.incoming?.state == .saved && sender.outgoing?.state == .sent }
+                    XCTAssertEqual(try Data(contentsOf: to.appending(path: "Daylight/Sample.txt")), content)
+                }
+                XCTAssertEqual(remoteBoard.changeCount, hostChange)
+                sharing.stop()
+                try await fixture.wait { host.sharing.permissions.isEmpty }
+            } else if !grants.isEmpty {
+                XCTAssertEqual(sharing.model.permissions, [.sendText])
+                XCTAssertTrue(sharing.canSend)
+                XCTAssertFalse(sharing.canReceive)
+                XCTAssertFalse(sharing.model.canSendFile)
+                workspace.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+                XCTAssertEqual(sharing.state, .ended)
+                XCTAssertTrue(sharing.model.permissions.isEmpty)
+            }
+            XCTAssertEqual(app.phase, .playing)
+            app.disconnect()
+            await app.operation?.value
+            XCTAssertNil(app.sharing)
+            try await fixture.wait { host.session == nil }
+        }
+    }
+
     func testPairAndRequestSharingOnDemandAcrossTwoAppConnections() async throws {
         try await exercise(.none)
     }
@@ -105,6 +210,8 @@ final class ApplicationSessionTests: LoopbackTestCase {
             return reply
         }
         let model = SessionModel(client: ApplicationClient(client: client), makeSurface: { ApplicationSurface() })
+        // Exercise the low-level ticket API without the normal automatic consumer.
+        model.makeSharing = { nil }
         defer { model.disconnect() }
         model.pair(computer)
         try await waitUntil { model.pin != nil && run.pendingPairing() != nil }

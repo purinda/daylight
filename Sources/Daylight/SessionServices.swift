@@ -50,8 +50,8 @@ extension SunshineSessionClient: HostSessions {
             id: computer.id, endpoint: computer.endpoint, width: mode.width, height: mode.height,
             fps: mode.fps, bitrateKbps: mode.bitrateKbps
         )
-        // Keep only the verified request context for a later explicit
-        // invitation. The media URL, input key and IV stay in start.
+        // Keep only the verified request context for the sharing channel.
+        // The media URL, input key and IV stay in start.
         let invite: PreparedStream.Invite?
         if let request = launch.sharingRequest {
             invite = { try await self.sharingInvitation(for: request) }

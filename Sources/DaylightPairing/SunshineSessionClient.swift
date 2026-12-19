@@ -219,6 +219,10 @@ private extension ClientCredentials {
 /// Single-use credentials obtained only after verifying the paired Mac.
 /// Keep these out of preferences, URLs and diagnostics.
 package struct SharingInvitation: @unchecked Sendable {
+    package static func wasDenied(_ error: Error) -> Bool {
+        (error as? SessionError) == .unauthorized
+    }
+
     package let address: DaylightIPv4
     package let port: UInt16
     package let binding: Data

@@ -1,6 +1,9 @@
 import AppKit
 import Combine
 import DaylightDesktop
+#if arch(arm64)
+import DaylightHosting
+#endif
 import DaylightPairing
 import DaylightStream
 import Foundation
@@ -61,6 +64,10 @@ final class SessionModel: ObservableObject {
     private var playingMode: DesktopMode?
     private var invite: PreparedStream.Invite?
     private var invitationTask: Task<SharingInvitation, Error>?
+#if arch(arm64)
+    @Published private(set) var sharing: ClientSharing?
+    var makeSharing: @MainActor () -> ClientSharing? = { ClientSharing() }
+#endif
     private var powerEvents: AnyCancellable?
     private var statusRequest: UUID?
     private var attempt: UUID?
@@ -102,6 +109,9 @@ final class SessionModel: ObservableObject {
                 } else if self.phase == .playing {
                     self.releaseInput()
                     self.stopClipboard()
+#if arch(arm64)
+                    self.sharing?.stop()
+#endif
                 }
             }
         }
@@ -225,6 +235,23 @@ final class SessionModel: ObservableObject {
                 phase = .playing
                 operation = nil
                 captureInput()
+#if arch(arm64)
+                if invite != nil, let sharing = makeSharing() {
+                    self.sharing = sharing
+                    sharing.start { [weak self] in
+                        // A successful launch can precede video. The host only
+                        // accepts tickets once the stream is actually running.
+                        let deadline = ContinuousClock.now + .seconds(8)
+                        while let self, self.attempt == id, self.phase == .playing,
+                              self.surface?.frameSize == .zero {
+                            guard ContinuousClock.now < deadline else { return nil }
+                            try await Task.sleep(for: .milliseconds(50))
+                        }
+                        guard let self, self.attempt == id else { return nil }
+                        return try await self.sharingInvitation()
+                    }
+                }
+#endif
             }
         }
     }
@@ -249,8 +276,7 @@ final class SessionModel: ObservableObject {
         }
     }
 
-    /// A caller must explicitly request an invitation, then separately
-    /// choose grants. Streaming alone never starts the sharing channel.
+    /// Bind a single outstanding request to the current authenticated launch.
     func sharingInvitation() async throws -> SharingInvitation? {
         guard phase == .playing, let id = attempt, let invite, invitationTask == nil else { return nil }
         try Task.checkCancellation()
@@ -400,6 +426,9 @@ final class SessionModel: ObservableObject {
             if interrupt { control?.interrupt() }
         case .playing:
             phase = .stopping
+#if arch(arm64)
+            sharing?.stop()
+#endif
             invitationTask?.cancel()
             releaseInput()
             stopClipboard()
@@ -426,6 +455,9 @@ final class SessionModel: ObservableObject {
         // The pairing client serializes requests. Drain a cancelled
         // invitation before making the next connection available.
         if let invitationTask { _ = await invitationTask.result }
+#if arch(arm64)
+        await sharing?.drain()
+#endif
         finish()
     }
 
@@ -443,6 +475,9 @@ final class SessionModel: ObservableObject {
         attempt = nil
         playingMode = nil
         invite = nil
+#if arch(arm64)
+        sharing = nil
+#endif
         invitationTask = nil
         surface?.onReleaseInput = nil
         surface?.onClipboardShortcut = nil

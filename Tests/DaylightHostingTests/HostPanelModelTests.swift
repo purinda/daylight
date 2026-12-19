@@ -31,7 +31,7 @@ final class HostPanelFixture {
                                          now: { [clock] in clock.withLock { $0 } }))
     }
 
-    func makeModel() async -> HostPanelModel {
+    func makeModel(downloads: URL = .downloadsDirectory) async -> HostPanelModel {
         let source = HostConfigurationSource(networks: { [self] in
             AsyncStream { $0.yield(networks); $0.finish() }
         }, displays: { self.displays }, screenAccess: { self.screenAccess }, inputAccess: { false },
@@ -40,7 +40,7 @@ final class HostPanelFixture {
             openSettings: { self.opened = $0; return true })
         let model = HostPanelModel(host: host, configuration: source, identity: HostIdentityStore(storage: storage),
                                    name: "Harbor", hostname: "harbor.local",
-                                   sharing: HostSharingModel(board: SharingPasteboard(clipboard))) { display, access, _ in
+                                   sharing: HostSharingModel(board: SharingPasteboard(clipboard), downloads: downloads)) { display, access, _ in
             self.granted = (display, access)
             return .synthetic
         }

@@ -161,7 +161,7 @@ struct HostSheet: View {
             grant("Clipboard", "list.clipboard", .sendText, .receiveText)
             grant("Files", "folder", .sendFiles, .receiveFiles)
         }
-        Text("Each transfer needs confirmation. No clipboard history is shared.")
+        Text("Newly copied text syncs automatically. Incoming files save to Downloads/Daylight and stay closed.")
             .foregroundStyle(Color.hostDetail).font(.callout)
         if let issue = model.issue {
             Label(issue, systemImage: "exclamationmark.circle").foregroundStyle(.red)
