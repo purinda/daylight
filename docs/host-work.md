@@ -1281,3 +1281,27 @@ This only assesses the specified luminance transitions after decoding.
 Real capture scaling, colour, UI rendering and other machines still
 need separate verification. Thirteen related tests passed per build,
 then both text checks passed again with a fresh source per codec.
+
+## 04:54 AEDT · Verification after source port recovery
+
+The complete debug and release checks passed on their first run with
+these changes. Each configuration passed 68 Rust and 439 Swift tests,
+including 173 host tests. Formatting, Clippy, strict C11 and all 18 Linux
+helper tests passed. Verified the locally built arm64 app signature,
+property list, dependency notices, system linkage and single executable.
+It remains uninstalled with hosting off.
+
+The release client then completed 32 authenticated reconnect cycles in
+23.60 seconds. Nine additional moving 4K runs, three per codec plus three
+HEVC runs with deliberately occupied ports, each verified 64 MiB in
+both directions, input and both clipboard directions. Elapsed transfers
+were 347–354 ms with no frame number gaps. All per-run p95 samples
+were under 5.9 ms for recorded input and 2.3 ms for clipboard.
+
+No unexpected transport error surfaced in this pass. Continue watching
+for numeric errors across full runs. Next exercise an interrupted control
+connection during resume on an occupied desktop. Verify that an unsent
+request leaves the prior stream intact and a missing response after
+submission never causes a second resume or reuses a sharing decision.
+Physical LAN, real permission prompts, signed Keychain persistence,
+stock Moonlight and the host interface remain outside these fixtures.
