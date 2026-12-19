@@ -66,7 +66,7 @@ final class SharingListener: @unchecked Sendable {
     private var phase = Phase.idle
     private var pipes: [ObjectIdentifier: SharingPipe] = [:]
 
-    init(queue: DispatchQueue, identity: SecIdentity, verify: @escaping (Data) -> Bool,
+    init(queue: DispatchQueue, network: HostNetwork = .init(), identity: SecIdentity, verify: @escaping (Data) -> Bool,
          accept: @escaping (Data, SharingPipe) -> Void) throws {
         self.queue = queue
         self.verify = verify
@@ -74,20 +74,13 @@ final class SharingListener: @unchecked Sendable {
         guard let local = sec_identity_create(identity) else { throw SharingTransportError.identity }
         let tls = SharingTLS.options(queue: queue, verify: verify)
         sec_protocol_options_set_local_identity(tls.securityProtocolOptions, local)
-        let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
-        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
-        listener = try NWListener(using: parameters)
-        listener.stateUpdateHandler = { [weak self] state in
-            switch state {
-            case .ready: self?.ready()
-            case .failed, .waiting, .cancelled: self?.stop()
-            default: break
-            }
-        }
-        listener.newConnectionHandler = { [weak self] connection in
+        listener = try network.listener(.sharing, tls: tls)
+        network.configure(listener, ready: { [weak self] in
+            self?.ready()
+        }, ended: { [weak self] _ in self?.stop() }, accept: { [weak self] connection in
             guard let self else { return connection.cancel() }
             self.admit(connection)
-        }
+        })
     }
 
     deinit { stop() }

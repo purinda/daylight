@@ -24,9 +24,10 @@ final class RTSPListener: @unchecked Sendable {
     private let listener: LoopbackListener
     private let run = Run()
 
-    init(queue: DispatchQueue) throws {
+    init(queue: DispatchQueue, network: HostNetwork = .init()) throws {
         self.queue = queue
-        listener = try LoopbackListener(queue: queue, maximumBytes: RTSPRecord.limit) { [weak run] in
+        listener = try LoopbackListener(queue: queue, network: network, channel: .rtsp,
+                                        maximumBytes: RTSPRecord.limit) { [weak run] in
             guard let handshake = run?.handshake else { return nil }
             let record = RTSPRecord()
             return { [weak run, weak handshake] bytes, _ in

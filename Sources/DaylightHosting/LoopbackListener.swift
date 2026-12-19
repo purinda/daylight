@@ -42,27 +42,20 @@ final class LoopbackListener: @unchecked Sendable {
     private var pending: Pending?
     private typealias Drained = (connections: [NWConnection], pending: Pending?)
 
-    init(queue: DispatchQueue, tls: NWProtocolTLS.Options? = nil, maximumBytes: Int,
+    init(queue: DispatchQueue, network: HostNetwork, channel: HostNetwork.Channel,
+         tls: NWProtocolTLS.Options? = nil, maximumBytes: Int,
          requestTimeout: DispatchTimeInterval = .seconds(5), makeReader: @escaping () -> Read?) throws {
         self.queue = queue
         self.maximumBytes = maximumBytes
         self.requestTimeout = requestTimeout
         self.makeReader = makeReader
-        let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
-        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
-        listener = try NWListener(using: parameters)
-        listener.stateUpdateHandler = { [weak self] state in
-            switch state {
-            case .ready: self?.ready()
-            case .failed(let error), .waiting(let error): self?.close(error)
-            case .cancelled: self?.stop()
-            default: break
-            }
-        }
-        listener.newConnectionHandler = { [weak self] connection in
+        listener = try network.listener(channel, tls: tls)
+        network.configure(listener, ready: { [weak self] in
+            self?.ready()
+        }, ended: { [weak self] error in self?.close(error) }, accept: { [weak self] connection in
             guard let self else { return connection.cancel() }
             self.accept(connection)
-        }
+        })
     }
 
     deinit { stop() }

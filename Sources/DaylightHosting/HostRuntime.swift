@@ -50,16 +50,17 @@ final class HostRuntime: @unchecked Sendable {
         var transport: HostedStream?
         var waitingForPlay = false
 
-        init(queue: DispatchQueue, generation: UUID, pairing: HostPairing, now: @escaping Clock,
+        init(queue: DispatchQueue, network: HostNetwork, generation: UUID, pairing: HostPairing, now: @escaping Clock,
              streaming: Bool, host: OpaquePointer, sharingEnabled: Bool,
              handle: @escaping ControlListener.Handler) throws {
             self.generation = generation
             self.pairing = pairing
-            sharing = sharingEnabled ? try SharingGate(queue: queue, host: host, pairing: pairing, now: now) : nil
-            rtsp = streaming ? try RTSPListener(queue: queue) : nil
-            https = try ControlListener(queue: queue, identity: pairing.identity,
+            sharing = sharingEnabled ? try SharingGate(queue: queue, network: network, host: host,
+                                                        pairing: pairing, now: now) : nil
+            rtsp = streaming ? try RTSPListener(queue: queue, network: network) : nil
+            https = try ControlListener(queue: queue, network: network, identity: pairing.identity,
                                         verify: pairing.permitsTLS, handle: handle)
-            http = try ControlListener(queue: queue, identity: nil, verify: { _ in false }, pendingPIN: {
+            http = try ControlListener(queue: queue, network: network, identity: nil, verify: { _ in false }, pendingPIN: {
                 [weak pairing] fields in pairing?.waitForPIN(fields, queue: queue)
             }, handle: handle)
         }
@@ -113,7 +114,8 @@ final class HostRuntime: @unchecked Sendable {
 
     /// The optional stream endpoint belongs to the in-process media adapter.
     /// Without a bound endpoint all launch and resume requests fail closed.
-    func listen(name: String, streaming: Bool, sharing: Bool) async throws -> LoopbackHost {
+    func listen(name: String, streaming: Bool, sharing: Bool,
+                bind: @escaping HostNetwork.Bind = HostNetwork.bind) async throws -> LoopbackHost {
         try Task.checkCancellation()
         guard !name.utf8.contains(0), !sharing || streaming else { throw Failure.invalidConfiguration }
         let generation = UUID()
@@ -126,8 +128,14 @@ final class HostRuntime: @unchecked Sendable {
                 try pairing.revoke(pendingRevocation)
                 self.pendingRevocation = nil
             }
-            let service = try Service(queue: queue, generation: generation, pairing: pairing, now: now,
-                                      streaming: streaming, host: handle, sharingEnabled: sharing) { [weak self] path, fields, peer in
+            let network = HostNetwork(bind: bind) { [weak self] in
+                // Cancellation callbacks can follow stop or an immediate restart.
+                guard let self, self.service?.generation == generation else { return }
+                self.shutdown()
+            }
+            let service = try Service(queue: queue, network: network, generation: generation, pairing: pairing,
+                                      now: now, streaming: streaming, host: handle, sharingEnabled: sharing) {
+                [weak self] path, fields, peer in
                 guard let self, self.service?.generation == generation else { throw CancellationError() }
                 return try self.respond(path: path, fields: fields, peer: peer)
             }

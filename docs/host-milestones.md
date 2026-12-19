@@ -35,6 +35,7 @@ service starts as part of this milestone.
 - [x] Check launch, resume and cancel through the real Daylight client on loopback with the embedded RTSP listener. Reject launch when no endpoint is available.
 - [x] Require one expiring local authorization per paired certificate and launch or resume. Reject reuse by another paired device.
 - [x] Hold one complete pairing request for a local decision, exercise delayed approval, rejection, expiry and stop, and select trusted clients from the host.
+- [x] End the host run if any control, RTSP or sharing listener stops working. Restart without retaining session grants.
 - [ ] Bind an explicitly selected LAN interface and peer across control, RTSP, media and sharing. Withdraw all listeners if that interface fails.
 - [ ] Implement LAN discovery and test pairing approval with the host operator present.
 - [ ] Exercise launch, resume, cancel, an occupied host, a changed certificate and listener teardown on loopback, then on a LAN with Moonlight.

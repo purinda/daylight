@@ -14,7 +14,7 @@ final class ControlListener: @unchecked Sendable {
     private enum Failure: Error { case identity, oversized }
     private let listener: LoopbackListener
 
-    init(queue: DispatchQueue, identity: SecIdentity?, verify: @escaping (Data) -> Bool,
+    init(queue: DispatchQueue, network: HostNetwork = .init(), identity: SecIdentity?, verify: @escaping (Data) -> Bool,
          requestTimeout: DispatchTimeInterval = .seconds(5),
          pendingPIN: (([String: String]) -> Pending?)? = nil, handle: @escaping Handler) throws {
         let secure = identity != nil
@@ -38,7 +38,8 @@ final class ControlListener: @unchecked Sendable {
             tls = options
         }
 
-        listener = try LoopbackListener(queue: queue, tls: tls, maximumBytes: ControlRequestBuffer.limit,
+        listener = try LoopbackListener(queue: queue, network: network, channel: secure ? .https : .http,
+                                        tls: tls, maximumBytes: ControlRequestBuffer.limit,
                                         requestTimeout: requestTimeout) {
             let buffer = ControlRequestBuffer()
             return { data, connection in

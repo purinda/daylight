@@ -20,12 +20,12 @@ final class SharingGate {
     private var ticket: Ticket?
     private(set) var session: SharingSession?
 
-    init(queue: DispatchQueue, host: OpaquePointer, pairing: HostPairing,
+    init(queue: DispatchQueue, network: HostNetwork, host: OpaquePointer, pairing: HostPairing,
          now: @escaping HostRuntime.Clock) throws {
         self.now = now
         self.queue = queue
         self.host = host
-        listener = try SharingListener(queue: queue, identity: pairing.identity, verify: { [weak self] der in
+        listener = try SharingListener(queue: queue, network: network, identity: pairing.identity, verify: { [weak self] der in
             self?.owner == der && pairing.isTrusted(der)
         }, accept: { [weak self] der, pipe in
             guard let self else { return pipe.stop() }

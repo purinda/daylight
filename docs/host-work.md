@@ -245,3 +245,15 @@ A later operator test should cover LAN discovery on the chosen interface,
 a separate Moonlight client, real permissions, persistent Keychain access,
 physical display capture, audio and actual event posting. User-facing
 controls and approval still require the agreed design walkthrough.
+
+## 00:30 AEDT · Listener failure
+
+Previously, losing one listener could leave Rust reporting an available
+or busy host with only some ports working. The control queue now ends
+the entire run on listener failure, waiting or unexpected cancellation.
+It ignores late callbacks after restart. A new loopback test launches
+through the real paired Daylight client, cancels each of the four
+listeners in turn and checks that the old authorization is unusable.
+Each restart uses the same isolated memory store. The focused release
+run passed all 25 tests, including actual encrypted video playback and
+two-way sharing. No system network settings changed.
