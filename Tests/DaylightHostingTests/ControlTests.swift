@@ -1,6 +1,7 @@
 import CDaylightHost
 import Foundation
 import XCTest
+@testable import DaylightHosting
 @testable import DaylightHosts
 @testable import DaylightPairing
 
@@ -35,6 +36,43 @@ final class ControlTests: XCTestCase {
         XCTAssertEqual(info["LocalIP"], "192.168.31.7")
         XCTAssertEqual(info["HttpsPort"], "48001")
         XCTAssertEqual(try fields("/launch")["sessionUrl0"], "rtspenc://192.168.31.7:48002")
+    }
+
+    func testHardwareHEVCOfferIsBoundToOneHostRun() async throws {
+        let detected = await HEVCOffer.probe()
+        let offer = try XCTUnwrap(detected)
+        XCTAssertTrue(offer.parameter.hasPrefix("AAAAAU"))
+        let vps = try XCTUnwrap(Data(base64Encoded: offer.parameter))
+        XCTAssertTrue(vps.starts(with: [0, 0, 0, 1, 64, 1]))
+        XCTAssertGreaterThan(vps.count, 6)
+
+        let handle = try XCTUnwrap(daylight_host_create())
+        defer { daylight_host_destroy(handle) }
+        let bytes = [UInt8](repeating: 1, count: 16)
+        func codecs() throws -> String? {
+            var launch = DLStreamLaunch()
+            let result = try XCTUnwrap(DLHostRespond(handle, nil, "/serverinfo", "", "", "", "", &launch))
+            defer { daylight_host_free_response(result) }
+            return try SunshineResponse(Data(String(cString: result).utf8)).fields["ServerCodecModeSupport"]
+        }
+        XCTAssertTrue(daylight_host_start(handle))
+        XCTAssertFalse(daylight_host_configure_video(handle, bytes, "Studio", 0x7f000001, 48001, 0, true))
+        XCTAssertTrue(daylight_host_configure_video(handle, bytes, "Studio", 0x7f000001, 48001, 48002, true))
+        XCTAssertEqual(try codecs(), "257")
+        XCTAssertFalse(daylight_host_configure_video(handle, bytes, "Studio", 0x7f000001, 48001, 48002, false))
+        daylight_host_stop(handle)
+        XCTAssertTrue(daylight_host_start(handle))
+        XCTAssertTrue(daylight_host_configure(handle, bytes, "Studio", 0x7f000001, 48001, 48002))
+        XCTAssertEqual(try codecs(), "1")
+    }
+
+    func testProbeRejectsIncompleteAndUnexpectedParameterSets() throws {
+        let vps = Data([0, 0, 0, 1, 64, 1, 0x80])
+        let sps = Data([0, 0, 0, 1, 66, 1, 0x80])
+        XCTAssertEqual(HEVCOffer(keyframe: vps + sps)?.parameter, vps.base64EncodedString())
+        for bad in [vps, sps + vps, vps + vps, vps + Data(repeating: 1, count: 480) + sps] {
+            XCTAssertNil(HEVCOffer(keyframe: bad))
+        }
     }
 
     func testDiscoveryAndAnonymousPairingProbe() throws {

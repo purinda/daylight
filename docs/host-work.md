@@ -447,3 +447,17 @@ offer. Pass the chosen format through RTSP to both the encoder and Rust
 packetiser. Verify the actual received codec, recovery and motion at both
 resolutions with the Daylight client on loopback. Physical LAN discovery,
 real capture, input and Keychain permissions remain deferred.
+
+## 01:28 AEDT · HEVC capability check
+
+The pinned client selects HEVC when the paired capability mask includes
+bit 8 and the encrypted session description carries a VPS prefix. Added
+an optional host probe that encodes a generated 4K surface and extracts
+the actual VPS. A failed probe leaves H.264 available. This checks basic
+hardware output without qualifying sustained performance. Rust now accepts
+the additional capability only when an RTSP endpoint exists, keeps it
+fixed for that run and clears it on stop. The original C entry point
+retains H.264. The initial Swift check exposed a missing test import,
+which was corrected. All 68 Rust tests and 14 focused Swift tests passed
+in both build modes. Next wire the probe into explicit startup and verify
+the selected format through the whole encrypted stream.

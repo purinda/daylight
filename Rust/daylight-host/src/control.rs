@@ -6,6 +6,8 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::num::NonZeroU16;
 
 pub(crate) const DESKTOP_ID: u32 = 1;
+const H264: u32 = 0x0001;
+const HEVC_MAIN: u32 = 0x0100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlError {
@@ -24,6 +26,7 @@ pub struct Metadata {
     local_ip: Ipv4Addr,
     https_port: u16,
     rtsp_port: Option<NonZeroU16>,
+    codecs: u32,
 }
 
 impl Metadata {
@@ -76,7 +79,18 @@ impl Metadata {
             local_ip,
             https_port,
             rtsp_port: NonZeroU16::new(rtsp_port),
+            codecs: H264,
         })
+    }
+
+    /// Called once during configuration after a successful hardware probe.
+    /// H.264 remains available to clients that do not select HEVC Main.
+    pub fn with_hevc(mut self) -> Result<Self, ControlError> {
+        if self.rtsp_port.is_none() {
+            return Err(ControlError::InvalidPort);
+        }
+        self.codecs |= HEVC_MAIN;
+        Ok(self)
     }
 
     pub fn rtsp_endpoint(&self) -> Option<SocketAddr> {
@@ -98,7 +112,7 @@ impl Metadata {
         } else {
             ""
         };
-        // appversion selects the GameStream protocol family. Codec bit 0 is H.264.
+        // appversion selects the GameStream protocol family.
         Ok(format!(
             r#"<root status_code="200">
   <hostname>{}</hostname>
@@ -107,12 +121,12 @@ impl Metadata {
   <HttpsPort>{}</HttpsPort>
   <PairStatus>{paired}</PairStatus>{extension}
   <appversion>7.1.431.-1</appversion>
-  <ServerCodecModeSupport>1</ServerCodecModeSupport>
+  <ServerCodecModeSupport>{}</ServerCodecModeSupport>
   <currentgame>{current}</currentgame>
   <state>{state}</state>
 </root>
 "#,
-            self.name_xml, self.id, self.local_ip, self.https_port
+            self.name_xml, self.id, self.local_ip, self.https_port, self.codecs
         ))
     }
 

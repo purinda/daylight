@@ -73,6 +73,26 @@ pub unsafe extern "C" fn daylight_host_configure(
     https_port: u16,
     rtsp_port: u16,
 ) -> bool {
+    // SAFETY: The original H.264 entry point has the same borrowing contract.
+    unsafe {
+        daylight_host_configure_video(host, id, name, local_ipv4, https_port, rtsp_port, false)
+    }
+}
+
+/// Set the available codecs with the bound endpoints for this host run.
+///
+/// # Safety
+/// Pass an exclusive live handle, 16 bytes of UUID and a NUL-terminated name.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn daylight_host_configure_video(
+    host: *mut NativeHost,
+    id: *const [u8; 16],
+    name: *const c_char,
+    local_ipv4: u32,
+    https_port: u16,
+    rtsp_port: u16,
+    hevc: bool,
+) -> bool {
     // SAFETY: The caller supplies this handle and UUID for the call.
     let (Some(host), Some(id)) = (unsafe { host.as_mut() }, unsafe { id.as_ref() }) else {
         return false;
@@ -84,8 +104,13 @@ pub unsafe extern "C" fn daylight_host_configure(
     let Ok(name) = unsafe { CStr::from_ptr(name) }.to_str() else {
         return false;
     };
-    host.metadata =
-        Metadata::bound(*id, name, Ipv4Addr::from(local_ipv4), https_port, rtsp_port).ok();
+    let config = Metadata::bound(*id, name, Ipv4Addr::from(local_ipv4), https_port, rtsp_port);
+    host.metadata = if hevc {
+        config.and_then(Metadata::with_hevc)
+    } else {
+        config
+    }
+    .ok();
     host.metadata.is_some()
 }
 

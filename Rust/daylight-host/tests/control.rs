@@ -33,6 +33,30 @@ fn responses_match_the_swift_client_fixtures_byte_for_byte() {
 }
 
 #[test]
+fn hevc_main_is_additive_and_requires_a_stream_endpoint() {
+    assert!(matches!(
+        metadata().with_hevc(),
+        Err(ControlError::InvalidPort)
+    ));
+    let mut host = Host::default();
+    host.start().unwrap();
+    let info = Metadata::bound(
+        HOST_ID,
+        "Studio",
+        std::net::Ipv4Addr::LOCALHOST,
+        47984,
+        48010,
+    )
+    .unwrap()
+    .with_hevc()
+    .unwrap();
+    for peer in [None, Some(CLIENT)] {
+        let xml = info.server_info(&host, peer).unwrap();
+        assert!(xml.contains("<ServerCodecModeSupport>257</ServerCodecModeSupport>"));
+    }
+}
+
+#[test]
 fn a_session_does_not_grant_anonymous_requests_access() {
     let mut host = Host::default();
     let info = metadata();

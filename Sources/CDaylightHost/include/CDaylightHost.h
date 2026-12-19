@@ -26,6 +26,11 @@ void daylight_host_destroy(DLHost *host);
 // IPv4 is a host-order integer (127.0.0.1 = 0x7f000001). RTSP port 0 disables launch.
 bool daylight_host_configure(DLHost *host, const uint8_t *id, const char *name,
                              uint32_t local_ipv4, uint16_t https_port, uint16_t rtsp_port);
+// Same contract. Enable HEVC Main only after a successful hardware probe
+// for this run. An RTSP endpoint is required when offering HEVC.
+bool daylight_host_configure_video(DLHost *host, const uint8_t *id, const char *name,
+                                   uint32_t local_ipv4, uint16_t https_port, uint16_t rtsp_port,
+                                   bool hevc);
 
 // Only pass a SHA-256 fingerprint after the TLS adapter authenticated the
 // paired certificate. A null peer always represents an anonymous request.
