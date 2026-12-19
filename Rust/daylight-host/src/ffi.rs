@@ -146,27 +146,60 @@ impl NativeHost {
         .map_err(|e| match e {
             LaunchError::Unauthorized => 401,
             LaunchError::Busy | LaunchError::NoSession => 409,
-            LaunchError::Stopped => 503,
+            LaunchError::Stopped | LaunchError::KeyHistoryFull => 503,
             _ => 400,
         })
     }
 }
 
+#[derive(Default)]
+#[repr(C)]
+pub struct StreamLaunch {
+    width: u16,
+    height: u16,
+    fps: u16,
+    key: [u8; 16],
+    iv: [u8; 16],
+}
+
 /// # Safety
+/// Provide exclusive storage for the launch result.
 /// Serialise access to the live host. All request fields must be null or
 /// valid for this call, with NUL-terminated strings and a 32-byte peer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn daylight_host_control(
     host: *mut NativeHost,
     request: *const ControlRequest,
+    launch: *mut StreamLaunch,
 ) -> *mut c_char {
+    // SAFETY: Swift supplies independent storage for this result.
+    let Some(out) = (unsafe { launch.as_mut() }) else {
+        return ptr::null_mut();
+    };
+    *out = StreamLaunch::default();
     // SAFETY: Swift lends both objects for this call without aliasing.
     let (Some(host), Some(request)) = (unsafe { host.as_mut() }, unsafe { request.as_ref() })
     else {
         return ptr::null_mut();
     };
     // SAFETY: All borrowed fields have the lifetime of this call.
-    let response = unsafe { host.reply(request) }.unwrap_or_else(error);
+    let result = unsafe { host.reply(request) };
+    if result.is_ok() && !request.path.is_null() {
+        // SAFETY: The request path remains borrowed until the call returns.
+        let path = unsafe { CStr::from_ptr(request.path) }.to_bytes();
+        if matches!(path, b"/launch" | b"/resume") {
+            if let Some(active) = host.core.active_launch() {
+                *out = StreamLaunch {
+                    width: active.width(),
+                    height: active.height(),
+                    fps: active.fps(),
+                    key: *active.input_key(),
+                    iv: *active.input_iv(),
+                };
+            }
+        }
+    }
+    let response = result.unwrap_or_else(error);
     CString::new(response).map_or(ptr::null_mut(), CString::into_raw)
 }
 

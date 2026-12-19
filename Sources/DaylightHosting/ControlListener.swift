@@ -7,31 +7,12 @@ import Security
 final class ControlListener: @unchecked Sendable {
     typealias Handler = (String, [String: String], Data?) throws -> String
 
-    private enum Failure: Error { case identity, unavailable, alreadyStarted }
-    private enum Phase {
-        case idle, starting(CheckedContinuation<UInt16, Error>), ready, stopped
-    }
-
-    private let queue: DispatchQueue
-    private let listener: NWListener
-    private let secure: Bool
-    private let verify: (Data) -> Bool
-    private let handle: Handler
-    private let requestTimeout: DispatchTimeInterval
-
-    // Stop can arrive from app termination or task cancellation. Never wait
-    // for the callback queue, or invoke a handler while holding this lock.
-    private let lock = NSLock()
-    private var phase = Phase.idle
-    private var active: [ObjectIdentifier: NWConnection] = [:]
+    private enum Failure: Error { case identity, oversized }
+    private let listener: LoopbackListener
 
     init(queue: DispatchQueue, identity: SecIdentity?, verify: @escaping (Data) -> Bool,
          requestTimeout: DispatchTimeInterval = .seconds(5), handle: @escaping Handler) throws {
-        self.queue = queue
-        self.verify = verify
-        self.handle = handle
-        self.requestTimeout = requestTimeout
-        secure = identity != nil
+        let secure = identity != nil
         var tls: NWProtocolTLS.Options?
         if let identity {
             guard let local = sec_identity_create(identity) else { throw Failure.identity }
@@ -52,125 +33,37 @@ final class ControlListener: @unchecked Sendable {
             tls = options
         }
 
-        let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
-        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
-        listener = try NWListener(using: parameters)
-        listener.stateUpdateHandler = { [weak self] state in
-            switch state {
-            case .ready: self?.ready()
-            case .failed(let error), .waiting(let error): self?.close(error)
-            case .cancelled: self?.stop()
-            default: break
-            }
-        }
-        listener.newConnectionHandler = { [weak self] connection in
-            guard let self else { return connection.cancel() }
-            self.accept(connection)
-        }
-    }
-
-    deinit { stop() }
-
-    func start() async throws -> UInt16 {
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { completion in
-                let started = lock.withLock {
-                    guard case .idle = phase else { return false }
-                    phase = .starting(completion)
-                    listener.start(queue: queue)
-                    return true
-                }
-                guard started else { return completion.resume(throwing: Failure.alreadyStarted) }
-                queue.asyncAfter(deadline: .now() + 5) { [weak self] in
-                    guard let self, case .starting = self.lock.withLock({ self.phase }) else { return }
-                    self.close(Failure.unavailable)
-                }
-            }
-        } onCancel: { self.stop() }
-    }
-
-    private func ready() {
-        guard let port = listener.port?.rawValue, port != 0 else { return close(Failure.unavailable) }
-        let pending = lock.withLock { () -> CheckedContinuation<UInt16, Error>? in
-            guard case .starting(let pending) = phase else { return nil }
-            phase = .ready
-            return pending
-        }
-        pending?.resume(returning: port)
-    }
-
-    func stop() { close(CancellationError()) }
-
-    private func close(_ error: Error) {
-        let closing = lock.withLock { () -> (Phase, [NWConnection]) in
-            defer {
-                phase = .stopped
-                active.removeAll()
-            }
-            return (phase, Array(active.values))
-        }
-        if case .stopped = closing.0 { return }
-        listener.cancel()
-        for connection in closing.1 { connection.forceCancel() }
-        if case .starting(let pending) = closing.0 { pending.resume(throwing: error) }
-    }
-
-    private func accept(_ connection: NWConnection) {
-        let accepted = lock.withLock {
-            guard case .ready = phase, active.count < 16 else { return false }
-            active[ObjectIdentifier(connection)] = connection
-            connection.start(queue: queue)
-            return true
-        }
-        guard accepted else { return connection.cancel() }
-        // One absolute deadline includes TLS, partial headers and writes.
-        queue.asyncAfter(deadline: .now() + requestTimeout) { [weak self, weak connection] in
-            guard let connection else { return }
-            self?.finish(connection)
-        }
-        read(connection, buffer: ControlRequestBuffer())
-    }
-
-    private func finish(_ connection: NWConnection) {
-        if lock.withLock({ active.removeValue(forKey: ObjectIdentifier(connection)) }) != nil {
-            connection.cancel()
-        }
-    }
-
-    private func isActive(_ connection: NWConnection) -> Bool {
-        lock.withLock { active[ObjectIdentifier(connection)] != nil }
-    }
-
-    private func read(_ connection: NWConnection, buffer: ControlRequestBuffer) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: buffer.remaining) {
-            [weak self, weak connection] data, _, end, error in
-            guard let self, let connection, self.isActive(connection) else { return }
-            guard error == nil, let data, !data.isEmpty else { return self.finish(connection) }
-            do {
-                guard let request = try buffer.append(data) else {
-                    if end { return self.finish(connection) }
-                    return self.read(connection, buffer: buffer)
-                }
-                var peer: Data?
-                if self.secure {
-                    guard let der = self.peerCertificate(connection), self.verify(der) else {
-                        return self.finish(connection)
+        listener = try LoopbackListener(queue: queue, tls: tls, maximumBytes: ControlRequestBuffer.limit,
+                                        requestTimeout: requestTimeout) {
+            let buffer = ControlRequestBuffer()
+            return { data, connection in
+                do {
+                    guard let request = try buffer.append(data) else { return nil }
+                    var peer: Data?
+                    if secure {
+                        guard let der = Self.peerCertificate(connection), verify(der) else {
+                            throw Failure.identity
+                        }
+                        peer = der
                     }
-                    peer = der
+                    let body = try handle(request.path, request.query, peer)
+                    guard body.utf8.count <= 1024 * 1024 else { throw Failure.oversized }
+                    return Self.response(status: "200 OK", body: body)
+                } catch let error as Failure {
+                    throw error
+                } catch {
+                    return Self.response(status: "400 Bad Request", body: "")
                 }
-                guard self.isActive(connection) else { return }
-                let body = try self.handle(request.path, request.query, peer)
-                guard body.utf8.count <= 1024 * 1024 else { return self.finish(connection) }
-                self.send(connection, status: "200 OK", body: body)
-            } catch {
-                self.send(connection, status: "400 Bad Request", body: "")
             }
         }
     }
+
+    func start() async throws -> UInt16 { try await listener.start() }
+    func stop() { listener.stop() }
 
     // Multiple handshakes can overlap. Read this connection's own TLS peer
     // and recheck authorisation in case it was revoked after the handshake.
-    private func peerCertificate(_ connection: NWConnection) -> Data? {
+    private static func peerCertificate(_ connection: NWConnection) -> Data? {
         guard let metadata = connection.metadata(definition: NWProtocolTLS.definition)
             as? NWProtocolTLS.Metadata else { return nil }
         var leaf: Data?
@@ -180,15 +73,10 @@ final class ControlListener: @unchecked Sendable {
         return found ? leaf : nil
     }
 
-    private func send(_ connection: NWConnection, status: String, body: String) {
-        guard isActive(connection) else { return }
+    private static func response(status: String, body: String) -> Data {
         let header = "HTTP/1.1 \(status)\r\nContent-Type: application/xml; charset=utf-8\r\n"
             + "Content-Length: \(body.utf8.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
-        connection.send(content: Data((header + body).utf8), completion: .contentProcessed {
-            [weak self, weak connection] _ in
-            guard let connection else { return }
-            self?.finish(connection)
-        })
+        return Data((header + body).utf8)
     }
 }
 
@@ -198,7 +86,8 @@ final class ControlRequestBuffer {
     private enum Failure: Error { case malformed }
     private static let delimiter = Data("\r\n\r\n".utf8)
     private var bytes = Data()
-    var remaining: Int { 16 * 1024 - bytes.count }
+    static let limit = 16 * 1024
+    var remaining: Int { Self.limit - bytes.count }
 
     func append(_ data: Data) throws -> (path: String, query: [String: String])? {
         guard data.count <= remaining else { throw Failure.malformed }

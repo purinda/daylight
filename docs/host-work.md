@@ -47,3 +47,18 @@ port. No RTSP stream was claimed or sent. Launch without an endpoint
 returned an error and left the host available. There were 61 focused Swift
 passes and 27 Rust passes in each Rust build mode. Host keys and trusted
 peers are in memory for these tests.
+
+## 23:40 AEDT · Encrypted synthetic desktop
+
+The Daylight client completed PIN pairing and encrypted RTSP, then opened
+ENet control and received encrypted H.264 through Moonlight. The client’s
+real VideoToolbox decoder produced at least ten frames at each of 1280×720,
+2560×1440 and 3840×2160. The same host accepted a new connection after
+each disconnect. All 35 focused Swift tests and 34 Rust tests passed in
+debug and release. The codec tests also checked picture orientation,
+keyframes, backpressure and encrypted stereo Opus packet decoding.
+
+The test source is a generated pattern with silent audio. These short
+loopback checks establish interoperability, without qualifying sustained
+frame rate, display capture, keyboard or mouse control, network loss,
+LAN access or an independent Moonlight build. No user screen was captured.

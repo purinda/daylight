@@ -13,6 +13,7 @@ mod ffi;
 pub mod files;
 pub mod launch;
 mod sharing;
+pub mod video;
 pub mod wire;
 pub use sharing::{Directions, Permissions, Sharing};
 
@@ -61,6 +62,7 @@ enum State {
 #[derive(Default)]
 pub struct Host {
     state: State,
+    launch_keys: std::collections::HashSet<[u8; 32]>,
 }
 
 impl Host {

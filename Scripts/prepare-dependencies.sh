@@ -106,6 +106,8 @@ build core core-build -DOPENSSL_INCLUDE_DIR="$work/openssl/include" -DOPENSSL_CR
 build opus opus-build -DOPUS_PACKAGE_VERSION="$opus_version"
 
 cp core/src/Limelight.h "$deps/include/"
+mkdir -p "$deps/include/enet"
+cp core/enet/include/enet/*.h "$deps/include/enet/"
 cp opus/include/*.h "$deps/include/"
 cp core/LICENSE.txt "$deps/licenses/moonlight-common-c.txt"
 cp core/enet/LICENSE "$deps/licenses/enet.txt"

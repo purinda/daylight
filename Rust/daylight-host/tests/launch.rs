@@ -236,3 +236,26 @@ fn stopped_idle_and_unrelated_sessions_cannot_be_resumed_or_cancelled() {
     assert!(host.active_launch().is_none());
     assert!(host.launch_key().is_none());
 }
+
+#[test]
+fn old_keys_cannot_restart_transport_counters() {
+    let mut host = Host::default();
+    host.start().unwrap();
+    host.launch(OWNER, config(KEY), endpoint()).unwrap();
+    host.resume(OWNER, config(NEW_KEY), endpoint()).unwrap();
+    assert_eq!(
+        host.resume(OWNER, config(KEY), endpoint()),
+        Err(LaunchError::ReusedKey)
+    );
+    host.cancel(OWNER).unwrap();
+    assert_eq!(
+        host.launch(OTHER, config(NEW_KEY), endpoint()),
+        Err(LaunchError::ReusedKey)
+    );
+    host.stop();
+    host.start().unwrap();
+    assert_eq!(
+        host.launch(OWNER, config(KEY), endpoint()),
+        Err(LaunchError::ReusedKey)
+    );
+}

@@ -48,8 +48,8 @@ public final class EmbeddedHost {
     }
 
     /// No user-facing entry point until the consent and capture gates pass.
-    func startLoopback(name: String, streamPort: UInt16? = nil) async throws -> LoopbackHost {
-        try await runtime.listen(name: name, streamPort: streamPort)
+    func startLoopback(name: String, syntheticVideo: Bool = false) async throws -> LoopbackHost {
+        try await runtime.listen(name: name, syntheticVideo: syntheticVideo)
     }
 
     public func stop() {

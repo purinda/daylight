@@ -1,7 +1,6 @@
 import AppKit
 import DaylightHosts
 import Foundation
-import Network
 import XCTest
 @testable import DaylightHosting
 @testable import DaylightPairing
@@ -12,19 +11,8 @@ import XCTest
 final class ClientHostTests: XCTestCase {
     func testDiscoveryPairLaunchResumeCancelAndRevocation() async throws {
         let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter()))
-        // Reserve the following transport's loopback endpoint. This test
-        // verifies the handoff only, without simulating RTSP responses.
-        let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
-        let rtsp = try NWListener(using: parameters)
-        let ready = expectation(description: "RTSP endpoint bound")
-        rtsp.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }
-        rtsp.newConnectionHandler = { $0.cancel() }
-        rtsp.start(queue: .global())
-        defer { rtsp.cancel() }
-        await fulfillment(of: [ready], timeout: 3)
-        let streamPort = try XCTUnwrap(rtsp.port?.rawValue)
-        let run = try await host.startLoopback(name: "Studio & Lab", streamPort: streamPort)
+        let run = try await host.startLoopback(name: "Studio & Lab", syntheticVideo: true)
+        let streamPort = try XCTUnwrap(run.streamPort)
         defer { host.stop() }
         let endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))
         let advertised = try await SunshineClient().serverInfo(at: endpoint)

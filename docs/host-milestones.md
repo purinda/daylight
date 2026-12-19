@@ -31,7 +31,7 @@ service starts as part of this milestone.
 
 - [ ] Provision a stable host identity and Keychain storage separate from client credentials.
 - [x] Bind bounded HTTP and mutual TLS on loopback. Check PIN approval, expiry, throttling and revocation against the real client and protocol tests.
-- [x] Check launch, resume and cancel through the real Daylight client on loopback with a reserved stream port. Reject launch when no endpoint is available.
+- [x] Check launch, resume and cancel through the real Daylight client on loopback with the embedded RTSP listener. Reject launch when no endpoint is available.
 - [ ] Implement LAN discovery and pairing approval with the host operator present.
 - [ ] Exercise launch, resume, cancel, an occupied host, a changed certificate and listener teardown on loopback, then on a LAN with Moonlight.
 
@@ -44,7 +44,9 @@ service starts as part of this milestone.
 
 ## 6. Streaming and input
 
-- [ ] Negotiate RTSP, protected control and media, packet recovery and a synthetic H.264 desktop with an unmodified Moonlight client.
+- [x] Deliver a synthetic H.264 desktop through encrypted RTSP, ENet control and UDP media to Daylight’s unmodified Moonlight client core. Check 720p, 1440p, 4K and automatic release after disconnect.
+- [x] Exercise stereo Opus with synthetic silence and the encrypted RTP packet format.
+- [ ] Implement parity-based recovery, measure loss and verify against a separately installed Moonlight client.
 - [ ] Capture a selected display with ScreenCaptureKit and verify hardware H.264 SDR encoding on Apple silicon.
 - [ ] Add stereo Opus, keyboard and pointer. Verify permissions and release held input on every exit.
 - [ ] Measure latency, frame loss and thermal behaviour, then qualify HEVC and 4K.

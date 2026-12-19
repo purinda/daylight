@@ -3,6 +3,7 @@
 //! RTSP address. Neither may be selected by a request parameter.
 
 use crate::{Host, HostError, PeerId, Permissions, SessionKey, State, control::DESKTOP_ID};
+use sha2::{Digest, Sha256};
 use std::net::{IpAddr, SocketAddr};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -17,6 +18,7 @@ pub enum LaunchError {
     InvalidKeyId,
     InvalidEndpoint,
     ReusedKey,
+    KeyHistoryFull,
 }
 
 impl From<HostError> for LaunchError {
@@ -147,11 +149,8 @@ impl Host {
         config: LaunchConfig,
         endpoint: SocketAddr,
     ) -> Result<String, LaunchError> {
-        let (key, current) = self.owned_launch(peer)?;
-        // Encrypted transport counters restart at each new connection.
-        if config.input_key == current.input_key {
-            return Err(LaunchError::ReusedKey);
-        }
+        let (key, _) = self.owned_launch(peer)?;
+        self.check_key(&config)?;
         let response = session_response("resume", endpoint)?;
         // Complete validation before retiring the previous controller's work.
         self.disconnect(&key)?;
@@ -165,8 +164,24 @@ impl Host {
         Ok(r#"<root status_code="200"><cancel>1</cancel></root>"#.into())
     }
 
+    // Encryption counters restart with each new transport. Retain only a
+    // bounded set of fingerprints, including terminated sessions, so a
+    // client cannot accidentally reuse a key after cancelling or resuming.
+    fn check_key(&self, config: &LaunchConfig) -> Result<[u8; 32], LaunchError> {
+        let fingerprint = Sha256::digest(config.input_key).into();
+        if self.launch_keys.contains(&fingerprint) {
+            return Err(LaunchError::ReusedKey);
+        }
+        if self.launch_keys.len() >= 65536 {
+            return Err(LaunchError::KeyHistoryFull);
+        }
+        Ok(fingerprint)
+    }
+
     fn begin_desktop(&mut self, peer: PeerId, config: LaunchConfig) -> Result<(), LaunchError> {
+        let fingerprint = self.check_key(&config)?;
         let key = self.admit(peer, Permissions::default(), None)?;
+        self.launch_keys.insert(fingerprint);
         self.session(&key)?.launch = Some(config);
         Ok(())
     }

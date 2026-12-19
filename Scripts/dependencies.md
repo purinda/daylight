@@ -26,7 +26,7 @@ to limit parallel compilation.
 | [nanors 5438d0e](https://github.com/sleepybishop/nanors/tree/5438d0e7a3740edd3986b3d844a0988113bfa228) | Packet recovery | MIT |
 | [OpenSSL 4.1.1](https://github.com/openssl/openssl/tree/openssl-4.1.1) | libcrypto for the core and pairing | Apache 2.0 |
 | [Expat 2.11.0](https://github.com/libexpat/libexpat/tree/R_2_11_0) | Pairing XML | MIT |
-| [Opus 1.6.1](https://github.com/xiph/opus/tree/v1.6.1) | Audio decoding | BSD 3-Clause |
+| [Opus 1.6.1](https://github.com/xiph/opus/tree/v1.6.1) | Audio decoding and synthetic host encoding | BSD 3-Clause |
 
 Keep the core and its exact ENet and nanors pins together. The preparation
 script is the build recipe and checksum record. Before distributing a linked

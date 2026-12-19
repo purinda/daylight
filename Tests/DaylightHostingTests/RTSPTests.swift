@@ -1,0 +1,198 @@
+import CryptoKit
+import Foundation
+import Network
+import XCTest
+@testable import DaylightHosting
+
+final class RTSPTests: XCTestCase {
+    private let endpoints = StreamEndpoints(audio: 49160, video: 49161, control: 49162,
+                                            audioPing: "0123456789abcdef", videoPing: "fedcba9876543210",
+                                            connectData: 4_000_000_000)
+    private let options = "OPTIONS rtspenc://127.0.0.1:49159"
+
+    private func launch() -> MediaLaunch {
+        let key = SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) }
+        return MediaLaunch(width: 1280, height: 720, fps: 60, key: key, iv: Data(count: 16))
+    }
+
+    // Construct records independently of the host codec for the seven exchanges.
+    private func request(_ launch: MediaLaunch, _ number: UInt8, _ line: String,
+                         headers: [String] = [], body: String = "") throws -> Data {
+        let start = ["\(line) RTSP/1.0", "CSeq: \(number)", "X-GS-ClientVersion: 14", "Host: 127.0.0.1"]
+        let message = Data(((start + headers).joined(separator: "\r\n") + "\r\n\r\n" + body).utf8)
+        let nonce = try AES.GCM.Nonce(data: Data([number, 0, 0, 0, 0, 0, 0, 0, 0, 0, 67, 82]))
+        let box = try AES.GCM.seal(message, using: SymmetricKey(data: launch.key), nonce: nonce)
+        return Data([128, 0, UInt8(message.count >> 8), UInt8(truncatingIfNeeded: message.count),
+                     0, 0, 0, number]) + box.tag + box.ciphertext
+    }
+
+    private static func decrypt(_ response: Data, _ number: UInt8, _ launch: MediaLaunch) throws -> String {
+        let length = response.count - 24
+        guard (1...65535).contains(length) else { throw RTSPFailure.framing }
+        XCTAssertEqual(response.prefix(8), Data([128, 0, UInt8(length >> 8), UInt8(truncatingIfNeeded: length),
+                                                0, 0, 0, number]))
+        let nonce = try AES.GCM.Nonce(data: Data([number, 0, 0, 0, 0, 0, 0, 0, 0, 0, 72, 82]))
+        let box = try AES.GCM.SealedBox(nonce: nonce, ciphertext: response.dropFirst(24),
+                                        tag: response.dropFirst(8).prefix(16))
+        let data = try AES.GCM.open(box, using: SymmetricKey(data: launch.key))
+        let text = String(decoding: data, as: UTF8.self)
+        XCTAssertTrue(text.hasPrefix("RTSP/1.0 200 OK\r\nCSeq: \(number)\r\n"))
+        return text
+    }
+
+    private func setup(_ host: RTSPHandshake, _ launch: MediaLaunch) throws -> String {
+        let initial = try request(launch, 1, options)
+        _ = try Self.decrypt(host.respond(to: initial), 1, launch)
+        XCTAssertThrowsError(try host.respond(to: initial))
+        let describe = try request(launch, 2, "DESCRIBE rtspenc://127.0.0.1:49159",
+                                   headers: ["Accept: application/sdp"])
+        let sdp = try Self.decrypt(host.respond(to: describe), 2, launch)
+        XCTAssertTrue(sdp.contains("a=x-ss-general.encryptionRequested:7\r\n"))
+        XCTAssertTrue(sdp.contains("H264/90000"))
+        XCTAssertTrue(sdp.contains("opus/48000/2"))
+        let transport = "Transport: unicast;X-GS-ClientPort=50000-50001"
+        let audio = try request(launch, 3, "SETUP streamid=audio/0/0", headers: [transport])
+        let reply = try Self.decrypt(host.respond(to: audio), 3, launch)
+        XCTAssertTrue(reply.contains("server_port=49160"))
+        XCTAssertTrue(reply.contains("X-SS-Ping-Payload: 0123456789abcdef"))
+        let session = try XCTUnwrap(reply.components(separatedBy: "\r\n").first { $0.hasPrefix("Session: ") })
+        let video = try request(launch, 4, "SETUP streamid=video/0/0", headers: [transport, session])
+        let videoReply = try Self.decrypt(host.respond(to: video), 4, launch)
+        XCTAssertTrue(videoReply.contains("server_port=49161"))
+        XCTAssertTrue(videoReply.contains("X-SS-Ping-Payload: fedcba9876543210"))
+        let control = try request(launch, 5, "SETUP streamid=control/13/0", headers: [transport, session])
+        let controlReply = try Self.decrypt(host.respond(to: control), 5, launch)
+        XCTAssertTrue(controlReply.contains("server_port=49162"))
+        XCTAssertTrue(controlReply.contains("X-SS-Connect-Data: 4000000000"))
+        return session
+    }
+
+    private func announce(_ launch: MediaLaunch, _ session: String, mutate: (String) -> String = { $0 }) throws -> Data {
+        let attributes = [
+            "x-ss-general.encryptionEnabled:7", "x-nv-general.useReliableUdp:13", "x-nv-general.featureFlags:167",
+            "x-nv-video[0].clientViewportWd:1280", "x-nv-video[0].clientViewportHt:720", "x-nv-video[0].maxFPS:60",
+            "x-nv-vqos[0].bitStreamFormat:0", "x-nv-video[0].dynamicRangeMode:0", "x-ss-video[0].chromaSamplingType:0",
+            "x-nv-audio.surround.numChannels:2", "x-nv-video[0].packetSize:992", "x-nv-aqos.packetDuration:5",
+            "x-ml-video.configuredBitrateKbps:20000"
+        ].map { "a=\($0) \r\n" }.joined()
+        let sdp = mutate("v=0\r\no=client\r\ns=Desktop\r\n" + attributes + "t=0 0\r\nm=video 49161  \r\n")
+        let headers = [session, "Content-type: application/sdp", "Content-length: \(sdp.utf8.count)"]
+        return try request(launch, 6, "ANNOUNCE streamid=control/13/0", headers: headers, body: sdp)
+    }
+
+    func testEncryptedNegotiationStartsMediaExactlyOnceAfterPlay() throws {
+        let launch = launch()
+        var started = [[Int]]()
+        let host = try XCTUnwrap(RTSPHandshake(launch: launch, endpoints: endpoints, port: 49159) {
+            started.append([$0, $1, $2])
+        })
+        let session = try setup(host, launch)
+        _ = try Self.decrypt(host.respond(to: announce(launch, session)), 6, launch)
+        XCTAssertTrue(started.isEmpty)
+        let play = try request(launch, 7, "PLAY /", headers: [session])
+        _ = try Self.decrypt(host.respond(to: play), 7, launch)
+        XCTAssertTrue(host.finished)
+        XCTAssertThrowsError(try host.respond(to: play))
+        XCTAssertEqual(started, [[992, 5, 20000]])
+    }
+
+    func testRejectsMalformedOrIncompatibleAnnouncements() throws {
+        for (field, replacement) in [("Enabled:7", "Enabled:5"), ("Wd:1280", "Wd:3840"), ("FPS:60", "FPS:30"),
+                                     ("numChannels:2", "numChannels:6"), ("packetSize:992", "packetSize:1"),
+                                     ("bitStreamFormat:0", "bitStreamFormat:1"), ("packetDuration:5", "packetDuration:20"),
+                                     ("49161", "1"), ("t=0 0", "a=x-nv-video[0].maxFPS:60\r\nt=0 0")] {
+            let launch = launch()
+            let host = try XCTUnwrap(RTSPHandshake(launch: launch, endpoints: endpoints, port: 49159) { _, _, _ in
+                XCTFail("Invalid profile started playback")
+            })
+            let session = try setup(host, launch)
+            let malformed = try announce(launch, session) { $0.replacingOccurrences(of: field, with: replacement) }
+            XCTAssertThrowsError(try host.respond(to: malformed))
+            XCTAssertTrue(host.finished)
+        }
+    }
+
+    func testRejectsForeignSessionAndAmbiguousHeaders() throws {
+        for headers in [["CSeq: 1"], ["Content-Length: 100"], ["Transfer-Encoding: chunked"], ["Session: stale"]] {
+            let launch = launch()
+            let host = try XCTUnwrap(RTSPHandshake(launch: launch, endpoints: endpoints, port: 49159) { _, _, _ in
+                XCTFail("Malformed request started playback")
+            })
+            let frame = try request(launch, 1, options, headers: headers)
+            XCTAssertThrowsError(try host.respond(to: frame))
+            XCTAssertTrue(host.finished)
+        }
+
+        let launch = launch()
+        let host = try XCTUnwrap(RTSPHandshake(launch: launch, endpoints: endpoints, port: 49159) { _, _, _ in
+            XCTFail("Foreign session started playback")
+        })
+        let session = try setup(host, launch)
+        let frame = try announce(launch, session + "other")
+        XCTAssertThrowsError(try host.respond(to: frame))
+        XCTAssertTrue(host.finished)
+    }
+
+    func testFramingRejectsPlaintextTamperingAndWrongOrder() throws {
+        let launch = launch()
+        let host = try XCTUnwrap(RTSPHandshake(launch: launch, endpoints: endpoints, port: 49159) { _, _, _ in
+            XCTFail("Unauthenticated playback")
+        })
+        let frame = try request(launch, 1, options)
+        let reader = RTSPRecord()
+        for byte in frame.dropLast() { XCTAssertNil(try reader.append(Data([byte]))) }
+        XCTAssertEqual(try reader.append(frame.suffix(1)), frame)
+        XCTAssertThrowsError(try reader.append(Data([0])))
+        XCTAssertThrowsError(try RTSPRecord().append(Data("OPTIONS rtsp://".utf8)))
+        XCTAssertThrowsError(try RTSPRecord().append(Data([255, 255, 255, 255])))
+        for offset in [0, 3, 7, 8, 24, frame.count - 1] {
+            var invalid = frame
+            invalid[offset] ^= 1
+            XCTAssertThrowsError(try host.respond(to: invalid))
+        }
+        XCTAssertFalse(host.finished)
+        _ = try host.respond(to: frame)
+        let outOfOrder = try request(launch, 2, "PLAY /")
+        XCTAssertThrowsError(try host.respond(to: outOfOrder))
+        XCTAssertTrue(host.finished)
+    }
+
+    func testLoopbackListenerResetAndPlaceholderTarget() async throws {
+        let queue = DispatchQueue(label: "test.host.rtsp")
+        let listener = try RTSPListener(queue: queue)
+        defer { listener.stop() }
+        let port = try await listener.start()
+        let service = try XCTUnwrap(NWEndpoint.Port(rawValue: port))
+        let launch = launch()
+        queue.sync {
+            listener.configure(launch: launch, endpoints: endpoints) { _, _, _ in
+                XCTFail("OPTIONS alone started a stream")
+            }
+        }
+
+        for active in [true, false] {
+            if !active { queue.sync { listener.reset() } }
+            let client = NWConnection(host: .ipv4(.loopback), port: service, using: .tcp)
+            defer { client.cancel() }
+            let done = expectation(description: "RTSP request completed")
+            client.start(queue: queue)
+            let frame = try request(launch, active ? 1 : 2,
+                                    active ? "OPTIONS rtsp://0.0.0.0:\(port)" : "DESCRIBE rtsp://0.0.0.0:\(port)",
+                                    headers: active ? [] : ["Accept: application/sdp"])
+            client.send(content: frame, completion: .idempotent)
+            client.receive(minimumIncompleteLength: 8192, maximumLength: 8192) { data, _, end, error in
+                defer { done.fulfill() }
+                XCTAssertTrue(end || error != nil)
+                if active {
+                    do {
+                        let reply = try Self.decrypt(XCTUnwrap(data), 1, launch)
+                        XCTAssertTrue(reply.contains("Public: OPTIONS"))
+                    } catch { XCTFail("Failed to open encrypted loopback reply") }
+                } else {
+                    XCTAssertTrue(data?.isEmpty != false)
+                }
+            }
+            await fulfillment(of: [done], timeout: 3)
+        }
+    }
+}

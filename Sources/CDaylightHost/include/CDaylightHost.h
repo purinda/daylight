@@ -1,5 +1,7 @@
 #ifndef DAYLIGHT_HOST_H
 #define DAYLIGHT_HOST_H
+#include "DLMedia.h"
+#include "DLVideo.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -33,17 +35,24 @@ typedef struct {
     uint16_t loopback_rtsp_port;
 } DLControlRequest;
 
+// Only a successful launch or resume fills these fields. Keep in memory only.
+typedef struct {
+    uint16_t width, height, fps;
+    uint8_t key[16], iv[16];
+} DLStreamLaunch;
+
 // Free a non-null returned XML string once with daylight_host_free_response.
-char *daylight_host_control(DLHost *host, const DLControlRequest *request);
+char *daylight_host_control(DLHost *host, const DLControlRequest *request, DLStreamLaunch *launch);
 void daylight_host_free_response(char *response);
 bool daylight_host_revoke(DLHost *host, const uint8_t *peer);
 
 // Swift lends these strings for one call. Keep each pointer inside that scope.
 static inline char *DLHostRespond(DLHost *host, const uint8_t *peer, const char *path,
                                   const char *app_id, const char *mode, const char *key,
-                                  const char *key_id, uint16_t loopback_rtsp_port) {
+                                  const char *key_id, uint16_t loopback_rtsp_port,
+                                  DLStreamLaunch *launch) {
     DLControlRequest request = {peer, path, app_id, mode, key, key_id, loopback_rtsp_port};
-    return daylight_host_control(host, &request);
+    return daylight_host_control(host, &request, launch);
 }
 
 #endif

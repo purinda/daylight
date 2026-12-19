@@ -18,12 +18,13 @@ appModules.append("DaylightHosting")
 hostingTargets = [
     .target(
         name: "CDaylightHost",
+        cSettings: [.unsafeFlags(["-I" + native + "/include"])],
         linkerSettings: [.unsafeFlags(["-L" + hostArchive]), .linkedLibrary("daylight_host")]
     ),
     .target(name: "DaylightHosting", dependencies: ["CDaylightHost", "DaylightPairing"]),
     .testTarget(
         name: "DaylightHostingTests",
-        dependencies: ["DaylightHosting", "DaylightHosts", "DaylightPairing"],
+        dependencies: ["DaylightHosting", "DaylightHosts", "DaylightPairing", "DaylightDesktop", "DaylightStream"],
         resources: [.copy("Fixtures")]
     )
 ]

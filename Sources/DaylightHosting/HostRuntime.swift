@@ -8,6 +8,7 @@ struct LoopbackHost: Sendable {
     let id: UUID
     let port: UInt16
     let securePort: UInt16
+    let streamPort: UInt16?
     let approve: @Sendable (String) throws -> Void
     let revoke: @Sendable (Data) -> Void
 }
@@ -25,19 +26,32 @@ final class HostRuntime: @unchecked Sendable {
         let pairing: HostPairing
         let http: ControlListener
         let https: ControlListener
-        let streamPort: UInt16
+        let rtsp: RTSPListener?
+        var streamPort: UInt16?
+        var transport: HostedStream?
+        var waitingForPlay = false
 
-        init(queue: DispatchQueue, generation: UUID, streamPort: UInt16, handle: @escaping ControlListener.Handler) throws {
+        init(queue: DispatchQueue, generation: UUID, syntheticVideo: Bool, handle: @escaping ControlListener.Handler) throws {
             let pairing = try HostPairing()
             self.generation = generation
             self.pairing = pairing
-            self.streamPort = streamPort
+            rtsp = syntheticVideo ? try RTSPListener(queue: queue) : nil
             https = try ControlListener(queue: queue, identity: pairing.identity,
                                         verify: pairing.permitsTLS, handle: handle)
             http = try ControlListener(queue: queue, identity: nil, verify: { _ in false }, handle: handle)
         }
 
+        func endStream() {
+            waitingForPlay = false
+            rtsp?.reset()
+            transport?.stop()
+            transport = nil
+        }
+
         func stop() {
+            rtsp?.stop()
+            transport?.stop()
+            transport = nil
             http.stop()
             https.stop()
             pairing.reset()
@@ -70,7 +84,7 @@ final class HostRuntime: @unchecked Sendable {
 
     /// The optional stream endpoint belongs to the in-process media adapter.
     /// Without a bound endpoint all launch and resume requests fail closed.
-    func listen(name: String, streamPort: UInt16?) async throws -> LoopbackHost {
+    func listen(name: String, syntheticVideo: Bool) async throws -> LoopbackHost {
         try Task.checkCancellation()
         guard !name.utf8.contains(0) else { throw Failure.invalidConfiguration }
         let generation = UUID()
@@ -78,7 +92,7 @@ final class HostRuntime: @unchecked Sendable {
             guard service == nil, daylight_host_status(handle) == DL_HOST_STOPPED else {
                 throw Failure.unavailable
             }
-            let service = try Service(queue: queue, generation: generation, streamPort: streamPort ?? 0) { [weak self] path, fields, peer in
+            let service = try Service(queue: queue, generation: generation, syntheticVideo: syntheticVideo) { [weak self] path, fields, peer in
                 guard let self, self.service?.generation == generation else { throw CancellationError() }
                 return try self.respond(path: path, fields: fields, peer: peer)
             }
@@ -86,17 +100,19 @@ final class HostRuntime: @unchecked Sendable {
             return service
         }
         do {
+            let streamPort = try await run.rtsp?.start()
             let securePort = try await run.https.start()
             let port = try await run.http.start()
             try Task.checkCancellation()
             return try queue.sync {
                 guard service === run, daylight_host_start(handle) else { throw CancellationError() }
+                run.streamPort = streamPort
                 let id = run.pairing.id
                 let configured = withUnsafeBytes(of: id.uuid) { bytes in
                     daylight_host_configure(handle, bytes.bindMemory(to: UInt8.self).baseAddress, name, securePort)
                 }
                 guard configured else { throw Failure.invalidConfiguration }
-                return LoopbackHost(id: id, port: port, securePort: securePort, approve: { [weak self] pin in
+                return LoopbackHost(id: id, port: port, securePort: securePort, streamPort: streamPort, approve: { [weak self] pin in
                     guard let self else { throw CancellationError() }
                     try self.queue.sync {
                         guard let service = self.service, service.generation == generation else { throw CancellationError() }
@@ -116,7 +132,7 @@ final class HostRuntime: @unchecked Sendable {
         queue.sync {
             guard let service, service.generation == generation else { return }
             service.pairing.revoke(der)
-            _ = daylight_host_revoke(handle, Array(SHA256.hash(data: der)))
+            if daylight_host_revoke(handle, Array(SHA256.hash(data: der))) { service.endStream() }
         }
     }
 
@@ -137,12 +153,38 @@ final class HostRuntime: @unchecked Sendable {
         if let peer, !pairing.isTrusted(peer) { return #"<root status_code="401"/>"# }
         // The control listener rejects NUL and duplicate fields before dispatch.
         let fingerprint = peer.map { Array(SHA256.hash(data: $0)) } ?? []
-        return try fingerprint.withUnsafeBufferPointer { bytes in
+        let launching = path == "/launch" || path == "/resume"
+        let next = launching && peer != nil && service.rtsp != nil ? try HostedStream() : nil
+        var activation = DLStreamLaunch()
+        let xml: String = try fingerprint.withUnsafeBufferPointer { bytes in
             guard let response = DLHostRespond(handle, peer == nil ? nil : bytes.baseAddress, path,
                 fields["appid"] ?? "", fields["mode"] ?? "", fields["rikey"] ?? "",
-                fields["rikeyid"] ?? "", service.streamPort) else { throw Failure.unavailable }
+                fields["rikeyid"] ?? "", service.streamPort ?? 0, &activation) else { throw Failure.unavailable }
             defer { daylight_host_free_response(response) }
             return String(cString: response)
         }
+        if let launch = MediaLaunch(activation), let next, let rtsp = service.rtsp {
+            service.endStream()
+            service.transport = next
+            service.waitingForPlay = true
+            let finished: @Sendable () -> Void = { [weak self, weak next] in
+                self?.queue.async { [weak self, weak next] in
+                    guard let self, let next, let active = self.service, active.transport === next else { return }
+                    active.endStream()
+                    _ = daylight_host_revoke(self.handle, fingerprint)
+                }
+            }
+            rtsp.configure(launch: launch, endpoints: next.endpoints) { [weak next, weak service] size, ms, bitrate in
+                guard let next, let service, service.transport === next else { return }
+                service.waitingForPlay = false
+                next.play(launch: launch, packetSize: size, audioMs: ms, bitrate: bitrate, ended: finished)
+            }
+            queue.asyncAfter(deadline: .now() + 20) { [weak service, weak next] in
+                if let service, let next, service.transport === next, service.waitingForPlay { finished() }
+            }
+        } else if path == "/cancel", daylight_host_status(handle) == DL_HOST_AVAILABLE {
+            service.endStream()
+        }
+        return xml
     }
 }

@@ -11,8 +11,9 @@ the design below. The app opens with hosting off. Only the integration tests sta
 
 - Swift owns the app lifetime, macOS permissions, Keychain, display selection,
   pasteboard and user-selected files. It links `daylight-host` as a Rust
-  static library behind an opaque C handle. The main actor owns the lifetime. A serial control queue
-  owns the handle and the Apple network and pairing adapters. Media buffers stay on bounded worker queues.
+  static library behind an opaque C handle. The main actor owns the lifetime.
+  A serial control queue owns the handle and the Apple network and pairing
+  adapters. Media buffers stay on bounded worker queues.
 - Rust owns the host state, admission, GameStream control and transport, and
   the two sharing protocols. Keep transport parsing separate from policy.
   The existing outbound client retains its own Moonlight connection and
@@ -62,6 +63,25 @@ interface is required. Write original host code from protocol observations
 and interoperability tests. Before distribution review dependency notices,
 source delivery for the [existing linked core](architecture.md), host
 dependencies and codec terms. This design makes no project licence change.
+
+### Current loopback stream
+
+The [client integration test](../Tests/DaylightHostingTests/LoopbackStreamTests.swift)
+pairs with an in-process host on ephemeral loopback ports. Network.framework
+handles HTTP and mutual TLS. A successful launch installs the session in
+Rust, then passes the validated mode and key material to a single Mac
+transport. The client negotiates encrypted RTSP before the host starts
+VideoToolbox. Only a valid encrypted control start and the corresponding
+UDP probes enable media transmission.
+
+The host feeds a synthetic test pattern to the hardware encoder. Rust
+packetises Annex B H.264 into GameStream RTP. The Mac transport encrypts
+video, sends encrypted stereo Opus silence, and uses the same pinned ENet
+library as the client with its own server instance. The initial loopback
+path sends data packets without parity. Missing frames can trigger an IDR
+request. Resume replaces the transport and its counters. Disconnect, failed
+startup, inactivity or stop retire the transport. A fresh launch key is
+required each time.
 
 ## Two independent sharing features
 

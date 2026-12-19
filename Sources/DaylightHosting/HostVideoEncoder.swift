@@ -1,0 +1,229 @@
+import Foundation
+import os
+import VideoToolbox
+
+/// A hardware-only H.264 stream. Submit monotonically numbered frames and
+/// leave the source surfaces immutable while VideoToolbox retains them.
+final class HostVideoEncoder: @unchecked Sendable {
+    enum Failure: Error, Equatable {
+        case configuration, invalidFrame, stopped, backpressure, malformedOutput
+        case videoToolbox(OSStatus)
+    }
+
+    private let width: Int
+    private let height: Int
+    private let fps: Int
+    private let submission = NSLock()
+    private var session: VTCompressionSession?
+    private var lastFrame: UInt64?
+
+    // A synchronous VT callback cannot take the submission lock. Include
+    // queued deliveries in the bound so a slow consumer cannot build a backlog.
+    private struct State {
+        var pending = Set<UInt64>()
+        var failure: Failure?
+        var forceNext = true
+        var stopped = false
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let delivery = DispatchQueue(label: "app.daylight.host.encoded", qos: .userInteractive)
+    private let key = DispatchSpecificKey<Bool>()
+    private let output: @Sendable (Data, Bool, UInt32) -> Void
+
+    init(width: Int, height: Int, fps: Int, bitrateKbps: Int,
+         output: @escaping @Sendable (Data, Bool, UInt32) -> Void) throws {
+        guard Self.validSize(width, height), (1...240).contains(fps),
+              (1...500_000).contains(bitrateKbps) else { throw Failure.configuration }
+        self.width = width
+        self.height = height
+        self.fps = fps
+        self.output = output
+        delivery.setSpecific(key: key, value: true)
+
+        // VT low-latency mode selects High profile without B frames or lookahead.
+        let specification = [
+            kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true,
+            kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true
+        ]
+        var encoder: VTCompressionSession?
+        let status = VTCompressionSessionCreate(
+            allocator: nil, width: Int32(width), height: Int32(height), codecType: kCMVideoCodecType_H264,
+            encoderSpecification: specification as CFDictionary, imageBufferAttributes: nil,
+            compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &encoder)
+        guard status == noErr, let encoder else { throw Failure.videoToolbox(status) }
+        let settings: [CFString: Any] = [
+            kVTCompressionPropertyKey_RealTime: true,
+            kVTCompressionPropertyKey_AllowFrameReordering: false,
+            kVTCompressionPropertyKey_ExpectedFrameRate: fps,
+            kVTCompressionPropertyKey_AverageBitRate: bitrateKbps * 1000
+        ]
+        let configured = VTSessionSetProperties(encoder, propertyDictionary: settings as CFDictionary)
+        let ready = configured == noErr ? VTCompressionSessionPrepareToEncodeFrames(encoder) : configured
+        guard ready == noErr else {
+            VTCompressionSessionInvalidate(encoder)
+            throw Failure.videoToolbox(ready)
+        }
+        session = encoder
+    }
+
+    deinit { stop() }
+
+    func encode(_ buffer: CVPixelBuffer, frame: UInt64, forceKeyframe: Bool) throws {
+        submission.lock()
+        defer { submission.unlock() }
+        guard let session else { throw Failure.stopped }
+        let (ticks, overflow) = frame.multipliedReportingOverflow(by: 90_000)
+        guard !overflow, lastFrame.map({ frame > $0 }) ?? true,
+              CVPixelBufferGetWidth(buffer) == width, CVPixelBufferGetHeight(buffer) == height
+        else { throw Failure.invalidFrame }
+        let force = try state.withLock { state in
+            if let failure = state.failure { throw failure }
+            guard state.pending.count < 3 else {
+                state.forceNext = state.forceNext || forceKeyframe
+                throw Failure.backpressure
+            }
+            state.pending.insert(frame)
+            defer { state.forceNext = false }
+            return forceKeyframe || state.forceNext
+        }
+        let options = force ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
+        let timestamp = UInt32(truncatingIfNeeded: ticks / UInt64(fps))
+        let status = VTCompressionSessionEncodeFrame(
+            session, imageBuffer: buffer, presentationTimeStamp: CMTime(value: Int64(frame), timescale: Int32(fps)),
+            duration: CMTime(value: 1, timescale: Int32(fps)), frameProperties: options, infoFlagsOut: nil
+        ) { [state, delivery, output] status, flags, sample in
+            guard status == noErr, !flags.contains(.frameDropped), let sample else {
+                state.withLock {
+                    $0.pending.remove(frame)
+                    // A rate-control drop never became a reference picture.
+                    // Repeating an IDR after every skipped P frame can consume
+                    // the whole budget, especially at low bitrates in 4K.
+                    $0.forceNext = $0.forceNext || force
+                    if status != noErr { $0.failure = .videoToolbox(status) }
+                    else if !flags.contains(.frameDropped) { $0.failure = .malformedOutput }
+                }
+                return
+            }
+            guard let (bytes, keyframe) = Self.annexB(sample) else {
+                state.withLock {
+                    $0.pending.remove(frame)
+                    $0.failure = .malformedOutput
+                }
+                return
+            }
+            delivery.async {
+                guard state.withLock({ !$0.stopped && $0.pending.contains(frame) }) else { return }
+                output(bytes, keyframe, timestamp)
+                state.withLock { _ = $0.pending.remove(frame) }
+            }
+        }
+        guard status == noErr else {
+            state.withLock {
+                $0.pending.remove(frame)
+                $0.forceNext = true
+            }
+            throw Failure.videoToolbox(status)
+        }
+        lastFrame = frame
+    }
+
+    /// Cancel queued pictures and wait for an active delivery before returning.
+    /// A consumer may also stop the encoder directly from its own callback.
+    func stop() {
+        submission.withLock {
+            state.withLock { $0.stopped = true }
+            if let session { VTCompressionSessionInvalidate(session) }
+            session = nil
+        }
+        if DispatchQueue.getSpecific(key: key) == nil { delivery.sync {} }
+    }
+
+    private static func validSize(_ width: Int, _ height: Int) -> Bool {
+        [width, height].allSatisfy { (2...4096).contains($0) && $0.isMultiple(of: 2) }
+    }
+
+    /// Keep all slices. Omit optional metadata and delimiters so the first
+    /// GameStream packet starts with SPS, PPS and the IDR slice header.
+    private static func annexB(_ sample: CMSampleBuffer) -> (Data, Bool)? {
+        guard let format = sample.formatDescription, let length = format.nalUnitHeaderLength,
+              [1, 2, 4].contains(length), let block = sample.dataBuffer else { return nil }
+        return try? block.withContiguousStorage { bytes -> (Data, Bool)? in
+            guard let base = bytes.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return nil }
+            let start: [UInt8] = [0, 0, 0, 1]
+            var result = Data(capacity: bytes.count + 128)
+            var keyframe: Bool?
+            var cursor = 0
+            while cursor < bytes.count {
+                guard length <= bytes.count - cursor else { return nil }
+                let size = bytes[cursor..<(cursor + length)].reduce(0) { $0 * 256 + Int($1) }
+                cursor += length
+                guard size > 0, size <= bytes.count - cursor else { return nil }
+                defer { cursor += size }
+                let type = bytes[cursor] & 31
+                guard type == 1 || type == 5 else { continue }
+                if keyframe == nil, type == 5 {
+                    var hasSPS = false
+                    var hasPPS = false
+                    for parameter in format.parameterSets {
+                        guard let byte = parameter.first else { return nil }
+                        switch byte & 31 {
+                        case 7: hasSPS = true
+                        case 8: hasPPS = true
+                        default: continue
+                        }
+                        result.append(contentsOf: start)
+                        result.append(contentsOf: parameter)
+                    }
+                    guard hasSPS, hasPPS else { return nil }
+                }
+                if let keyframe, keyframe != (type == 5) { return nil }
+                keyframe = type == 5
+                result.append(contentsOf: start)
+                result.append(base + cursor, count: size)
+            }
+            guard let keyframe else { return nil }
+            return (result, keyframe)
+        }
+    }
+
+    /// Generate an immutable IOSurface-backed pattern without screen access.
+    /// Inverted luminance bars show orientation. The central checkerboard
+    /// provides enough spatial detail to exercise multi-packet video frames.
+    static func testPattern(width: Int, height: Int) throws -> CVPixelBuffer {
+        guard validSize(width, height) else { throw Failure.configuration }
+        var pixelBuffer: CVPixelBuffer?
+        let attributes: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any]]
+        let status = CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                                         attributes as CFDictionary, &pixelBuffer)
+        guard status == kCVReturnSuccess, let buffer = pixelBuffer else { throw Failure.videoToolbox(status) }
+        let lock = CVPixelBufferLockBaseAddress(buffer, [])
+        guard lock == kCVReturnSuccess else { throw Failure.videoToolbox(lock) }
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        guard let luma = CVPixelBufferGetBaseAddressOfPlane(buffer, 0),
+              let chroma = CVPixelBufferGetBaseAddressOfPlane(buffer, 1) else { throw Failure.invalidFrame }
+        let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+        for y in 0..<height {
+            let row = luma + y * stride
+            for bar in 0..<8 {
+                let start = bar * width / 8
+                let end = (bar + 1) * width / 8
+                let value = 16 + (y < height / 2 ? 7 - bar : bar) * 219 / 7
+                memset(row + start, Int32(value), end - start)
+            }
+        }
+        let tile = max(1, min(width / 48, height / 32))
+        let columns = min(24, width / tile)
+        let rows = min(16, height / tile)
+        let left = (width - tile * columns) / 2
+        let top = (height - tile * rows) / 2
+        for y in 0..<(rows * tile) {
+            let row = luma + (y + top) * stride + left
+            for x in 0..<columns {
+                let value = (x + y / tile).isMultiple(of: 2) ? 218 : 32
+                memset(row + x * tile, Int32(value), tile)
+            }
+        }
+        memset(chroma, 128, CVPixelBufferGetBytesPerRowOfPlane(buffer, 1) * height / 2)
+        return buffer
+    }
+}

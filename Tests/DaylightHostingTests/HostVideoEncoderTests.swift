@@ -1,0 +1,128 @@
+import CoreImage
+import os
+import VideoToolbox
+import XCTest
+@testable import DaylightDesktop
+@testable import DaylightHosting
+
+final class HostVideoEncoderTests: XCTestCase {
+    func testHardwareEncoderRoundTripsThroughDaylightDecoder() throws {
+        typealias Picture = (bytes: Data, keyframe: Bool, ticks: UInt32)
+        let result = OSAllocatedUnfairLock(initialState: Picture?.none)
+        let received = DispatchSemaphore(value: 0)
+        let encoder = try HostVideoEncoder(width: 1280, height: 720, fps: 60, bitrateKbps: 15_000) { data, key, ticks in
+            result.withLock { $0 = (data, key, ticks) }
+            received.signal()
+        }
+        defer { encoder.stop() }
+        let pattern = try HostVideoEncoder.testPattern(width: 1280, height: 720)
+        let decoder = VideoDecoder()
+        let context = CIContext()
+        defer { decoder.shutdown() }
+        for frame: UInt64 in 0...2 {
+            try encoder.encode(pattern, frame: frame, forceKeyframe: frame == 2)
+            XCTAssertEqual(received.wait(timeout: .now() + 3), .success)
+            let picture = try XCTUnwrap(result.withLock { $0 })
+            let unit = try VideoAccessUnit(annexB: picture.bytes)
+            XCTAssertEqual(picture.ticks, UInt32(frame * 1500))
+            XCTAssertEqual(picture.keyframe, frame != 1)
+            XCTAssertEqual(picture.keyframe, unit.isRandomAccess)
+            if picture.keyframe {
+                XCTAssertNotNil(unit.sps)
+                XCTAssertNotNil(unit.pps)
+                var cursor = 0
+                for type: UInt8 in [7, 8, 5] {
+                    let marker = try XCTUnwrap(picture.bytes.range(of: Data([0, 0, 0, 1]),
+                                                                 in: cursor..<picture.bytes.endIndex))
+                    cursor = marker.upperBound
+                    XCTAssertLessThan(cursor, 900)
+                    XCTAssertEqual(picture.bytes[cursor] & 31, type)
+                }
+            }
+            XCTAssertTrue(decoder.submit(picture.bytes))
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            while decoder.latest?.number != frame + 1, ContinuousClock.now < deadline {
+                Thread.sleep(forTimeInterval: 0.005)
+            }
+            let decoded = try XCTUnwrap(decoder.latest)
+            XCTAssertEqual(decoded.number, frame + 1)
+            XCTAssertEqual(decoded.size, CGSize(width: 1280, height: 720))
+            checkBrightness(decoded.pixels, context: context)
+        }
+    }
+
+    private func checkBrightness(_ pixels: CVPixelBuffer, context: CIContext) {
+        // Hardware decode may return a compressed, GPU-only IOSurface.
+        let image = CIImage(cvPixelBuffer: pixels)
+        func sample(_ y: CGFloat) -> UInt8 {
+            var rgba = [UInt8](repeating: 0, count: 4)
+            context.render(image, toBitmap: &rgba, rowBytes: 4, bounds: CGRect(x: 80, y: y, width: 1, height: 1),
+                           format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+            return rgba[0]
+        }
+        XCTAssertGreaterThan(sample(620), 210)
+        XCTAssertLessThan(sample(120), 40)
+    }
+
+    func testSlowConsumerBoundsOutstandingFrames() throws {
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let encoder = try HostVideoEncoder(width: 640, height: 360, fps: 60, bitrateKbps: 5000) { _, _, ticks in
+            if ticks == 0 {
+                entered.signal()
+                XCTAssertEqual(release.wait(timeout: .now() + 3), .success)
+            }
+        }
+        defer {
+            release.signal()
+            encoder.stop()
+        }
+        let buffer = try HostVideoEncoder.testPattern(width: 640, height: 360)
+        try encoder.encode(buffer, frame: 0, forceKeyframe: false)
+        XCTAssertEqual(entered.wait(timeout: .now() + 3), .success)
+        try encoder.encode(buffer, frame: 1, forceKeyframe: false)
+        try encoder.encode(buffer, frame: 2, forceKeyframe: false)
+        XCTAssertThrowsError(try encoder.encode(buffer, frame: 3, forceKeyframe: true)) {
+            XCTAssertEqual($0 as? HostVideoEncoder.Failure, .backpressure)
+        }
+    }
+
+    func testStopFromOutputAndTimestampRollover() throws {
+        let owner = OSAllocatedUnfairLock(initialState: HostVideoEncoder?.none)
+        let stopped = DispatchSemaphore(value: 0)
+        let rollover = 0x1_0000_0000 as UInt64
+        let frame = rollover / 1500 + 1
+        let encoder = try HostVideoEncoder(width: 640, height: 360, fps: 60, bitrateKbps: 5000) { _, _, ticks in
+            XCTAssertEqual(ticks, UInt32(frame * 1500 - rollover))
+            owner.withLock { $0 }?.stop()
+            stopped.signal()
+        }
+        owner.withLock { $0 = encoder }
+        defer { owner.withLock { $0 = nil } }
+        let buffer = try HostVideoEncoder.testPattern(width: 640, height: 360)
+        try encoder.encode(buffer, frame: frame, forceKeyframe: true)
+        XCTAssertEqual(stopped.wait(timeout: .now() + 3), .success)
+        XCTAssertThrowsError(try encoder.encode(buffer, frame: frame + 1, forceKeyframe: false)) {
+            XCTAssertEqual($0 as? HostVideoEncoder.Failure, .stopped)
+        }
+        encoder.stop()
+    }
+
+    func testRejectsInvalidSettingsAndFramesBeforeSubmitting() throws {
+        XCTAssertThrowsError(try HostVideoEncoder.testPattern(width: 4097, height: 720))
+        for (width, fps, bitrate) in [(641, 60, 5000), (640, 0, 5000), (640, 60, Int.max)] {
+            XCTAssertThrowsError(try HostVideoEncoder(width: width, height: 360, fps: fps, bitrateKbps: bitrate) { _, _, _ in })
+        }
+        let encoder = try HostVideoEncoder(width: 640, height: 360, fps: 60, bitrateKbps: 5000) { _, _, _ in }
+        defer { encoder.stop() }
+        let wrongSize = try HostVideoEncoder.testPattern(width: 320, height: 180)
+        let buffer = try HostVideoEncoder.testPattern(width: 640, height: 360)
+        XCTAssertThrowsError(try encoder.encode(wrongSize, frame: 0, forceKeyframe: false))
+        try encoder.encode(buffer, frame: 1, forceKeyframe: false)
+        for frame: UInt64 in [1, 0, .max] {
+            XCTAssertThrowsError(try encoder.encode(buffer, frame: frame, forceKeyframe: false)) {
+                XCTAssertEqual($0 as? HostVideoEncoder.Failure, .invalidFrame)
+            }
+        }
+    }
+}
