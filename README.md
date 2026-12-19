@@ -41,8 +41,9 @@
 
 Daylight connects to [Sunshine](https://github.com/SunshineStream/Sunshine)
 hosts that support H.264 and offer an application named **Desktop**.
-So far, we’ve tested live streaming only on Linux, which is also required
-for [two-way clipboard sharing](#shared-clipboard).
+The [Sunshine clipboard](#shared-clipboard) uses SSH for two-way text on Linux.
+Current Apple silicon source builds also support [Mac-to-Mac sharing](#mac-to-mac-sharing)
+over a Daylight session without SSH.
 
 1. Start Sunshine on the remote computer. On an Apple silicon Mac running
    macOS 14 or later,
@@ -268,9 +269,11 @@ and saved computers as the installed app. It leaves the installed copy in place.
 ### Test from another Mac
 
 1. Use the current source build on both Macs. Connect them to the same trusted
-   private IPv4 subnet. On the host, choose **Host This Mac**, select the
-   display and network, and enter the **other Mac’s** IPv4 address in
-   **Allowed Device IP**. Keep **Show on Local Network** off for a direct test.
+   private network. On the host, choose **Host This Mac** and select the
+   display and network. Leave **Allowed Device IP** empty to accept requests
+   from any IPv4 address reaching that interface, or enter the other Mac’s
+   IPv4 address to restrict it. Both modes require pairing. Keep
+   **Show on Local Network** off for a direct test.
 2. Click **Start Hosting**. Allow Screen Recording and local network access
    if prompted. If macOS requires a restart, reopen the same build and repeat
    the setup. Check that the firewall allows incoming connections to Daylight.
@@ -279,8 +282,8 @@ and saved computers as the installed app. It leaves the installed copy in place.
    PIN in **Pair a Device** on the host within 90 seconds. The client may
    mention Sunshine’s PIN page. Use the host’s Daylight window for this step.
 4. On the host, check the paired device and choose **Allow Session…**.
-   Start with view-only access. Keyboard and mouse, system audio and the four
-   clipboard and file directions all start off. Click **Allow Once**, then
+   Enable both directions for Clipboard and Files to test sharing. Keyboard
+   and mouse, audio and sharing all start off. Click **Allow Once**, then
    **Connect** on the other Mac within 60 seconds. Start at 1080p, 60 fps, SDR.
 5. **End Session** disconnects the device and keeps hosting available.
    **Stop Hosting**, closing the main window, quitting, sleep or switching
@@ -293,11 +296,25 @@ hosting again. If port 47989 is busy, stop the conflicting host first.
 Keep sensitive windows and notifications off the shared display. Keyboard
 and mouse access lets a trusted peer operate apps on this Mac.
 
-**Sharing currently needs a test client.** The host can confirm transfers,
-cancel them or stop sharing without ending the desktop. The outgoing Mac
-client has no control yet to join the Daylight sharing channel. Its existing
-Sunshine clipboard uses a separate mechanism. Stock Moonlight compatibility
-and a physical two-device session still need verification.
+### Mac-to-Mac sharing
+
+The Daylight client joins automatically after the first picture. Open
+**Clipboard & Files** in the session bar to see the directions allowed by
+the host. No item needs a separate confirmation.
+
+- Copy fresh plain text on either Mac and paste it on the other. Existing
+  clipboard contents stay local. Text over 32 KiB, file URLs and items
+  marked sensitive are skipped. Other apps may copy unmarked secrets.
+  Use **Stop Sharing…** before copying private text.
+- Choose **Send File…** on either Mac to send one regular file up to 8 GiB.
+  The receiving Mac saves it in `~/Downloads/Daylight`, keeps both copies
+  on a name collision and leaves the file closed. If macOS asks, allow
+  Downloads access. A shared or linked Daylight folder cannot be used.
+- Cancel a transfer or stop sharing on either Mac without ending the desktop.
+  Reconnect to restart sharing. A failed sharing request leaves video running.
+
+Stock Moonlight compatibility and a physical two-device session still need
+verification.
 
 To exercise the host on one Apple silicon Mac, use the Xcode environment
 above and run

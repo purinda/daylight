@@ -130,6 +130,10 @@ service starts as part of this milestone.
 - [x] Render native hosting and transfer sheets in light and dark appearances, including compact layouts and recovery. Verify address validation in the signed local build.
 - [x] Exclude the operator app from display capture, filter tagged input to Daylight and test held key release during sheet presentation with a recording sink.
 - [ ] Confirm screen exclusions, sheet isolation and input resumption on a live Mac, including native file panels and multiple displays.
-- [ ] Review and implement outbound client consent and transfer controls for the Daylight sharing channel. Verify them against this host on a second Mac.
+- [x] Make the host IP filter optional. Bind pairing, sharing, media and session control to the actual initiating peer.
+- [x] Join the authenticated Daylight sharing channel from the Mac client. Verify new text and files in both directions, limited access, disabled sharing, cancellation and automatic private downloads on loopback.
+- [x] Render the [saved access walkthrough](mockups/access/compare.html) for new and previously paired devices.
+- [ ] Confirm the transition for existing pairings and implement saved access per device.
+- [ ] Verify the native file picker, Downloads permissions and clipboard on two physical Macs.
 - [ ] Test real devices, stock Moonlight compatibility, native sharing, reconnects, sleep, quit and client regressions. Confirm no background process or open listener after exit.
 - [ ] Review licensing, corresponding source, dependency notices, codec terms, privacy declarations and signing before distribution.

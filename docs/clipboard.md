@@ -2,9 +2,14 @@
 
 [Daylight](../README.md) · [Shortcut profiles](desktop.md) · [Roadmap](roadmap.md)
 
-Daylight supports Mac text input through Sunshine by default.
-Two-way clipboard access requires a Linux host. Enable SSH once per
-computer or just for the current stream.
+For two Apple silicon Macs running the current Daylight source build, use
+[Mac-to-Mac sharing](../README.md#mac-to-mac-sharing). New text syncs
+automatically in the directions the host allows, and ⌘C and ⌘V use the Mac
+shortcuts on the remote desktop. Neither SSH nor simulated typing is involved.
+
+The rest of this guide covers Sunshine. Daylight supports Mac text input
+through Sunshine by default. Two-way clipboard access on that connection
+requires Linux. Enable SSH once per computer or just for the current stream.
 
 Click the top-centre handle or rest the pointer on it for half a second.
 The **Clipboard** button appears to the left of the handle, even in narrow

@@ -187,8 +187,8 @@ follows that grant through connection setup and streaming so that an old
 button action cannot cancel another session. Every grant starts with screen
 only. Keyboard and mouse access triggers a separate permission check when
 requested. Clipboard and file controls reflect the permissions negotiated
-with the connected peer. The host shows each transfer for review. The
-outgoing app still needs its own opt-in controls to open this channel.
+with the connected peer. Both Macs display transfers and allow cancellation.
+The client joins automatically and shows the result in **Clipboard & Files**.
 **Stop Sharing** invalidates the ticket and channel. **End Session** also
 stops the media and input. Both keep pairing and the listener intact.
 
@@ -623,8 +623,9 @@ closes the listener and all other pending connections. Unexpected loss of
 a required listener still stops the host.
 
 For both clipboard and files, local send requires peer receive, and local
-receive requires peer send. Each permission defaults off. Exchanging
-capabilities alone never implies consent. Revoke immediately on either end,
+receive requires peer send. The host starts with no sharing permissions.
+The Daylight client requests all four directions for the authenticated
+desktop and uses only the subset the host grants. Revoke immediately on either end,
 invalidate pending work and require fresh grants on reconnect. The local
 adapter must check the live session again before each asynchronous side
 effect. Separate control and bulk queues so a file cannot stall input,
@@ -660,18 +661,21 @@ client, host ID, numeric endpoint and launch ID. The stream URL and input
 key material stay in the startup closure. An ordinary Sunshine connection
 does not offer a native invitation.
 
-`SessionModel.sharingInvitation()` accepts one explicit request at a time
-while the desktop is playing. It checks the connection again before
-returning the ticket. Disconnect cancels and drains the request before
-another desktop can start. Cancelling only the request lets the caller
-ask again on the same desktop if the ticket has not been consumed.
-Getting a ticket does not open a sharing connection or grant access.
-The user controls for choosing permissions are still pending.
+[ClientSharing](../Sources/DaylightHosting/ClientSharing.swift) starts once
+per verified Daylight desktop. It waits up to eight seconds for a picture
+before calling `SessionModel.sharingInvitation()`. Only one request can be
+outstanding and its launch must still be current when it returns. Before
+ticket submission a transient failure offers **Try Again**. Denial or loss
+of an established channel leaves the desktop running. Changing users or
+sleeping the display ends sharing. Disconnect and quit cancel the join,
+stop clipboard observation and drain file cleanup before another desktop
+can start. A stopped channel stays off until reconnect.
 
 `ApplicationSessionTests` drives pairing, startup, the invitation and
 shutdown through the Mac app's session model. It uses an offscreen decoder,
 in-memory audio, recorded input, private pasteboards and temporary files.
-The test supplies both peers' decisions and explicitly opens the channel.
+It exercises both the low-level ticket lifecycle and the automatic app
+path with full, one-way and disabled sharing.
 
 ### Reconnecting on the same pairing
 
@@ -693,9 +697,12 @@ DAYLIGHT_HOST_RECONNECT_TEST=1 swift test -c release \
 
 ### Clipboard
 
-Start with explicit plain UTF-8 text in either direction. Preserve newlines
-and Unicode. Enforce a byte limit at both ends. Track a per-sender sequence
-for the session and suppress reflection of remote pasteboard writes.
+Both endpoints run the same [sharing model](../Sources/DaylightHosting/HostSharingModel.swift).
+For a permitted sender, record the change count at attachment and check it
+every 100 ms. Send only new plain UTF-8 text up to 32 KiB. Preserve newlines
+and Unicode. Mark incoming writes with an anonymous pasteboard type so
+another Daylight connection on this Mac cannot relay them. Track a per-sender
+sequence for the session and suppress reflection of remote pasteboard writes.
 Never log contents or poll the clipboard while disabled. The Mac adapter
 uses pasteboard change counts, rejects sensitive types and ignores its
 own writes. A future iOS adapter must honour platform paste permissions.
@@ -728,9 +735,11 @@ applied, even across a resume with the same controller and sequence.
 
 ### File transfer
 
-Both peers may offer a single named file in either direction. Send just a
-display name and length before consent. A receiver accepts or declines each
-offer, selects a destination locally and reserves capacity. The peer cannot
+Both peers may offer a single named file in either direction using the local
+file picker. Send just a display name and length before acceptance. An enabled
+receiver automatically reserves capacity in `~/Downloads/Daylight`. Open the
+directory without following symlinks, require private permissions and local
+ownership, and decline the offer if those checks fail. The peer cannot
 choose a path, enumerate a directory or request an arbitrary local file.
 Enforce a size cap, bounded chunks, ordered offsets and end-to-end SHA-256.
 Cancel on truncation, overflow, digest mismatch, timeout, revocation or
@@ -751,10 +760,11 @@ are removed on failure. The receiver never auto-opens an item. It reports
 completion only after committing the file. Directory sync and implicit file
 access are out of scope.
 
-If the selected source changes before acceptance or a local file appears
-at the chosen destination during transfer, both peers receive cancellation.
-The local edits remain intact. The sender can offer the current version
-again and the receiver can choose a new destination on the same stream.
+If the selected source changes before acceptance, both peers receive
+cancellation. The sender can offer the current version again. Automatic
+downloads use a numbered name on collision, even when another file appears
+during transfer. A caller that explicitly specifies an exact destination
+gets a cancellation on collision. Both paths preserve the existing file.
 
 The watchdog checks every five seconds. After
 60 seconds without progress it cancels the affected transfer, including
@@ -904,4 +914,5 @@ fail closed. Closing the extension invalidates all grants for that session.
 The [live sharing test](../Tests/DaylightHostingTests/LiveSharingTests.swift)
 uses the actual Daylight client during video playback with isolated
 pasteboards and temporary files. It supplies local decisions in code.
-User-facing selection and consent controls are still pending.
+The app-level tests also exercise automatic receipt and revocation through
+the native host and client models.
