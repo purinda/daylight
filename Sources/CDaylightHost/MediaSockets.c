@@ -31,18 +31,25 @@ static bool private_ipv4(uint32_t ip) {
     return ip >> 24 == 10 || ip >> 20 == 0xac1 || ip >> 16 == 0xc0a8;
 }
 
+bool dl_media_local_valid(uint32_t local, uint32_t mask) {
+    const uint32_t hosts = ~mask;
+    // A contiguous subnet with at least two usable host addresses.
+    if (!mask || hosts < 3 || (hosts & (hosts + 1)) != 0) return false;
+    return private_ipv4(local) && (local & hosts) != 0 && (local & hosts) != hosts;
+}
+
 bool dl_media_route_valid(DLMediaRoute route) {
     if (route.interface_index == 0) return false;
     const uint32_t local = route.local_ipv4, peer = route.peer_ipv4;
     if (local == INADDR_LOOPBACK) return peer == INADDR_LOOPBACK;
+    if (!dl_media_local_valid(local, route.netmask) || local == peer) return false;
 
+    // The controller can be routed. Our own mask only tells us about the
+    // network and broadcast addresses on the selected local link.
+    const uint32_t first = peer >> 24;
+    if (first == 0 || first == 127 || first >= 224) return false;
     const uint32_t mask = route.netmask, hosts = ~mask;
-    // A contiguous subnet with at least two usable host addresses.
-    if (!mask || hosts < 3 || (hosts & (hosts + 1)) != 0) return false;
-    return private_ipv4(local) && private_ipv4(peer) && local != peer &&
-           (local & mask) == (peer & mask) &&
-           (local & hosts) != 0 && (local & hosts) != hosts &&
-           (peer & hosts) != 0 && (peer & hosts) != hosts;
+    return (local & mask) != (peer & mask) || ((peer & hosts) != 0 && (peer & hosts) != hosts);
 }
 
 static bool pin_interface(int fd, DLMediaRoute route) {

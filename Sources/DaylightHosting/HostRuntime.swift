@@ -309,7 +309,7 @@ final class HostRuntime: @unchecked Sendable {
                 })
             }
             if let publication = run.publication {
-                let record = try HostDiscovery.Record(name: name, interface: route.media.interface_index, port: port)
+                let record = try HostDiscovery.Record(name: name, interface: route.binding.index, port: port)
                 try await publication.start(record)
                 try queue.sync {
                     guard service === run, route.available else { throw Failure.unavailable }
@@ -398,7 +398,10 @@ final class HostRuntime: @unchecked Sendable {
         var next: HostedStream?
         let grants: SharingPermissions
         if launching, let peer, service.rtsp != nil {
-            guard let approved = service.authorization, approved.peer == peer,
+            // Only the verified launch connection chooses the media source.
+            // Discovery, pairing and other LAN requests never reserve it.
+            guard let mediaRoute = service.route.binding.media(for: source),
+                  let approved = service.authorization, approved.peer == peer,
                   now() < approved.expires else {
                 return .init(#"<root status_code="403"/>"#)
             }
@@ -406,7 +409,7 @@ final class HostRuntime: @unchecked Sendable {
             // the matching certificate may consume a pending authorization.
             service.authorization = nil
             grants = approved.grants
-            next = try HostedStream(desktop: approved.desktop, route: service.route.media)
+            next = try HostedStream(desktop: approved.desktop, route: mediaRoute)
         } else {
             grants = []
         }

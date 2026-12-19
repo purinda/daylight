@@ -1,6 +1,4 @@
 import AppKit
-import CDaylightHost
-import DaylightHosts
 import Network
 import SystemConfiguration
 
@@ -92,7 +90,7 @@ struct HostNetworkChoice: Identifiable, Equatable, Sendable {
     }
 
     init?(link: HostRoute.Link, index: Int, type: NWInterface.InterfaceType,
-          connect: @escaping @Sendable (DaylightIPv4) -> HostRoute?) {
+          connect: @escaping @Sendable (HostSource?) -> HostRoute?) {
         let label: String
         switch type {
         case .wiredEthernet: label = "Ethernet"
@@ -103,9 +101,11 @@ struct HostNetworkChoice: Identifiable, Equatable, Sendable {
         let address = link.local.literal
         self.init(id: "\(link.name):\(index):\(address):\(link.mask)",
                   title: "\(label) · \(address)", address: address) { literal in
-            guard let peer = DaylightIPv4(literal),
-                  dl_media_route_valid(DLMediaRoute(interface_index: index, local_ipv4: link.local.number,
-                                                     peer_ipv4: peer.number, netmask: link.mask))
+            // Only an empty field removes the restriction. Never interpret a
+            // malformed or stale address as permission to accept any source.
+            if literal.isEmpty { return connect(nil) }
+            guard let peer = HostSource(literal),
+                  HostRoute.Binding(index: index, local: link.local, mask: link.mask, allowed: peer).valid
             else { return nil }
             return connect(peer)
         }
@@ -139,8 +139,9 @@ struct HostNetworkChoice: Identifiable, Equatable, Sendable {
             for link in links where link.name == interface.name {
                 let choice = Self(link: link, index: interface.index, type: interface.type) { peer in
                     // Recheck the interface identity and live subnet at Start.
-                    guard let route = HostRoute(interface: interface, local: link.local, peer: peer),
-                          route.media.netmask == link.mask else { return nil }
+                    guard !links.contains(where: { $0.local.number == peer?.number }),
+                          let route = HostRoute(interface: interface, local: link.local, peer: peer),
+                          route.binding.mask == link.mask else { return nil }
                     return route
                 }
                 if let choice, seen.insert(choice.id).inserted { choices.append(choice) }

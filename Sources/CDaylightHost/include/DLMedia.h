@@ -14,6 +14,9 @@ typedef struct {
     uint32_t netmask;
 } DLMediaRoute;
 
+// The listener can validate its local binding before there is a controller.
+// A media route also requires a single, non-wildcard remote address.
+bool dl_media_local_valid(uint32_t local_ipv4, uint32_t netmask);
 bool dl_media_route_valid(DLMediaRoute route);
 
 // All operations belong to one serial queue.

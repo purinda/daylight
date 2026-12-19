@@ -4,55 +4,66 @@ import DaylightHosts
 import Foundation
 import Network
 
-/// One immutable interface, local address and allowed controller per run.
-/// A change to any of them requires the operator to start a new run.
+/// One immutable interface and local address per run. An optional filter
+/// limits who can initiate a connection. Media still requires an exact peer.
 struct HostRoute: Sendable {
+    struct Binding: Sendable {
+        let index: UInt32
+        let local: DaylightIPv4
+        let mask: UInt32
+        let allowed: HostSource?
+
+        var valid: Bool {
+            if let allowed { return media(for: allowed) != nil }
+            return index > 0 && dl_media_local_valid(local.number, mask)
+        }
+
+        func media(for source: HostSource) -> DLMediaRoute? {
+            guard allowed == nil || allowed == source else { return nil }
+            let route = DLMediaRoute(interface_index: index, local_ipv4: local.number,
+                                     peer_ipv4: source.number, netmask: mask)
+            return dl_media_route_valid(route) ? route : nil
+        }
+
+        func source(of endpoint: NWEndpoint) -> HostSource? {
+            guard case .hostPort(.ipv4(let ip), let port) = endpoint, port != .any else { return nil }
+            if let scope = ip.interface, scope.index != index { return nil }
+            let source = HostSource(ip)
+            return media(for: source) == nil ? nil : source
+        }
+    }
+
     let interface: NWInterface?
-    let local: DaylightIPv4
-    let peer: DaylightIPv4
-    let media: DLMediaRoute
+    let binding: Binding
+    var local: DaylightIPv4 { binding.local }
     private let current: @Sendable () -> Bool
 
     static let loopback = HostRoute()
 
     init(loopbackIndex: @escaping @Sendable () -> UInt32 = { if_nametoindex("lo0") }) {
         interface = nil
-        local = .loopback
-        peer = .loopback
         let index = loopbackIndex()
-        media = DLMediaRoute(interface_index: index, local_ipv4: local.number,
-                             peer_ipv4: peer.number, netmask: 0xff00_0000)
+        binding = Binding(index: index, local: .loopback, mask: 0xff00_0000, allowed: .loopback)
         current = { loopbackIndex() == index }
     }
 
-    /// Allow only directly connected private addresses on a selected physical
-    /// network. Never pick an interface based on the default internet route.
-    init?(interface: NWInterface, local: DaylightIPv4, peer: DaylightIPv4) {
+    /// Keep the local listener on the selected private hardware interface
+    /// even if the remote controller reaches it through a router.
+    init?(interface: NWInterface, local: DaylightIPv4, peer: HostSource?) {
         guard interface.type == .wiredEthernet || interface.type == .wifi,
-              local != .loopback, peer != .loopback,
+              local != .loopback,
               let index = UInt32(exactly: interface.index), index > 0,
               let mask = Self.netmask(interface, local) else { return nil }
-        let route = DLMediaRoute(interface_index: index, local_ipv4: local.number,
-                                 peer_ipv4: peer.number, netmask: mask)
-        guard dl_media_route_valid(route) else { return nil }
+        binding = Binding(index: index, local: local, mask: mask, allowed: peer)
+        guard binding.valid else { return nil }
         self.interface = interface
-        self.local = local
-        self.peer = peer
-        media = route
         current = { Self.netmask(interface, local) == mask }
     }
 
-    var available: Bool { dl_media_route_valid(media) && current() }
+    var available: Bool { binding.valid && current() }
 
     func permits(_ endpoint: NWEndpoint) -> Bool {
-        source(of: endpoint) != nil
-    }
-
-    func source(of endpoint: NWEndpoint) -> HostSource? {
-        guard case .hostPort(.ipv4(let ip), let port) = endpoint, port != .any,
-              ip.rawValue == peer.address.rawValue else { return nil }
-        if let scope = ip.interface, scope.index != media.interface_index { return nil }
-        return HostSource(ip)
+        binding.source(of: endpoint) != nil
     }
 
     private static func netmask(_ interface: NWInterface, _ local: DaylightIPv4) -> UInt32? {
@@ -114,11 +125,7 @@ struct HostRoute: Sendable {
             var subnet = sockaddr_in()
             memcpy(&subnet, mask, Int(mask.pointee.sa_len))
             let bits = UInt32(bigEndian: subnet.sin_addr.s_addr)
-            // Omit links that cannot admit another host. The actual peer
-            // and live mask are always checked again when forming a route.
-            let hosts = ~bits
-            guard bits != 0, hosts >= 3, (hosts & (hosts + 1)) == 0,
-                  local.number & hosts != 0, local.number & hosts != hosts else { return nil }
+            guard dl_media_local_valid(local.number, bits) else { return nil }
             self.name = String(cString: itemName)
             self.local = local
             self.mask = bits

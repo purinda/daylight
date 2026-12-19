@@ -44,20 +44,27 @@ access to the display, input, clipboard and files.
 The internal host API takes a [route](../Sources/DaylightHosting/HostRoute.swift)
 for one run. Loopback uses 127.0.0.1 and ephemeral ports. The LAN
 path requires a host identity store, an explicitly selected Ethernet or
-Wi-Fi interface, its private IPv4 address and one distinct controller
-address on the same subnet. It excludes network and broadcast addresses.
+Wi-Fi interface and its private IPv4 address. Leaving the device IP blank
+allows any unicast IPv4 source that can reach that interface, including
+sources on routed networks. Entering a single numeric IPv4 address limits
+connections to that source. Invalid entries prevent hosting from starting.
 HTTP uses port 47989 on that interface. HTTPS and RTSP use ephemeral
 ports on the same address. Sharing uses a temporary port per ticket.
 The launch URL, server metadata and SDP origin use only those local
 settings.
 
 Network.framework restricts each TCP listener to the selected interface
-and address. Connections from other addresses are dropped before reading
-requests. ENet, audio and video bind the same address and use IP_BOUND_IF.
-ENet checks the peer before processing a datagram. The source port is
-pinned after the connection token succeeds. Audio and video each verify
-their own probe before pinning the return port. Pairing, launch approval
-and session authentication remain mandatory.
+and address. Daylight applies the optional IP filter before reading requests.
+Each pairing exchange stays bound to the initiating connection's source.
+The authenticated launch fixes the peer address for RTSP, cancellation,
+sharing and media for that session. Pairing and device authorization still
+apply regardless of the IP filter.
+
+ENet, audio and video bind the same local address and use IP_BOUND_IF.
+Each socket accepts only the launch peer. ENet checks the address before
+processing a datagram and pins the source port after the connection token
+succeeds. Audio and video each verify their own probe before pinning the
+return port.
 
 The control queue checks the link at startup, on admission and once a
 second during hosting. Losing the interface, address or subnet, or a

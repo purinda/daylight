@@ -68,7 +68,7 @@ struct HostNetwork: Sendable {
             }
         }
         listener.newConnectionHandler = { [route, failed] connection in
-            guard !retired(), let source = route.source(of: connection.endpoint) else { return connection.cancel() }
+            guard !retired(), let source = route.binding.source(of: connection.endpoint) else { return connection.cancel() }
             guard route.available else {
                 connection.cancel()
                 return failed()

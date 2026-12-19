@@ -21,20 +21,29 @@ final class HostConfigurationTests: XCTestCase {
         }
     }
 
-    func testOnlyCanonicalNumericPeersOnSelectedSubnetReachTheLiveRouteCheck() throws {
+    func testOnlyBlankOrCanonicalNumericPeersReachTheLiveRouteCheck() throws {
         let link = try XCTUnwrap(makeLink(mask: 0xffff_ff80))
-        let wifi = try XCTUnwrap(HostNetworkChoice(link: link, index: 4, type: .wifi) { peer in
-            XCTAssertEqual(peer.literal, "192.168.50.42")
+        let unrestricted = try XCTUnwrap(HostNetworkChoice(link: link, index: 4, type: .wifi) { peer in
+            XCTAssertNil(peer)
             return .loopback
         })
-        XCTAssertNotNil(wifi.route(peer: " 192.168.50.42\n"))
-        for input in ["", "other-mac.local", "192.168.50.042", "192.168.50.42:47989",
-                      "192.168.50.17", "192.168.50.0", "192.168.50.127", "192.168.50.128",
-                      "192.168.50.200", "192.168.51.42", "127.0.0.1", "8.8.8.8", "::1"] {
-            XCTAssertNil(wifi.route(peer: input), input)
+        XCTAssertNotNil(unrestricted.route(peer: ""))
+        XCTAssertNotNil(unrestricted.route(peer: "  \t\n"))
+        for address in ["192.168.50.42", "192.168.50.128", "192.168.50.200", "192.168.51.42", "8.8.8.8"] {
+            let wifi = try XCTUnwrap(HostNetworkChoice(link: link, index: 4, type: .wifi) { peer in
+                XCTAssertEqual(peer?.literal, address)
+                return .loopback
+            })
+            XCTAssertNotNil(wifi.route(peer: " \(address)\n"))
+        }
+        for input in ["other-mac.local", "192.168.50.042", "192.168.50.42:47989",
+                      "192.168.50.17", "192.168.50.0", "192.168.50.127", "0.0.0.0",
+                      "127.0.0.1", "224.1.1.1", "255.255.255.255", "::1"] {
+            XCTAssertNil(unrestricted.route(peer: input), input)
         }
         let stale = try XCTUnwrap(HostNetworkChoice(link: link, index: 4, type: .wifi) { _ in nil })
         XCTAssertNil(stale.route(peer: "192.168.50.42"))
+        XCTAssertNil(stale.route(peer: ""))
     }
 
     func testPickerOmitsPublicLoopbackAndUnusableLocalAddressesAndMasks() {
