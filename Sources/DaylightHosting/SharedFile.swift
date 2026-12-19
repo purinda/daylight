@@ -171,9 +171,30 @@ final class SharedFileSource {
     }
 }
 
-/// One private, incomplete file in the selected directory. The session must
-/// verify the Rust digest and recheck consent before calling commit.
-final class SharedFileDestination {
+/// The local storage adapter owns staging. Only the session may authorize
+/// publication after the digest, flush and current grants have been checked.
+protocol SharedFileSink: AnyObject {
+    func append(_ bytes: Data, offset: UInt64) throws
+    func flush() throws
+    func commit() throws
+    func cancel()
+}
+
+extension SharedFileSink {
+    /// Combine small arrivals while the disk is busy, then keep individual
+    /// staging writes within the same bound as a single wire chunk.
+    func appendBatch(_ bytes: Data, offset: UInt64) throws {
+        var remaining = bytes
+        while !remaining.isEmpty {
+            let chunk = remaining.prefix(maxChunkSize)
+            try append(chunk, offset: offset + UInt64(bytes.count - remaining.count))
+            remaining.removeFirst(chunk.count)
+        }
+    }
+}
+
+/// One private, incomplete file in the selected directory.
+final class SharedFileDestination: SharedFileSink {
     private let size: UInt64
     private var file: SelectedFile?
     private var version: stat

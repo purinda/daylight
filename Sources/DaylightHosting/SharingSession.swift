@@ -29,14 +29,15 @@ enum SharingEvent: Sendable, Equatable {
     case cancelled(FileTransferID)
 }
 
-/// One ordered TLS channel. Each direction has at most one file operation
-/// in flight. A file cannot enqueue a second chunk before the first drains.
+/// One ordered TLS channel. Each direction has one storage operation
+/// in flight. The Rust credit window bounds data awaiting a disk write.
 final class SharingSession: @unchecked Sendable {
     let pipe: SharingPipe
     let events: AsyncStream<SharingEvent>
     private let sink: AsyncStream<SharingEvent>.Continuation
     private let queue: DispatchQueue
-    private let io = DispatchQueue(label: "app.daylight.sharing.files", qos: .utility)
+    private let reads = DispatchQueue(label: "app.daylight.sharing.reads", qos: .utility)
+    private let writes = DispatchQueue(label: "app.daylight.sharing.writes", qos: .utility)
     private let engine: SharingProtocol
     private let sessionID = UUID()
     private var active = true
@@ -53,13 +54,27 @@ final class SharingSession: @unchecked Sendable {
         var waitingForPeer = false
     }
     private var sending: Outgoing?
-    private var receiving: (id: UInt64, size: UInt64, destination: SharedFileDestination?)?
+    private final class Incoming {
+        let id: UInt64
+        let size: UInt64
+        var destination: SharedFileSink?
+        var buffered = Data()
+        var written: UInt64 = 0
+        var busy = false
+        var verified = false
+
+        init(id: UInt64, size: UInt64) {
+            self.id = id
+            self.size = size
+        }
+    }
+    private var receiving: Incoming?
     // Reserving a large destination can suspend. Track the preparation
     // before leaving the control queue so stop and decline can invalidate it.
     private final class Reservation {
         // Accessed on the I/O queue only.
         var cancelled = false
-        var destination: SharedFileDestination?
+        var destination: SharedFileSink?
     }
     private var reservation: Reservation?
     private let now: HostRuntime.Clock
@@ -107,7 +122,7 @@ final class SharingSession: @unchecked Sendable {
 
     private func discardIncoming() {
         if let reservation {
-            io.sync {
+            writes.sync {
                 reservation.cancelled = true
                 reservation.destination?.cancel()
                 reservation.destination = nil
@@ -115,7 +130,7 @@ final class SharingSession: @unchecked Sendable {
             self.reservation = nil
         }
         if let destination = receiving?.destination {
-            io.sync { destination.cancel() }
+            writes.sync { destination.cancel() }
         }
         receiving = nil
     }
@@ -176,9 +191,9 @@ final class SharingSession: @unchecked Sendable {
         }
     }
 
-    private func prepare<T>(_ body: @escaping () throws -> T) async throws -> T {
+    private func prepare<T>(on worker: DispatchQueue, _ body: @escaping () throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { completion in
-            io.async { completion.resume(with: Result { try body() }) }
+            worker.async { completion.resume(with: Result { try body() }) }
         }
     }
 
@@ -193,7 +208,7 @@ final class SharingSession: @unchecked Sendable {
 
     func offer(_ url: URL) async throws -> FileTransferID {
         guard permissions.contains(.sendFiles) else { throw SharingFailure.denied }
-        let source = try await prepare { try SharedFileSource(url: url) }
+        let source = try await prepare(on: reads) { try SharedFileSource(url: url) }
         try Task.checkCancellation()
         return try queue.sync {
             guard sending == nil else { throw SharingFailure.busy }
@@ -204,6 +219,10 @@ final class SharingSession: @unchecked Sendable {
     }
 
     func accept(_ transfer: FileTransferID, at url: URL) async throws {
+        try await accept(transfer) { try SharedFileDestination(url: url, size: $0) }
+    }
+
+    func accept(_ transfer: FileTransferID, makeDestination: @escaping (UInt64) throws -> SharedFileSink) async throws {
         let id = try incomingID(transfer)
         let slot = Reservation()
         let size = try queue.sync {
@@ -214,22 +233,22 @@ final class SharingSession: @unchecked Sendable {
             return incoming.size
         }
         do {
-            try await prepare {
+            try await prepare(on: writes) {
                 guard !slot.cancelled else { throw SharingFailure.inactive }
-                slot.destination = try SharedFileDestination(url: url, size: size)
+                slot.destination = try makeDestination(size)
             }
             try Task.checkCancellation()
             try queue.sync {
                 guard reservation === slot, receiving?.id == id else { throw SharingFailure.inactive }
                 _ = try send(.accept, id: id)
-                receiving?.destination = io.sync { slot.destination }
+                receiving?.destination = writes.sync { slot.destination }
                 reservation = nil
                 receiveProgress = now()
             }
         } catch {
             queue.sync {
                 if reservation === slot {
-                    io.sync { slot.destination?.cancel() }
+                    writes.sync { slot.destination?.cancel() }
                     reservation = nil
                 }
             }
@@ -310,7 +329,7 @@ final class SharingSession: @unchecked Sendable {
             publish(.text(delivery))
         case .offer:
             receiveProgress = now()
-            receiving = (id, event.value, nil)
+            receiving = Incoming(id: id, size: event.value)
             publish(.offered(id: transfer(id, .incoming), name: String(decoding: event.data, as: UTF8.self),
                              size: event.value))
         case .accept:
@@ -320,11 +339,14 @@ final class SharingSession: @unchecked Sendable {
             sending = nil
             publish(.declined(transfer(id, .outgoing)))
         case .chunk, .finish:
-            guard let destination = receiving?.destination, receiving?.id == id else {
+            guard let file = receiving, file.id == id, file.destination != nil else {
                 throw SharingFailure.malformed
             }
-            writeDestination(destination, event: event)
-            return // Resume receiving only after this bounded I/O completes.
+            // Rust checked the offset, remaining credit and (on finish) digest.
+            // Keep reading so a slow disk cannot block clipboard or control.
+            if event.kind == .finish { file.verified = true }
+            else { file.buffered.append(event.data) }
+            drain(file)
         case .committed:
             sending = nil
             publish(.sent(transfer(id, .outgoing)))
@@ -346,7 +368,7 @@ final class SharingSession: @unchecked Sendable {
     private func readSource(id: UInt64) {
         guard let transfer = sending, transfer.id == id, !transfer.waitingForPeer else { return }
         let source = transfer.source
-        io.async { [weak self] in
+        reads.async { [weak self] in
             let result = Result { try source.read() }
             self?.queue.async { [weak self] in
                 guard let self, self.sending?.id == id else { return }
@@ -368,36 +390,46 @@ final class SharingSession: @unchecked Sendable {
         }
     }
 
-    private func writeDestination(_ destination: SharedFileDestination, event: ShareMessage) {
-        io.async { [weak self] in
+    private func drain(_ file: Incoming) {
+        guard !file.busy, let destination = file.destination,
+              file.verified || !file.buffered.isEmpty else { return }
+        let id = file.id, offset = file.written
+        let bytes = file.buffered
+        file.buffered = Data()
+        file.busy = true
+        // An empty batch is possible only after verification, once all
+        // previous batches have been staged (including a zero-length file).
+        writes.async { [weak self] in
             let result = Result {
-                if event.kind == .finish { try destination.flush() }
-                else { try destination.append(event.data, offset: event.value) }
+                if bytes.isEmpty { try destination.flush() }
+                else { try destination.appendBatch(bytes, offset: offset) }
             }
             self?.queue.async { [weak self] in
-                guard let self, self.active else { return }
-                defer { self.readNext() }
-                guard self.receiving?.destination === destination else { return }
+                guard let self, self.active, let current = self.receiving,
+                      current.id == id, current.destination === destination else { return }
                 do {
-                    self.receiveProgress = self.now()
                     try result.get()
-                    if event.kind == .finish {
+                    current.busy = false
+                    self.receiveProgress = self.now()
+                    if bytes.isEmpty {
                         // Rust verified the digest. Revalidate the live grant
                         // on the owner queue before publishing the file.
                         guard self.pipe.isReady, self.engine.permissions.contains(.receiveFiles) else { return self.close() }
                         try destination.commit()
                         self.receiving = nil
-                        _ = try self.send(.committed, id: event.id)
-                        self.publish(.received(self.transfer(event.id, .incoming)))
+                        _ = try self.send(.committed, id: id)
+                        self.publish(.received(self.transfer(id, .incoming)))
                     } else {
-                        let end = event.value + UInt64(event.data.count)
+                        let end = offset + UInt64(bytes.count)
+                        current.written = end
                         let interval: UInt64 = 256 * 1024
-                        if event.value / interval != end / interval {
-                            _ = try self.send(.progress, id: event.id, value: end)
+                        if !current.verified, offset / interval != end / interval {
+                            _ = try self.send(.progress, id: id, value: end)
                         }
+                        self.drain(current)
                     }
                 } catch {
-                    do { try self.abort(event.id, sending: false) }
+                    do { try self.abort(id, sending: false) }
                     catch { self.close() }
                 }
             }

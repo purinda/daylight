@@ -46,6 +46,24 @@ final class SharedFileTests: XCTestCase {
         XCTAssertEqual(try contents(root).count, 2)
     }
 
+    func testBufferedWritePreservesChunkOrderAndOffsetsForSlicedData() throws {
+        let root = try directory()
+        let target = root.appending(path: "batched.bin")
+        let prefix = Data([0xa1, 0xb2, 0xc3])
+        var payload = Data()
+        for value: UInt8 in 1...8 {
+            payload.append(Data(repeating: value, count: 65_536))
+        }
+        let bytes = prefix + payload.dropLast(13)
+        let sink = try SharedFileDestination(url: target, size: UInt64(bytes.count))
+        try sink.appendBatch(prefix, offset: 0)
+        try sink.appendBatch(bytes.dropFirst(prefix.count), offset: UInt64(prefix.count))
+        try sink.flush()
+        XCTAssertFalse(manager.fileExists(atPath: target.path))
+        try sink.commit()
+        XCTAssertTrue(try Data(contentsOf: target) == bytes)
+    }
+
     func testEmptyFileRoundTrip() throws {
         let root = try directory()
         let url = root.appending(path: "empty")

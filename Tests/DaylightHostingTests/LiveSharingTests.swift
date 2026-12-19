@@ -36,8 +36,12 @@ final class LiveSharingTests: XCTestCase {
         try await exchange(ending: .sleep, exercise: .fileConflicts)
     }
 
+    func testSlowStorageDoesNotBlockClipboardOrOppositeTransfer() async throws {
+        try await exchange(ending: .sleep, exercise: .slowStorage)
+    }
+
     private enum Ending { case sleep, interfaceLoss, revocation }
-    private enum Exercise { case ordinary, expiry, fileConflicts }
+    private enum Exercise { case ordinary, expiry, fileConflicts, slowStorage }
 
     private func exchange(ending: Ending, codec: HostVideoCodec = .h264, exercise: Exercise = .ordinary) async throws {
         let workspace = NotificationCenter()
@@ -154,6 +158,8 @@ final class LiveSharingTests: XCTestCase {
             try await checkFileConflict(sender: a, receiver: b, changeSource: true)
             try await checkFileConflict(sender: b, receiver: a, changeSource: false)
             XCTAssertGreaterThan(try XCTUnwrap(decoder.latest?.number), before)
+        case .slowStorage:
+            try await checkSlowStorage(a, b, recorder, decoder)
         }
         if exercise != .ordinary {
             XCTAssertEqual(host.status, .inSession)
@@ -443,7 +449,7 @@ final class LiveSharingTests: XCTestCase {
     }
 
     @MainActor
-    private struct LoadPeer {
+    struct LoadPeer {
         let session: SharingSession
         let inbox: SharingInbox
         let board: SharingPasteboard

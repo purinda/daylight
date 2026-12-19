@@ -717,3 +717,20 @@ passed in debug and release with four additional release repetitions.
 Next exercise clipboard delivery during a deliberately delayed disk
 write. The current receiver stops reading every frame on its TLS channel
 until each file write completes.
+
+## 02:35 AEDT · Keep sharing responsive during storage delays
+
+Holding the first 64 KiB staging write on a paired stream reproduced a
+five-second clipboard timeout. The client waited on disk before reading
+the next TLS frame and both file directions used the same worker. Reads
+and writes now run independently. The receiver keeps processing messages
+while a bounded batch drains and only returns credit for staged bytes.
+
+With the first client write or final host flush held, clipboard completed
+both ways, a whole file returned the other way, video advanced and recorded
+input arrived. No file was published early. The 28 focused tests passed
+in both configurations plus three more release runs of the stalled
+storage case. Three 4K HEVC release runs moved 64 MiB each way in
+351–365 ms on loopback. Clipboard p95 stayed at or below 2.2 ms and
+recorded input p95 below 6 ms during those transfers. These are synthetic
+local timings. Next check revocation while a file worker is blocked.

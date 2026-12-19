@@ -468,6 +468,15 @@ Clipboard and control frames can continue while file reads pause. A
 progress message never signals publication or replaces the final digest
 and commit acknowledgement. The limits apply independently per direction.
 
+The receiver keeps reading the ordered channel during disk work so that
+clipboard and control messages can pass. Rust bounds outstanding bytes
+before the Mac adapter buffers them. Each direction has a separate serial
+worker. The receiver combines small arrivals into one pending batch while
+one batch is being written. Individual writes stay within 64 KiB. Only
+bytes successfully staged restore credit. After digest verification, the
+receiver drains any remaining bytes, flushes, rechecks the session grant
+and publishes before acknowledging the file.
+
 The Rust state machine checks the sequence, phase and digest independently
 of TLS. After cancellation, valid messages already in flight are consumed
 without publication. Invalid offsets, duplicates and unrelated IDs still
