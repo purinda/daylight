@@ -1,4 +1,7 @@
 import AppKit
+#if arch(arm64)
+import DaylightHosting
+#endif
 import SwiftUI
 
 @MainActor
@@ -6,31 +9,29 @@ struct ComputerPicker: View {
     @ObservedObject var library: ComputerLibrary
     @ObservedObject var session: SessionModel
     @Binding var adding: Bool
+    #if arch(arm64)
+    @EnvironmentObject private var hosting: HostPanelModel
+    #endif
     @State private var pendingRemoval: SavedComputer?
     @State private var rePair = false
     @State private var editingPicture: SavedComputer?
     @State private var displayPixels: CGSize = .zero
+    @State private var sidebarSelection: ComputerLibrary.Destination?
 
     var body: some View {
         HStack(spacing: 0) {
             sidebar
             Divider()
             Group {
-                if let message = library.loadError {
-                    ContentUnavailableView {
-                        Label("Can't Open Computers", systemImage: "exclamationmark.triangle")
-                    } description: {
-                        Text(message)
-                    } actions: {
-                        Button("Retry") { library.load() }
-                    }
-                } else if let computer = library.selected {
-                    details(for: computer)
-                } else if library.computers.isEmpty {
-                    welcome
+                #if arch(arm64)
+                if library.destination == .hosting {
+                    HostPanel(model: hosting, wallpaper: wallpaper)
                 } else {
-                    ContentUnavailableView("Select a Computer", systemImage: "desktopcomputer")
+                    clientContent
                 }
+                #else
+                clientContent
+                #endif
             }
             .frame(minWidth: 540, maxWidth: .infinity, maxHeight: .infinity)
             .background(.background)
@@ -60,6 +61,29 @@ struct ComputerPicker: View {
         .task(id: library.selection) {
             if let computer = library.selected { await session.refreshPairing(for: computer) }
         }
+        #if arch(arm64)
+        .onChange(of: hosting.requestingPairing, initial: true) { _, pending in
+            if pending { library.destination = .hosting }
+        }
+        #endif
+    }
+
+    @ViewBuilder private var clientContent: some View {
+        if let message = library.loadError {
+            ContentUnavailableView {
+                Label("Can't Open Computers", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(message)
+            } actions: {
+                Button("Retry") { library.load() }
+            }
+        } else if let computer = library.selected {
+            details(for: computer)
+        } else if library.computers.isEmpty {
+            welcome
+        } else {
+            ContentUnavailableView("Select a Computer", systemImage: "desktopcomputer")
+        }
     }
 
     private var isRemoving: Binding<Bool> {
@@ -83,17 +107,46 @@ struct ComputerPicker: View {
                 .padding(.top, 32)
                 .padding(.bottom, 6)
 
-            List(library.computers, selection: $library.selection) { computer in
-                Label(computer.name, systemImage: "desktopcomputer")
-                    .lineLimit(1).font(.system(size: 15, weight: .medium))
-                    .padding(.vertical, 9)
-                    .help(computer.endpoint.displayAddress)
-                    .contextMenu {
-                        Button("Forget Computer…") { pendingRemoval = computer }
+            List(selection: $sidebarSelection) {
+                ForEach(library.computers) { computer in
+                    Label(computer.name, systemImage: "desktopcomputer")
+                        .lineLimit(1).font(.system(size: 15, weight: .medium))
+                        .padding(.vertical, 9)
+                        .help(computer.endpoint.displayAddress)
+                        .contextMenu {
+                            Button("Forget Computer…") { pendingRemoval = computer }
+                        }
+                        .tag(ComputerLibrary.Destination.computer(computer.id))
+                }
+                #if arch(arm64)
+                if !library.computers.isEmpty {
+                    Divider().padding(.vertical, 4).selectionDisabled()
+                }
+                HStack {
+                    Label("Host This Mac", systemImage: "airplayvideo")
+                    Spacer()
+                    if hosting.hosting {
+                        Circle().fill(hosting.connected ? Color.accentColor : .green)
+                            .frame(width: 8, height: 8).accessibilityHidden(true)
                     }
+                }
+                .font(.system(size: 15, weight: .medium))
+                .padding(.vertical, 9)
+                .accessibilityValue(hosting.connected ? "Connected" : hosting.hosting ? "Available" : "Off")
+                .accessibilityIdentifier("host-this-mac")
+                .tag(ComputerLibrary.Destination.hosting)
+                #endif
             }
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
+            // AppKit can change the selected row during layout. Publish to
+            // the library after SwiftUI finishes updating the table.
+            .onChange(of: sidebarSelection) { _, next in
+                if library.destination != next { library.destination = next }
+            }
+            .onChange(of: library.destination, initial: true) { _, next in
+                if sidebarSelection != next { sidebarSelection = next }
+            }
 
             Button { adding = true } label: {
                 Label("Add Computer", systemImage: "plus.circle").font(.system(size: 14))
@@ -228,11 +281,13 @@ struct ComputerPicker: View {
         }
     }
 
+    private var wallpaper: NSImage { NSImage(named: "alpine-dawn") ?? NSImage() }
+
     private var landscape: some View {
         Color.clear
             .frame(minHeight: 160, idealHeight: 248, maxHeight: 300)
             .overlay {
-                Image(nsImage: NSImage(named: "alpine-dawn") ?? NSImage())
+                Image(nsImage: wallpaper)
                     .resizable().scaledToFill()
             }
             .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))

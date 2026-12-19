@@ -46,7 +46,6 @@ enum HostPanelSheet: Identifiable, Equatable {
 package final class HostPanelModel: ObservableObject {
     typealias DesktopFactory = (CGDirectDisplayID, HostAccess, HostInputGate?) -> HostDesktop
 
-    @Published package var showing = false
     @Published private(set) var starting = false
     @Published private(set) var run: HostRun?
     @Published private(set) var session: HostActivity.Session?
@@ -108,6 +107,10 @@ package final class HostPanelModel: ObservableObject {
     deinit { lifetime?.cancel() }
 
     package var hosting: Bool { run != nil }
+    package var requestingPairing: Bool {
+        if case .pair = sheet { return true }
+        return false
+    }
     package var connected: Bool {
         if case .streaming = session?.phase { return true }
         return false
@@ -275,7 +278,6 @@ package final class HostPanelModel: ObservableObject {
         if let incoming = status.request, sheet == nil, !managing {
             if status.session == nil {
                 issue = nil
-                showing = true
                 sheet = .pair(incoming)
             } else {
                 // Do not let a controller interrupt a session with PIN prompts.

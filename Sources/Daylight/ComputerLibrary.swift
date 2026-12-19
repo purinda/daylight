@@ -41,8 +41,22 @@ enum LibraryError: LocalizedError {
 
 @MainActor
 final class ComputerLibrary: ObservableObject {
+    enum Destination: Hashable {
+        case computer(UUID)
+        #if arch(arm64)
+        case hosting
+        #endif
+    }
+
     @Published private(set) var computers: [SavedComputer] = []
-    @Published var selection: UUID?
+    @Published var destination: Destination? {
+        didSet {
+            if case .computer(let id) = destination { selection = id }
+            if destination == nil { selection = nil }
+        }
+    }
+    // Keep the last outgoing computer selected in Settings while hosting.
+    private(set) var selection: UUID?
     @Published private(set) var loadError: String?
 
     private let file: URL
@@ -72,7 +86,7 @@ final class ComputerLibrary: ObservableObject {
             loadError = LibraryError.unreadable.localizedDescription
             return
         }
-        selection = computers.first?.id
+        destination = computers.first.map { .computer($0.id) }
         loadError = nil
     }
 
@@ -85,12 +99,16 @@ final class ComputerLibrary: ObservableObject {
             throw LibraryError.duplicate(saved)
         }
         try save(computers + [computer])
-        selection = computer.id
+        destination = .computer(computer.id)
     }
 
     func forget(_ computer: SavedComputer) throws {
         try save(computers.filter { $0.id != computer.id })
-        if selection == computer.id { selection = computers.first?.id }
+        if destination == .computer(computer.id) {
+            destination = computers.first.map { .computer($0.id) }
+        } else if selection == computer.id {
+            selection = computers.first?.id
+        }
     }
 
     private func save(_ updated: [SavedComputer]) throws {

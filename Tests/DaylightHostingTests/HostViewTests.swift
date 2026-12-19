@@ -8,6 +8,11 @@ extension XCTestCase {
         _ = NSApplication.shared
         for dark in [false, true] {
             let content = view.environment(\.colorScheme, dark ? .dark : .light)
+                #if compiler(>=6.0)
+                .environment(\.appearsActive, true)
+                #else
+                .environment(\.controlActiveState, .key)
+                #endif
             let host = NSHostingView(rootView: content)
             let bounds = NSRect(origin: .zero, size: host.fittingSize)
             XCTAssertEqual(bounds.width, width, accuracy: 1)

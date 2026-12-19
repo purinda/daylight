@@ -12,6 +12,7 @@ final class DaylightDelegate: NSObject, NSApplicationDelegate {
                                workspace: NSWorkspace.shared.notificationCenter)
     #if arch(arm64)
     let host = EmbeddedHost(workspace: NSWorkspace.shared.notificationCenter)
+    lazy var hosting = HostPanelModel(host: host)
     #endif
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -45,6 +46,10 @@ struct DaylightApp: App {
     var body: some Scene {
         Window("Daylight", id: "computers") {
             DaylightWindow(library: library, session: delegate.session, adding: $adding)
+                #if arch(arm64)
+                .environmentObject(delegate.hosting)
+                .onDisappear { delegate.hosting.stop() }
+                #endif
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 944, height: 650)
