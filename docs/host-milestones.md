@@ -7,9 +7,9 @@ host stays disabled in the app until the network, permission and UX gates pass.
 
 ## 1. Library and session ownership
 
-- [ ] Build a library-only Rust crate on Apple silicon.
-- [ ] Test explicit start, single-controller admission, stale callbacks, revocation and idempotent shutdown.
-- [ ] Negotiate four independent sharing permissions, denied by default for every new session.
+- [x] Build a library-only Rust crate on Apple silicon.
+- [x] Test explicit start, single-controller admission, stale callbacks, revocation and idempotent shutdown.
+- [x] Negotiate four independent sharing permissions, denied by default for every new session.
 
 ## 2. Bidirectional sharing core
 

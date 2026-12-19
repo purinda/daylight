@@ -2,3 +2,4 @@
 /.build/
 /.swiftpm/
 /build/
+/Rust/daylight-host/target/
