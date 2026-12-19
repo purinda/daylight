@@ -1,5 +1,12 @@
 import SwiftUI
 
+extension SharingPermissions {
+    func direction(_ send: Self, _ receive: Self) -> String {
+        if contains(send) { return contains(receive) ? "Both directions" : "Send only" }
+        return contains(receive) ? "Receive only" : "Off"
+    }
+}
+
 @MainActor
 struct HostSharingControls: View {
     @ObservedObject var model: HostSharingModel
@@ -32,7 +39,6 @@ struct HostSharingControls: View {
     private func row(_ title: String, icon: String, sending: SharingPermissions, receiving: SharingPermissions,
                      button: String, disabled: Bool, action: @escaping () -> Void) -> some View {
         let send = model.permissions.contains(sending)
-        let receive = model.permissions.contains(receiving)
         return HStack(spacing: 10) {
             Image(systemName: icon)
                 .foregroundStyle(.secondary)
@@ -40,7 +46,7 @@ struct HostSharingControls: View {
                 .accessibilityHidden(true)
             Text(title)
             Spacer()
-            Text(send ? (receive ? "Both directions" : "Send only") : (receive ? "Receive only" : "Off"))
+            Text(model.permissions.direction(sending, receiving))
                 .foregroundStyle(.secondary)
             if send {
                 Button(action: action) { Text(button).frame(minWidth: 85) }

@@ -1,0 +1,369 @@
+import SwiftUI
+
+@MainActor
+package struct HostPanel: View {
+    @ObservedObject private var model: HostPanelModel
+    private let wallpaper: NSImage
+    @State private var stopping = false
+    @State private var ending: UUID?
+
+    package init(model: HostPanelModel, wallpaper: NSImage) {
+        self.model = model
+        self.wallpaper = wallpaper
+    }
+
+    package var body: some View {
+        GeometryReader { size in
+            content(compact: size.size.width < 680 || size.size.height < 620)
+        }
+        .task { await model.observeChoices() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+            model.refreshDisplays()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.checkSettings()
+            model.refreshDisplays()
+        }
+        .sheet(item: $model.sheet) { sheet in
+            HostSheet(model: model, sheet: sheet)
+                .id(sheet.id)
+                .interactiveDismissDisabled()
+                .presentationBackground(Color(nsColor: .windowBackgroundColor))
+        }
+    }
+
+    private func content(compact: Bool) -> some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: compact ? 10 : 16) {
+                    heading
+                    HostSummary(model: model, wallpaper: wallpaper, compact: compact).padding(.top, compact ? 0 : 5)
+                    if model.connected {
+                        VStack(alignment: .leading, spacing: 0) {
+                            field(model.deviceName, "laptopcomputer") { address }
+                            Divider()
+                            HostSharingControls(model: model.sharing, deviceName: model.deviceName)
+                        }
+                    } else if model.hosting {
+                        waiting
+                    } else {
+                        configuration.disabled(model.starting)
+                    }
+                }
+                .padding(.horizontal, 32)
+                .padding(.top, compact ? 22 : 32)
+                .padding(.bottom, compact ? 10 : 24)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            VStack(spacing: 16) {
+                Divider()
+                if model.hosting { sessionButtons } else { setupButtons }
+            }
+            .padding(.horizontal, 32)
+            .padding(.bottom, compact ? 20 : 32)
+        }
+        .alert("Stop Hosting?", isPresented: $stopping) {
+            Button("Cancel", role: .cancel) {}
+            Button("Stop Hosting", role: .destructive) { model.stop() }
+        } message: {
+            Text("Disconnect the device, cancel transfers and stop accepting connections. Pairing will be kept.")
+        }
+        .alert("End Session?", isPresented: Binding(
+            get: { ending != nil }, set: { if !$0 { ending = nil } }
+        ), presenting: ending) { id in
+            Button("Cancel", role: .cancel) {}
+            Button("End Session", role: .destructive) { model.endSession(id) }
+        } message: { _ in
+            Text("Disconnect \(model.deviceName) and cancel unfinished transfers. This Mac will stay available for a new session.")
+        }
+        .onChange(of: model.session?.id) { _, _ in
+            ending = nil
+            stopping = false
+        }
+    }
+
+    private var heading: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Host This Mac").font(.system(size: 27, weight: .bold))
+                Text(verbatim: model.hostname.isEmpty ? model.name : "\(model.name) · \(model.hostname)")
+                    .font(.system(size: 14))
+                    .foregroundStyle(Color.hostDetail)
+                    .textSelection(.enabled)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer()
+            Button {
+                Task { await model.showDevices() }
+            } label: {
+                Label("Paired Devices…", systemImage: "lock")
+            }
+            .fixedSize()
+            .disabled(model.starting || model.managing)
+        }
+    }
+
+    private func field(_ title: String, _ icon: String, @ViewBuilder value: () -> some View) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).foregroundStyle(Color.hostDetail).frame(width: 19).accessibilityHidden(true)
+            Text(verbatim: title)
+            Spacer(minLength: 8)
+            value().foregroundStyle(Color.hostDetail)
+        }
+        .font(.system(size: 14))
+        .frame(minHeight: model.connected ? 52 : 49)
+    }
+
+    private var configuration: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            field("Display", "display") {
+                if model.displays.isEmpty {
+                    Text("No displays")
+                } else {
+                    Picker("Display", selection: $model.displayID) {
+                        ForEach(model.displays) { Text(verbatim: $0.title).tag(Optional($0.id)) }
+                    }
+                    .labelsHidden().frame(maxWidth: 240, alignment: .trailing)
+                }
+            }
+            Divider()
+            field("Network", "globe") {
+                if model.discovering {
+                    ProgressView().controlSize(.small).accessibilityLabel("Looking for networks")
+                } else if model.networks.isEmpty {
+                    Text("No private networks")
+                } else {
+                    Picker("Network", selection: $model.networkID) {
+                        ForEach(model.networks) { Text(verbatim: $0.title).tag(Optional($0.id)) }
+                    }
+                    .labelsHidden().fixedSize()
+                }
+            }
+            Divider()
+            field("Allowed Device IP", "laptopcomputer") {
+                TextField("Allowed Device IP", text: $model.peer, prompt: Text("IPv4 address"))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.trailing)
+                    .monospacedDigit()
+                    .frame(width: 168)
+                    .disabled(model.network == nil)
+            }
+            Divider()
+            field("Show on Local Network", "wifi") {
+                Toggle("Show on Local Network", isOn: $model.advertise).labelsHidden().toggleStyle(.switch)
+            }
+            Text(model.advertise
+                 ? "Nearby devices can see \(model.name). The allowed IP address still applies."
+                 : "Connect by IP address. Daylight won’t advertise this Mac.")
+                .foregroundStyle(Color.hostDetail)
+                .padding(.leading, 29)
+        }
+    }
+
+    private var address: some View {
+        Text(verbatim: model.address).monospacedDigit().textSelection(.enabled)
+    }
+
+    private var waiting: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            field("Display", "display") { Text(verbatim: model.display?.title ?? "") }
+            Divider()
+            field("Network", "globe") { Text(verbatim: model.network?.title ?? "").textSelection(.enabled) }
+            Divider()
+            field(model.selectedDevice?.name ?? "Allowed Device IP", "laptopcomputer") { address }
+            Divider()
+            field("Local discovery", "wifi") { Text(model.advertise ? "On" : "Off") }
+            if let issue = model.issue {
+                Label(issue, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+            } else {
+                Text(model.devices.isEmpty
+                     ? "No paired devices. You’ll be asked to enter a PIN when the device requests pairing."
+                     : "Pairing is saved. Session permissions expire when you disconnect.")
+                    .foregroundStyle(Color.hostDetail)
+                    .padding(.leading, 29)
+            }
+        }
+    }
+
+    private var setupButtons: some View {
+        HStack {
+            if model.starting {
+                ProgressView().controlSize(.small)
+                Text("Starting hosting…")
+                Spacer()
+                Button("Cancel", action: model.stop).controlSize(.large)
+            } else {
+                if let issue = model.issue {
+                    Label(issue, systemImage: "exclamationmark.circle")
+                        .foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(model.setupHint)
+                        .foregroundStyle(!model.address.isEmpty && !model.canStart ? Color.red : Color.hostDetail)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                if model.permission == .screenRecording {
+                    Button("Open System Settings…", action: model.openSettings)
+                        .buttonStyle(.borderedProminent).controlSize(.large)
+                } else {
+                    Button("Start Hosting", action: model.start)
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .disabled(!model.canStart)
+                }
+            }
+        }
+    }
+
+    private var sessionButtons: some View {
+        HStack(spacing: 10) {
+            Button("Stop Hosting") {
+                if model.session != nil { stopping = true } else { model.stop() }
+            }
+            .controlSize(.large)
+            Spacer()
+            if let session = model.session {
+                switch session.phase {
+                case .approved:
+                    Button("Cancel Approval") { model.endSession(session.id) }.controlSize(.large)
+                case .starting, .streaming:
+                    if model.connected {
+                        Button("Session Details…") { model.sheet = .details(session.id) }
+                    }
+                    Button("End Session", role: .destructive) { ending = session.id }
+                        .buttonStyle(.borderedProminent).tint(.red).controlSize(.large)
+                }
+            } else if model.verifying != nil || model.authorizing {
+                ProgressView().controlSize(.small)
+                Text(model.verifying == nil ? "Allowing session…" : "Verifying device…")
+            } else if model.devices.isEmpty {
+                Text("Waiting for a pairing request…").foregroundStyle(Color.hostDetail)
+            } else if model.selectedDevice == nil {
+                Button("Choose Device…") { Task { await model.showDevices() } }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+            } else {
+                Button("Allow Session…", action: model.beginApproval)
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+            }
+        }
+    }
+}
+
+extension Color {
+    static let hostDetail = Color(nsColor: .textColor).opacity(0.76)
+}
+
+struct HostCountdown: View {
+    let deadline: ContinuousClock.Instant
+
+    var body: some View {
+        TimelineView(.periodic(from: Date(), by: 1)) { _ in
+            let remaining = max(0, Int(ContinuousClock.now.duration(to: deadline).components.seconds))
+            Text(String(format: "%d:%02d", remaining / 60, remaining % 60))
+                .monospacedDigit().fontWeight(.semibold)
+        }
+    }
+}
+
+@MainActor
+private struct HostSummary: View {
+    @ObservedObject var model: HostPanelModel
+    let wallpaper: NSImage
+    let compact: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    private var title: String {
+        switch model.session?.phase {
+        case .approved: return compact ? "Waiting for connection" : "Waiting for \(model.deviceName)"
+        case .starting: return "Connecting…"
+        case .streaming: return compact ? "Connected" : "\(model.deviceName) is connected"
+        case nil: break
+        }
+        if model.starting { return "Starting hosting…" }
+        guard model.hosting else { return "Hosting is off" }
+        if let device = model.selectedDevice { return compact ? "Device paired" : "\(device.name) is paired" }
+        return model.devices.isEmpty ? "Ready to pair" : "Choose a paired device"
+    }
+
+    @ViewBuilder private var detail: some View {
+        switch model.session?.phase {
+        case .approved(let until):
+            Text("Open Desktop on the paired device.")
+            HStack(spacing: 4) {
+                Text("Approval expires in")
+                HostCountdown(deadline: until)
+            }
+        case .starting:
+            Text("Starting the stream on \(model.display?.title ?? "this Mac")…")
+        case .streaming(let width, let height, let fps):
+            Text(verbatim: "\(model.display?.title ?? "") · \(width) × \(height) · \(fps) fps")
+            Text("\(model.access.input ? "Keyboard and mouse enabled" : "View only") · \(model.access.audio ? "Audio on" : "Audio off")")
+        case nil:
+            if !model.hosting {
+                Text("Connect from a paired device on your local network while Daylight is open.")
+            } else if model.devices.isEmpty {
+                Text(model.advertise ? "Choose \(model.name) in Daylight on the other device, then select Pair." :
+                     "Add \(model.network?.address ?? "") in Daylight on the other device, then select Pair.")
+                    .textSelection(.enabled)
+            } else {
+                Text("Approve a session before the device can view or control this Mac.")
+            }
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: compact ? 20 : 36) {
+            monitor.scaleEffect(compact ? 0.62 : 1)
+                .frame(width: compact ? 137 : 220, height: compact ? 96 : 155)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Circle().fill(model.connected ? Color.accentColor : model.hosting ? .green : .gray)
+                        .frame(width: 10, height: 10).accessibilityHidden(true)
+                    Text(verbatim: title).font(.system(size: compact ? 19 : 22, weight: .bold))
+                }
+                .padding(.bottom, 5)
+                detail.foregroundStyle(Color.hostDetail)
+            }
+            .font(.system(size: 14))
+            .lineSpacing(2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, compact ? 20 : 38)
+        .padding(.vertical, compact ? 14 : 21)
+        .frame(maxWidth: .infinity, minHeight: compact ? 124 : 197)
+        .background {
+            let dark = scheme == .dark
+            ZStack {
+                LinearGradient(colors: dark ? [Color(red: 0.20, green: 0.27, blue: 0.31), Color(white: 0.19)] :
+                                [Color(red: 0.86, green: 0.89, blue: 0.92), Color(red: 0.94, green: 0.95, blue: 0.97)],
+                               startPoint: .bottomLeading, endPoint: .topTrailing)
+                RadialGradient(colors: [dark ? Color(red: 0.32, green: 0.27, blue: 0.25) :
+                                            Color(red: 1, green: 0.93, blue: 0.86), .clear],
+                               center: UnitPoint(x: 0.16, y: 0.05), startRadius: 15, endRadius: 305)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 13))
+        .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(.primary.opacity(0.1), lineWidth: 0.5))
+    }
+
+    private var monitor: some View {
+        VStack(spacing: 0) {
+            Image(nsImage: wallpaper).resizable().scaledToFill()
+                .frame(width: 210, height: 118).clipped()
+                .padding(5).background(Color(white: 0.08))
+                .clipShape(RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(.gray, lineWidth: 0.8))
+                .overlay(alignment: .top) { Circle().fill(.indigo.opacity(0.4)).frame(width: 3).padding(.top, 1) }
+                .shadow(color: .black.opacity(0.19), radius: 7, y: 5)
+                .zIndex(1)
+            LinearGradient(colors: [.gray, Color(white: 0.84)], startPoint: .top, endPoint: .bottom)
+                .frame(width: 40, height: 24)
+            Capsule().fill(LinearGradient(colors: [Color(white: 0.92), .gray], startPoint: .top, endPoint: .bottom))
+                .frame(width: 66, height: 3)
+                .shadow(color: .black.opacity(0.35), radius: 3, y: 2)
+        }
+    }
+}

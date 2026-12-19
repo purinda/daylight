@@ -55,6 +55,7 @@ package final class HostPanelModel: ObservableObject {
     @Published private(set) var devices = [HostDevice]()
     @Published private(set) var managing = false
     @Published private(set) var issue: String?
+    @Published private(set) var deviceIssue: String?
     @Published private(set) var permission: HostPermission?
     @Published private(set) var displays = [HostDisplayChoice]()
     @Published private(set) var networks = [HostNetworkChoice]()
@@ -64,7 +65,7 @@ package final class HostPanelModel: ObservableObject {
         didSet { if networkID != oldValue { peer = "" } }
     }
     @Published var peer = "" {
-        didSet { if !hosting { issue = nil } }
+        didSet { if !hosting && permission == nil { issue = nil } }
     }
     @Published var advertise = false
     @Published var selectedDevice: HostDevice?
@@ -378,6 +379,7 @@ package final class HostPanelModel: ObservableObject {
 
     func showDevices() async {
         guard !starting, !managing, sheet == nil else { return }
+        deviceIssue = nil
         sheet = .devices
         if !hosting { await manageDevices() }
     }
@@ -386,7 +388,7 @@ package final class HostPanelModel: ObservableObject {
         guard !managing, !starting, sheet == .devices else { return }
         managing = true
         defer { managing = false }
-        issue = nil
+        deviceIssue = nil
         let operation = revision
         do {
             let certificates = try await Task.detached { [run, identity] in
@@ -401,9 +403,11 @@ package final class HostPanelModel: ObservableObject {
             if let peer, session?.peer == peer.id { clearAccess() }
             updateDevices(certificates)
         } catch {
-            if hosting { stop() }
-            issue = peer == nil ? "Couldn’t read paired devices. Check Daylight’s Keychain access." :
+            let message = peer == nil ? "Couldn’t read paired devices. Check Daylight’s Keychain access." :
                 "Couldn’t save the change. Check Keychain access and forget the device again before quitting."
+            if hosting { stop() }
+            if sheet == .devices { deviceIssue = message }
+            else { issue = message }
         }
     }
 }

@@ -183,7 +183,7 @@ final class HostSharingModelTests: XCTestCase {
             let compact = HostSharingControls(model: model, deviceName: "Orchid")
                 .frame(width: 476)
                 .background(Color(nsColor: .textBackgroundColor))
-            try render(compact, named: "09-transfer-retry", width: 476, maxHeight: 265)
+            try renderHostView(compact, named: "09-transfer-retry", width: 476, maxHeight: 265)
             model.chooseFolder(for: try XCTUnwrap(model.incoming).id)
             model.approve(try XCTUnwrap(model.prompt), folder: downloads)
             let received = folder.appending(component: "peer.bin")
@@ -238,46 +238,18 @@ final class HostSharingModelTests: XCTestCase {
         }
     }
 
-    private func render(_ view: some View, named name: String, width: CGFloat, maxHeight: CGFloat) throws {
-        _ = NSApplication.shared
-        for dark in [false, true] {
-            let content = view.environment(\.colorScheme, dark ? .dark : .light)
-            let host = NSHostingView(rootView: content)
-            let bounds = NSRect(origin: .zero, size: host.fittingSize)
-            XCTAssertEqual(bounds.width, width, accuracy: 1)
-            XCTAssertLessThanOrEqual(bounds.height, maxHeight)
-            let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
-            defer { window.contentView = nil }
-            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            window.contentView = host
-            host.frame = bounds
-            host.layoutSubtreeIfNeeded()
-            let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: bounds))
-            host.cacheDisplay(in: bounds, to: image)
-            XCTAssertFalse(window.isVisible)
-            XCTAssertEqual(image.colorAt(x: 4, y: 4)?.alphaComponent, 1)
-            if let path = ProcessInfo.processInfo.environment["DAYLIGHT_HOST_RENDERS"] {
-                let output = URL(fileURLWithPath: path, isDirectory: true)
-                try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-                let filename = name + (dark ? "-dark.png" : ".png")
-                let png = try XCTUnwrap(image.representation(using: .png, properties: [:]))
-                try png.write(to: output.appending(component: filename))
-            }
-        }
-    }
-
     func testSharingControlsAndConfirmationsFitOpaqueNativeSheets() async throws {
         try await exercise([.sendText, .receiveText, .sendFiles, .receiveFiles]) { model, _, first, peer in
             let controls = HostSharingControls(model: model, deviceName: "Orchid")
                 .frame(width: 636)
                 .background(Color(nsColor: .textBackgroundColor))
-            try render(controls, named: "08-sharing-controls", width: 636, maxHeight: 160)
+            try renderHostView(controls, named: "08-sharing-controls", width: 636, maxHeight: 160)
 
             @MainActor func checkPrompt(_ name: String) async throws {
                 try await waitUntil { model.prompt != nil }
                 let prompt = try XCTUnwrap(model.prompt)
                 let sheet = HostSharingSheet(model: model, deviceName: "Orchid", prompt: prompt)
-                try render(sheet, named: name, width: 446, maxHeight: 380)
+                try renderHostView(sheet, named: name, width: 446, maxHeight: 380)
                 model.dismiss(prompt)
             }
 
