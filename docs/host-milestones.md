@@ -33,6 +33,7 @@ service starts as part of this milestone.
 - [ ] Confirm host Keychain access across restarts and upgrades in a signed Mac build.
 - [x] Bind bounded HTTP and mutual TLS on loopback. Check PIN approval, expiry, throttling and revocation against the real client and protocol tests.
 - [x] Check launch, resume and cancel through the real Daylight client on loopback with the embedded RTSP listener. Reject launch when no endpoint is available.
+- [x] Recover from an occupied client source port before lookup and authenticated launch. Verify the original deadline, certificate checks, cancellation and no replay after submission.
 - [x] Require one expiring local authorization per paired certificate and launch or resume. Reject reuse by another paired device.
 - [x] Hold one complete pairing request for a local decision, exercise delayed approval, rejection, expiry and stop, and select trusted clients from the host.
 - [x] End the host run if any control, RTSP or sharing listener stops working. Restart without retaining session grants.

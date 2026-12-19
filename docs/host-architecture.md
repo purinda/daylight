@@ -65,6 +65,18 @@ grants. It never switches to a different interface. A fresh start is
 required. The loopback tests simulate link loss during live sharing.
 Actual LAN binding and discovery still need a separate device trial.
 
+### Recovering from an occupied client port
+
+When a control connection reports `EADDRINUSE` before sending any
+request, the [client connector](../Sources/DaylightHosts/TCPConnector.swift)
+can replace the socket once. The replacement uses a new Network.framework
+privacy context because a cached path can retain the conflicting source
+port. It keeps the destination and original deadline, rebuilds the TLS
+checks and lets the system choose an ephemeral port. A second conflict
+returns the original numeric error. The connector never enables port
+reuse, changes a host listener or resends a submitted request. Local
+network permission handling remains separate.
+
 ## Optional network discovery
 
 The internal LAN start API takes an explicit advertising choice. It

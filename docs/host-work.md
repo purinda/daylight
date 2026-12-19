@@ -1196,3 +1196,27 @@ processes exercised eight streams across both resolution orders and
 codecs. All eight had advancing timestamps, consecutive pictures and
 zero requests for a new keyframe. The intermittent address conflict
 above remains open. All exercises used loopback and isolated fixtures.
+
+## 04:34 AEDT · Replace an occupied source port before sending
+
+Reproduced the five-second lookup failure with a loopback listener
+holding the requested client port. The original client reached
+`LOOKUP`, attempt 1, POSIX 48 and never sent a request. A separate
+loopback probe showed that two fresh connections with automatic port
+selection could inherit the conflict after the initial forced bind.
+A fresh Network.framework privacy context connected immediately.
+Conversely, a previously successful path could mask a forced conflict.
+The regression uses a private context for each test. These observations
+explain how the error can persist. They do not identify the socket in
+the earlier intermittent failures or establish a cause on Linux.
+
+The control client now replaces the socket once on this exact failure
+before sending, with new TLS state and the original absolute deadline.
+No port reuse or listener changes. The original error survives persistent
+conflicts. A failure after submission cannot trigger this path.
+
+All 67 focused tests passed in debug and release. Five further release
+runs each passed an occupied lookup followed by an occupied authenticated
+launch, encrypted video and disconnect. Persistent conflicts and an
+unexpected server certificate both failed as required in all five runs.
+Next cover the dedicated sharing connection before sending its ticket.

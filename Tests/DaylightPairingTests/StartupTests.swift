@@ -243,6 +243,26 @@ final class StartupTests: XCTestCase {
         XCTAssertFalse(try progress.shouldSend(.ready))
     }
 
+    func testOnlyAnUnsentRequestCanReplaceAnOccupiedSourcePort() throws {
+        for state in [NWConnection.State.waiting(.posix(.EADDRINUSE)), .failed(.posix(.EADDRINUSE))] {
+            var progress = RequestProgress()
+            XCTAssertThrowsError(try progress.shouldSend(state)) {
+                XCTAssertTrue($0 is TCPConnector.SourcePortConflict)
+            }
+            XCTAssertTrue(try progress.shouldSend(.ready))
+            XCTAssertThrowsError(try progress.shouldSend(state)) {
+                XCTAssertEqual($0 as? SessionError, .network(.EADDRINUSE))
+            }
+            XCTAssertFalse(try progress.shouldSend(.ready))
+        }
+        var blocked = RequestProgress()
+        XCTAssertFalse(try blocked.shouldSend(.waiting(.posix(.EADDRINUSE)), localNetworkDenied: true))
+        XCTAssertEqual(blocked.deadlineError, .localNetworkDenied)
+        XCTAssertThrowsError(try blocked.shouldSend(.failed(.posix(.EADDRINUSE)))) {
+            XCTAssertEqual($0 as? SessionError, .localNetworkDenied)
+        }
+    }
+
     func testWaitingPreservesLocalPermissionFailureAndRejectsTLS() throws {
         var progress = RequestProgress()
         XCTAssertFalse(try progress.shouldSend(.waiting(.posix(.ENETDOWN)), localNetworkDenied: true))

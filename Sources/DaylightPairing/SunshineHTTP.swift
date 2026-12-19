@@ -26,7 +26,7 @@ struct SunshineHTTP: Sendable {
     }
 
     func reply(_ path: String, query: String, timeout: TimeInterval,
-               post: Data? = nil, contentType: String? = nil) async throws -> Reply {
+               post: Data? = nil, contentType: String? = nil, connector: TCPConnector = .system) async throws -> Reply {
         try Task.checkCancellation()
         let port = trust?.port ?? endpoint.port
         let host = endpoint.host.contains(":")
@@ -40,9 +40,15 @@ struct SunshineHTTP: Sendable {
         }
         var message = Data((headers + "\r\n").utf8)
         if let post { message.append(post) }
-        let connection = try Exchange(host: endpoint.host, port: port, trust: trust)
         let publicProbe = trust == nil && path == "/serverinfo" && query.isEmpty && post == nil
-        return try await connection.run(message, timeout: timeout, publicProbe: publicProbe)
+        do {
+            return try await connector.open(timeout: timeout) { deadline, parameters in
+                let connection = try Exchange(host: endpoint.host, port: port, trust: trust, parameters: parameters)
+                return try await connection.run(message, deadline: deadline, publicProbe: publicProbe)
+            }
+        } catch is TCPConnector.SourcePortConflict {
+            throw SessionError.network(.EADDRINUSE)
+        }
     }
 }
 
@@ -75,7 +81,7 @@ struct RequestProgress {
         if localNetworkDenied { return .localNetworkDenied }
         if routeIssue == .localNetworkDenied {
             switch failure {
-            case .network(.EPERM), .network(.EACCES), .nameLookup: return .localNetworkDenied
+            case .network(.EPERM), .network(.EACCES), .network(.EADDRINUSE), .nameLookup: return .localNetworkDenied
             default: if failure.transientLookupFailure { return .localNetworkDenied }
             }
         }
@@ -83,6 +89,10 @@ struct RequestProgress {
     }
 
     mutating func shouldSend(_ state: NWConnection.State, localNetworkDenied: Bool = false) throws -> Bool {
+        if !sent, !localNetworkDenied, routeIssue != .localNetworkDenied,
+           let conflict = TCPConnector.SourcePortConflict(state) {
+            throw conflict
+        }
         switch state {
         case .waiting(let error):
             let problem = reason(for: error, localNetworkDenied: localNetworkDenied)
@@ -113,8 +123,8 @@ struct RequestProgress {
     }
 }
 
-/// One connection per request. No redirects, credential cache, TLS resumption,
-/// or automatic GET retries (a launch request changes state on the host).
+/// One socket per exchange. Never replay a submitted GET, follow redirects,
+/// cache credentials or resume TLS.
 private final class Exchange: @unchecked Sendable {
     // All mutable state, including TLS callbacks and cancellation, is confined to queue.
     private let queue = DispatchQueue(label: "app.daylight.mac.sunshine")
@@ -128,7 +138,7 @@ private final class Exchange: @unchecked Sendable {
     private var identityRequested = false
     private let secure: Bool
 
-    init(host: String, port: Int, trust: SunshineHTTP.Trust?) throws {
+    init(host: String, port: Int, trust: SunshineHTTP.Trust?, parameters: TCPConnector.Parameters) throws {
         secure = trust != nil
         var tls: NWProtocolTLS.Options?
         if let trust {
@@ -157,16 +167,16 @@ private final class Exchange: @unchecked Sendable {
         guard let raw = UInt16(exactly: port), let service = NWEndpoint.Port(rawValue: raw) else {
             throw SessionError.invalidResponse
         }
-        connection = NWConnection(host: NWEndpoint.Host(host), port: service,
-                                  using: NWParameters(tls: tls, tcp: NWProtocolTCP.Options()))
+        connection = NWConnection(host: NWEndpoint.Host(host), port: service, using: parameters(tls))
     }
 
-    func run(_ message: Data, timeout: TimeInterval, publicProbe: Bool) async throws -> SunshineHTTP.Reply {
+    func run(_ message: Data, deadline: DispatchTime, publicProbe: Bool) async throws -> SunshineHTTP.Reply {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { completion in
                 queue.async {
                     self.completion = completion
                     guard !self.cancelled else { return self.finish(.failure(CancellationError())) }
+                    guard DispatchTime.now() < deadline else { return self.finish(.failure(SessionError.timedOut)) }
                     self.connection.pathUpdateHandler = { [weak self = self] path in
                         if path.unsatisfiedReason == .localNetworkDenied {
                             self?.progress.observedLocalNetworkBlock()
@@ -199,7 +209,7 @@ private final class Exchange: @unchecked Sendable {
                         }
                     }
                     self.connection.start(queue: self.queue)
-                    self.scheduleDeadline(after: timeout, publicProbe: publicProbe)
+                    self.scheduleDeadline(deadline, publicProbe: publicProbe)
                 }
             }
         } onCancel: {
@@ -210,14 +220,14 @@ private final class Exchange: @unchecked Sendable {
         }
     }
 
-    private func scheduleDeadline(after interval: TimeInterval, publicProbe: Bool) {
-        queue.asyncAfter(deadline: .now() + interval) { [weak self] in
+    private func scheduleDeadline(_ deadline: DispatchTime, publicProbe: Bool) {
+        queue.asyncAfter(deadline: deadline) { [weak self] in
             guard let self, self.completion != nil else { return }
             if self.progress.extendForPermission(publicProbe: publicProbe) {
                 // Re-evaluate the route if an Allow decision did not trigger
                 // a network change. restart() acts only in the waiting state.
                 self.connection.restart()
-                self.scheduleDeadline(after: 15, publicProbe: publicProbe)
+                self.scheduleDeadline(.now() + 15, publicProbe: publicProbe)
             } else {
                 self.finish(.failure(self.progress.deadlineError))
             }
