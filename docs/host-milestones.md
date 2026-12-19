@@ -94,6 +94,7 @@ service starts as part of this milestone.
 - [x] Measure H.264 latency, submission gaps and thermal state at 1440p and 4K with moving synthetic pictures on loopback.
 - [x] Drain cold decoder startup within a shared 16 ms budget. Verify the three-picture limit, failure paths and both resolution orders with H.264 and HEVC.
 - [x] Preserve video presentation time over missed timer intervals while keeping the transmitted picture numbers consecutive. Check the real client after a 250 ms stall.
+- [x] Keep audio, recorded input and revocation responsive during a blocked video read. Check both resumption and late completion after revocation on loopback.
 - [x] Verify hardware HEVC Main at 1440p and 4K through Daylight’s decoder, including forced keyframes.
 - [x] Packetise hardware HEVC and H.264 at the smallest negotiated packet size with real parity. Reject unsupported formats and malformed prefixes.
 - [x] Negotiate HEVC with the real client, keep H.264 when either peer declines HEVC, and repeat motion and recovery checks.

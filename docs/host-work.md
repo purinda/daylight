@@ -1118,3 +1118,28 @@ runs with 24 injected delays each stayed within 50 ms. The 4K H.264
 sample was within 8 ms, although the longest gap between 10 ms reads
 was still 19.61 ms. Next isolate slow video preparation from the audio
 and input clock, then repeat the measurements.
+
+## 04:14 AEDT · Keep video preparation off the audio and input clock
+
+Holding one video read after the client had a picture caused a recorded
+pointer move to time out after two seconds. Reading and submitting the
+surface occupied the same serial queue that delivers input and audio.
+Input handling itself could also request extra surfaces.
+
+A serial video worker now prepares only the newest requested picture.
+Input and outgoing frames use a cheap availability check on the media
+queue. One outstanding surface read can finish after stop. The retired
+encoder refuses it. The regression checks continued audio, a recorded
+move and just one blocked read. It then resumes delivery or revokes the
+controller, verifies termination and releases the late read.
+
+Five debug and 22 release checks passed. Two extended release runs
+measured each resolution for 30 seconds per codec on the same Mac.
+Both codecs sustained about 60 fps at 1440p. At 4K H.264 achieved 54.67
+fps and HEVC 60.00 fps. The p95 interval from surface preparation to
+client observation was 21.99 ms and 26.49 ms respectively. All four
+samples had zero frame number gaps, invalid timestamps and refresh
+requests. Decoded audio tracked elapsed time within 1.3 ms over each
+sample. The longest gap between 10 ms reads reached 19.90 ms. These
+figures exclude live capture, output devices and the physical network.
+Next exercise both 4K codecs with simultaneous file and clipboard traffic.

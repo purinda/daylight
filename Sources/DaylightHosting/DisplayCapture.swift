@@ -107,6 +107,8 @@ final class DisplayCapture: HostMediaSource, @unchecked Sendable {
         if notify { failed() }
     }
 
+    var hasVideo: Bool { lock.withLock { latest != nil } }
+
     func latestVideo() -> CVPixelBuffer? {
         lock.withLock { latest }
     }

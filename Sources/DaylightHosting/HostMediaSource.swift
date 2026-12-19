@@ -7,6 +7,10 @@ import CoreVideo
 /// newest surface and an exact number of interleaved 48 kHz stereo samples.
 protocol HostMediaSource: AnyObject, Sendable {
     func start() async throws
+    /// This check runs on the media queue and must never prepare a frame.
+    var hasVideo: Bool { get }
+    /// Only the video worker reads a surface. Audio, status checks and stop
+    /// can run concurrently. An outstanding read may finish after stop.
     func latestVideo() -> CVPixelBuffer?
     func drainStereo(into buffer: UnsafeMutableBufferPointer<Float>)
     func stop()
@@ -63,6 +67,7 @@ struct HostDesktop: Sendable {
             pixels = try HostVideoEncoder.testPattern(width: width, height: height)
         }
         func start() async throws {}
+        var hasVideo: Bool { true }
         func latestVideo() -> CVPixelBuffer? { pixels }
         func drainStereo(into buffer: UnsafeMutableBufferPointer<Float>) { buffer.update(repeating: 0) }
         func stop() {}

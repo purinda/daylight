@@ -1,5 +1,4 @@
 import CDaylightHost
-import CoreVideo
 import Foundation
 
 /// One stream from launch until disconnect.
@@ -9,6 +8,7 @@ final class HostedStream: @unchecked Sendable {
     enum Failure: Error { case sockets, codec }
     let endpoints: StreamEndpoints
     private let queue = DispatchQueue(label: "app.daylight.host.media", qos: .userInteractive)
+    private let videoWorker = DispatchQueue(label: "app.daylight.host.video", qos: .userInteractive)
     private let desktop: HostDesktop
     private var input: HostInputSink?
     private var nextInputCheck = DispatchTime.now()
@@ -33,6 +33,7 @@ final class HostedStream: @unchecked Sendable {
     private var authenticated = false
     private var forceIDR = true
     private var lastVideoTick: UInt64?
+    private var preparingVideo = false
     private var audioSequence: UInt16 = 0
     private var audioTimestamp: UInt32 = 0
     private var connected: (@Sendable () -> Void)?
@@ -118,16 +119,16 @@ final class HostedStream: @unchecked Sendable {
         audio = try HostAudioEncoder(durationMs: audioMs)
         audioRecovery = dl_audio_recovery_create(UInt32(audioMs), dl_audio_fec_encode)
         guard audioRecovery != nil else { throw Failure.codec }
-        encoder = try HostVideoEncoder(width: launch.width, height: launch.height, fps: launch.fps,
+        let width = launch.width, height = launch.height, fps = launch.fps
+        encoder = try HostVideoEncoder(width: width, height: height, fps: fps,
                                        bitrateKbps: media.bitrate, codec: media.codec) { [weak self] bytes, idr, timestamp in
             self?.queue.async { [weak self] in
-                self?.sendFrame(bytes, keyframe: idr, timestamp: timestamp)
+                self?.sendFrame(bytes, keyframe: idr, timestamp: timestamp, width: width, height: height)
             }
         }
         controlDeadline = .now() + Self.timeout
         let network = DispatchSource.makeTimerSource(queue: queue)
         network.schedule(deadline: .now(), repeating: .milliseconds(audioMs), leeway: .microseconds(200))
-        let width = launch.width, height = launch.height, fps = launch.fps
         network.setEventHandler { [weak self] in
             self?.poll(width: width, height: height, fps: fps)
         }
@@ -190,7 +191,7 @@ final class HostedStream: @unchecked Sendable {
             }
             // The controller must have a picture before it can interact.
             if pictureDeadline != nil {
-                if message.type == 0x0206, source?.latestVideo() != nil {
+                if message.type == 0x0206, source?.hasVideo == true {
                     input?.receive(message.payload)
                 }
                 controlDeadline = now + Self.timeout
@@ -222,27 +223,45 @@ final class HostedStream: @unchecked Sendable {
     }
 
     private func submit() {
-        guard sourceReady, let videoTimer, let encoder else { return }
-        // Dispatch coalesces timer firings while the queue is busy. Advance
-        // presentation time through every missed tick, including encoder
-        // backpressure, but submit only the newest surface. The packetizer
-        // numbers the pictures that actually reach it independently.
-        let tick = lastVideoTick.map { $0 + UInt64(max(1, videoTimer.data)) } ?? 0
-        guard let buffer = source?.latestVideo() else {
-            if lastVideoTick != nil { lastVideoTick = tick }
-            return
-        }
-        lastVideoTick = tick
-        do {
-            try encoder.encode(buffer, frame: tick, forceKeyframe: forceIDR)
-            forceIDR = false
-        } catch HostVideoEncoder.Failure.backpressure {
-            // Keep the queue bounded and let the next timer tick retry.
-        } catch { finish() }
+        guard sourceReady, let videoTimer, lastVideoTick != nil || source?.hasVideo == true else { return }
+        // Count every elapsed interval, including coalesced timer firings.
+        // The packetizer numbers transmitted pictures independently.
+        lastVideoTick = lastVideoTick.map { $0 + UInt64(max(1, videoTimer.data)) } ?? 0
+        prepareLatestVideo()
     }
 
-    private func sendFrame(_ bytes: Data, keyframe: Bool, timestamp: UInt32) {
-        guard let packetizer else { return }
+    /// Reading a surface and submitting to VideoToolbox can each block.
+    /// Keep one job in progress. While busy, replace only the requested
+    /// tick so the next job will fetch the newest available surface.
+    private func prepareLatestVideo() {
+        guard !preparingVideo, let tick = lastVideoTick, let source, let encoder else { return }
+        preparingVideo = true
+        let force = forceIDR
+        forceIDR = false
+        videoWorker.async { [weak self] in
+            let submitted: Bool
+            do {
+                if let buffer = source.latestVideo() {
+                    try encoder.encode(buffer, frame: tick, forceKeyframe: force)
+                    submitted = true
+                } else { submitted = false }
+            } catch HostVideoEncoder.Failure.backpressure {
+                submitted = false
+            } catch {
+                self?.queue.async { [weak self] in self?.finish() }
+                return
+            }
+            self?.queue.async { [weak self] in
+                guard let self, self.encoder === encoder else { return }
+                self.preparingVideo = false
+                if force && !submitted { self.forceIDR = true }
+                if self.lastVideoTick != tick { self.prepareLatestVideo() }
+            }
+        }
+    }
+
+    private func sendFrame(_ bytes: Data, keyframe: Bool, timestamp: UInt32, width: Int, height: Int) {
+        guard let packetizer, source?.hasVideo == true else { return }
         let context = Unmanaged.passUnretained(self).toOpaque()
         let sent = bytes.withUnsafeBytes { raw in
             dl_video_packetize(packetizer, raw.bindMemory(to: UInt8.self).baseAddress,
@@ -254,8 +273,9 @@ final class HostedStream: @unchecked Sendable {
         }
         guard sent else { forceIDR = true; return }
         if pictureDeadline == nil {
-            guard keyframe, let pixels = source?.latestVideo() else { return }
-            input = desktop.input?(CVPixelBufferGetWidth(pixels), CVPixelBufferGetHeight(pixels))
+            guard keyframe else { return }
+            // The encoder checks every submitted surface against this mode.
+            input = desktop.input?(width, height)
             connected?()
             connected = nil
         }

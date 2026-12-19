@@ -39,7 +39,9 @@ final class MotionFixture: HostMediaSource, @unchecked Sendable {
     func stop() {}
     func drainStereo(into buffer: UnsafeMutableBufferPointer<Float>) { buffer.update(repeating: 0) }
 
-    // Only the host's serial media queue produces surfaces. A pool never
+    var hasVideo: Bool { !failed.withLock { $0 } }
+
+    // Only the host's serial video worker produces surfaces. A pool never
     // returns an image still retained by the hardware encoder.
     func latestVideo() -> CVPixelBuffer? {
         let index = starts.withLock { $0.count }
@@ -101,9 +103,8 @@ final class MotionFixture: HostMediaSource, @unchecked Sendable {
         return index
     }
 
-    /// The stream has passed its first keyframe and receives no input. The
-    /// only remaining source reads are encoder ticks. Compare source and
-    /// decoder submission numbers independently of observation frequency.
+    /// Compare source and decoder submission numbers independently of
+    /// observation frequency. Only encoder submissions read surfaces.
     @MainActor
     func measure(_ decoder: VideoDecoder, duration: Duration) async throws {
         let context = CIContext()

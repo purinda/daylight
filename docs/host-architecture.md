@@ -216,6 +216,19 @@ RTP timestamps follow elapsed intervals at 90 kHz. Rust assigns
 consecutive picture numbers independently so a missed encoding
 opportunity does not tell the receiver that a transmitted frame was lost.
 
+Each stream has a serial video worker inside Daylight. It reads a surface
+and submits it to VideoToolbox. Only one such job can run at a time.
+Ticks arriving in the meantime replace the requested timestamp without
+queuing surfaces. The encoder separately limits pending pictures to three.
+The media queue retains control of the network, audio, input and deadlines.
+It checks surface availability without requesting another frame. Input
+starts only after a complete keyframe using the dimensions verified by
+the encoder. Teardown retires the encoder and packetizer even if a
+surface read is still pending. A late read cannot transmit a picture.
+The [blocked video test](../Tests/DaylightHostingTests/DelayedVideoTests.swift)
+exercises both resuming and revoking that stream while audio and input
+continue.
+
 The [timing test](../Tests/DaylightHostingTests/LoopbackTiming.swift)
 pauses the media sender for 250 ms. It checks the timestamp gap and
 picture numbers in the real client decoder callback. The motion tests

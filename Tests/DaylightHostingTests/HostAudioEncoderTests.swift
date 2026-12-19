@@ -9,6 +9,7 @@ final class HostAudioEncoderTests: XCTestCase {
 
         init(_ fill: @escaping @Sendable (UnsafeMutableBufferPointer<Float>) -> Void) { self.fill = fill }
         func start() async throws {}
+        var hasVideo: Bool { false }
         func latestVideo() -> CVPixelBuffer? { nil }
         func drainStereo(into buffer: UnsafeMutableBufferPointer<Float>) { fill(buffer) }
         func stop() {}
