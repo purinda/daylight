@@ -41,7 +41,8 @@ service starts as part of this milestone.
 - [x] Implement opt-in Bonjour registration on the selected interface. Test confirmation, conflict, failure, expiry and withdrawal with an isolated registrar.
 - [x] Bind a discovered Daylight name to the verified control connection for launch, resume and sharing. Reject redirects and preserve Sunshine connections.
 - [ ] Verify discovery from a second device and test pairing approval with the host operator present.
-- [ ] Exercise launch, resume, cancel, an occupied host, a changed certificate and listener teardown on loopback, then on a LAN with Moonlight.
+- [x] Exercise launch, resume, cancel, an occupied host, a changed certificate and listener teardown on loopback.
+- [ ] Repeat those lifecycle and trust checks on a physical LAN with Moonlight.
 
 ## 5. Live sharing transport and Mac adapters
 

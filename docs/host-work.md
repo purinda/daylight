@@ -509,3 +509,21 @@ The p95 delay to the recording input device was 5.64–6.14 ms. Clipboard
 p95 including applying to the other pasteboard was 1.81–2.14 ms toward
 the client and 1.89–2.00 ms toward the host. These figures cover same-Mac
 loopback only. The installed app and system pasteboard were untouched.
+
+## 01:39 AEDT · Occupied desktops and changed certificates
+
+A second paired controller with a fresh local grant could neither resume
+nor cancel another controller’s active desktop. Revoking the second
+controller preserved the first controller’s input, clipboard and file
+session. A new synthetic host with the same UUID, same name and new
+certificate failed the client’s checks for both desktop and sharing.
+Explicit pairing updated the pin and required fresh authorization.
+
+One combined debug run reported network errors after about five seconds
+in a lookup and a separate pairing exchange. The underlying POSIX code
+was absent from the XCTest description. All five isolated repetitions
+of each affected test and the changed-certificate test passed. Repeating
+the complete selection passed all 16 tests in debug and release. There
+is no confirmed cause for the transient connection failures. No timeouts,
+retry rules or assertions were relaxed. Next revoke the active controller
+mid-transfer and verify staging cleanup and clipboard denial at both ends.

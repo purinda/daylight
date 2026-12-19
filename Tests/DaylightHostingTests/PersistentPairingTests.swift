@@ -25,6 +25,61 @@ final class PersistentPairingTests: XCTestCase {
                                            height: 720, fps: 60, bitrateKbps: 15_000)
     }
 
+    func testSameComputerWithANewCertificateRequiresExplicitPairing() async throws {
+        let peers = IsolatedPairings()
+        let client = SunshineSessionClient(store: peers)
+        let firstHost = try makeHost(MemoryHostIdentityStorage())
+        defer { firstHost.stop() }
+        let first = try await firstHost.startLoopback(name: "Studio", streaming: true)
+        try await pair(client, with: first)
+        let original = try XCTUnwrap(peers.load(first.id))
+        let controller = try ClientCredentials.certificateDER(original.client.certificate)
+        firstHost.stop()
+
+        // A replacement installation announces the original UUID and
+        // trusts the original controller, but has a different TLS identity.
+        struct Replacement: Encodable {
+            let version = 1
+            let credentials: ClientCredentials
+            let trusted: [Data]
+        }
+        let generated = try ClientCredentials.generate()
+        let identity = ClientCredentials(id: first.id, certificate: generated.certificate,
+                                         privateKey: generated.privateKey)
+        let bytes = try PropertyListEncoder().encode(Replacement(credentials: identity, trusted: [controller]))
+        let host = try makeHost(MemoryHostIdentityStorage(item: bytes))
+        defer { host.stop() }
+        let run = try await host.startLoopback(name: "Studio", streaming: true, sharing: true)
+        XCTAssertEqual(run.id, first.id)
+        try run.authorize(controller, .synthetic, [.sendText])
+        do {
+            try await launch(client, on: run)
+            XCTFail("Accepted a replacement host certificate")
+        } catch { XCTAssertEqual(error as? SessionError, .changedCertificate) }
+        do {
+            _ = try await client.sharingInvitation(id: run.id, endpoint: endpoint(run))
+            XCTFail("Requested sharing with an unverified host")
+        } catch { XCTAssertEqual(error as? SessionError, .changedCertificate) }
+        XCTAssertEqual(host.status, .available)
+        XCTAssertNil(run.sharing())
+        XCTAssertTrue(peers.load(run.id)?.serverDER == original.serverDER)
+
+        try await pair(client, with: run)
+        let paired = try XCTUnwrap(peers.load(run.id))
+        XCTAssertTrue(paired.serverDER == (try ClientCredentials.certificateDER(identity.certificate)))
+        let replacement = try ClientCredentials.certificateDER(paired.client.certificate)
+        XCTAssertFalse(replacement == controller)
+        do {
+            try await launch(client, on: run)
+            XCTFail("A new client identity inherited the previous grant")
+        } catch let error as StartupFailure {
+            XCTAssertEqual(error.cause, .rejected(403))
+        }
+        try run.authorize(replacement, .synthetic, [])
+        try await launch(client, on: run)
+        XCTAssertEqual(host.status, .inSession)
+    }
+
     func testRestartRetainsTrustButNeverRetainsAnUnusedGrant() async throws {
         let storage = MemoryHostIdentityStorage()
         let firstHost = try makeHost(storage)

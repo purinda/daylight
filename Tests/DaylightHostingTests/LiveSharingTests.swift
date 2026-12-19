@@ -92,7 +92,8 @@ final class LiveSharingTests: XCTestCase {
         let store = IsolatedPairings()
         let client = SunshineSessionClient(store: store)
         try await pair(client, with: run, at: endpoint)
-        let other = SunshineSessionClient(store: IsolatedPairings())
+        let otherStore = IsolatedPairings()
+        let other = SunshineSessionClient(store: otherStore)
         try await pair(other, with: run, at: endpoint)
         let der = try ClientCredentials.certificateDER(XCTUnwrap(store.load(run.id)).client.certificate)
         try run.authorize(der, desktop, all)
@@ -152,6 +153,13 @@ final class LiveSharingTests: XCTestCase {
         let local = try XCTUnwrap(run.sharing())
         XCTAssertEqual(remote.permissions, all)
         XCTAssertEqual(local.permissions, all)
+        let competing = try XCTUnwrap(otherStore.load(run.id))
+        try await checkOccupiedHost(run, at: verified, client: other, pairing: competing)
+        XCTAssertEqual(host.status, .inSession)
+        XCTAssertTrue(run.sharing() === local)
+        XCTAssertEqual(recorder.releases, 0)
+        XCTAssertEqual(local.permissions, all)
+        XCTAssertEqual(remote.permissions, all)
         do {
             let replay = try await SharingSession.connect(invitation, grants: all)
             replay.stop()
@@ -194,6 +202,28 @@ final class LiveSharingTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertTrue(remote.permissions.isEmpty)
+    }
+
+    private func checkOccupiedHost(_ run: HostRun, at endpoint: HostEndpoint,
+                                   client: SunshineSessionClient, pairing: Pairing) async throws {
+        // Even a new local authorization for a second controller cannot
+        // transfer ownership of the running desktop, input or sharing.
+        let der = try ClientCredentials.certificateDER(pairing.client.certificate)
+        try run.authorize(der, .synthetic, all)
+        do {
+            _ = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                               height: 720, fps: 60, bitrateKbps: 15_000)
+            XCTFail("Second controller resumed the first controller's desktop")
+        } catch { XCTAssertEqual(error as? SessionError, .unauthorized) }
+        let trust = try SunshineHTTP.Trust(port: Int(run.securePort), identity: pairing.client.identity(),
+                                            serverDER: pairing.serverDER)
+        let http = SunshineHTTP(endpoint: endpoint, trust: trust)
+        let cancel = try await http.request("/cancel", query: "uniqueid=" + pairing.client.uniqueID)
+        XCTAssertThrowsError(try SunshineResponse(cancel)) { error in
+            XCTAssertEqual(error as? SessionError, .unauthorized)
+        }
+        try await expectDenied(client, run, endpoint)
+        try run.revoke(der)
     }
 
     private func pair(_ client: SunshineSessionClient, with run: HostRun, at endpoint: HostEndpoint) async throws {
