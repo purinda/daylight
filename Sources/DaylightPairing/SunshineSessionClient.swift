@@ -4,14 +4,14 @@ import Foundation
 import Security
 
 public actor SunshineSessionClient {
-    typealias SendRequest = @Sendable (SunshineHTTP, String, String, TimeInterval) async throws -> Data
+    typealias SendRequest = @Sendable (SunshineHTTP, String, String, TimeInterval) async throws -> SunshineHTTP.Reply
     private let send: SendRequest
     private let store: any PairingStore
     private var busy = false
 
     public init() { self.init(store: KeychainStore()) }
     init(store: any PairingStore, send: @escaping SendRequest = { http, path, query, timeout in
-        try await http.request(path, query: query, timeout: timeout)
+        try await http.reply(path, query: query, timeout: timeout)
     }) {
         self.store = store
         self.send = send
@@ -64,17 +64,17 @@ public actor SunshineSessionClient {
         let (port, _) = try await publicInfo(id, at: endpoint, recover: true)
         let (http, initial) = try await authenticate(id, at: endpoint, port: port, pairing: pairing)
         let client = pairing.client
-        var server = try DesktopStatus(initial)
-        let desktop = try await request(.applications, http, query: client.query) { try $0.desktopID() }
+        var server = try DesktopStatus(initial.response)
+        let desktop = try await request(.applications, http, query: client.query) { reply, _ in try reply.desktopID() }
         if server.current != 0 {
             guard server.current == desktop else { throw SessionError.otherApp }
             // Sunshine resumes the running app regardless of the appid in the
             // query. Check again after the app list, before sending any keys.
             let fresh = try await verifiedInfo(id, http: http, port: port, client: client)
-            server = try DesktopStatus(fresh)
-            guard server.current == 0 || server.current == desktop else { throw SessionError.otherApp }
+            guard fresh.daylightEndpoint == initial.daylightEndpoint else { throw SessionError.changedHost }
+            server = try DesktopStatus(fresh.response)
         }
-        let resume = server.current == desktop
+        let operation = try server.operation(for: desktop)
 
         var key = Data(count: 16)
         guard key.withUnsafeMutableBytes({ SecRandomCopyBytes(kSecRandomDefault, $0.count, $0.baseAddress!) })
@@ -89,39 +89,63 @@ public actor SunshineSessionClient {
             + "&localAudioPlayMode=0&surroundAudioInfo=196610&hdrMode=0"
             + "&remoteControllersBitmap=0&gcmap=0&gcpersist=0"
             + String(cString: LiGetLaunchUrlQueryParameters())
-        let url = try await request(resume ? .resume : .launch, http, query: query) {
-            try $0.sessionURL(resumed: resume)
+        let url = try await request(operation, http, query: query) { reply, peer in
+            let url = try reply.sessionURL(resumed: operation == .resume)
+            if let bound = initial.daylightEndpoint {
+                guard peer?.literal == bound.host, let url, let parts = URLComponents(string: url),
+                      parts.scheme == "rtspenc", parts.host == bound.host else { throw SessionError.invalidResponse }
+            }
+            return url
         }
         try Task.checkCancellation()
-        return StreamLaunch(host: endpoint.host, appVersion: server.version, gfeVersion: server.gfeVersion,
+        return StreamLaunch(host: http.endpoint.host, daylightEndpoint: initial.daylightEndpoint,
+                            appVersion: server.version, gfeVersion: server.gfeVersion,
                             codecSupport: server.codecs, sessionURL: url, inputKey: key, inputIV: iv,
                             width: width, height: height, fps: fps, bitrateKbps: bitrateKbps)
     }
 
     private func publicInfo(_ id: UUID, at endpoint: HostEndpoint, recover: Bool = false) async throws -> (Int, SunshineResponse) {
         let http = SunshineHTTP(endpoint: endpoint, trust: nil)
-        return try await request(.lookup, http, query: "", recover: recover) {
-            (try $0.checkHost(id, authenticated: false), $0)
+        return try await request(.lookup, http, query: "", recover: recover) { reply, _ in
+            (try reply.checkHost(id, authenticated: false), reply)
         }
+    }
+
+    private struct VerifiedHost {
+        let response: SunshineResponse
+        let daylightEndpoint: HostEndpoint?
     }
 
     private func authenticate(_ id: UUID, at endpoint: HostEndpoint, port: Int,
-                              pairing: Pairing) async throws -> (SunshineHTTP, SunshineResponse) {
+                              pairing: Pairing) async throws -> (SunshineHTTP, VerifiedHost) {
         let trust = try SunshineHTTP.Trust(port: port, identity: pairing.client.identity(), serverDER: pairing.serverDER)
         let http = SunshineHTTP(endpoint: endpoint, trust: trust)
         let server = try await verifiedInfo(id, http: http, port: port, client: pairing.client)
-        return (http, server)
+        // Keep a discovered Daylight host on the verified address for every
+        // remaining request, media transport and optional sharing connection.
+        guard let bound = server.daylightEndpoint else { return (http, server) }
+        return (SunshineHTTP(endpoint: bound, trust: trust), server)
     }
 
-    private func verifiedInfo(_ id: UUID, http: SunshineHTTP, port: Int, client: ClientCredentials) async throws -> SunshineResponse {
-        try await request(.verify, http, query: client.query) {
-            guard try $0.checkHost(id, authenticated: true) == port else { throw SessionError.invalidResponse }
-            return $0
+    private func verifiedInfo(_ id: UUID, http: SunshineHTTP, port: Int,
+                              client: ClientCredentials) async throws -> VerifiedHost {
+        let (server, peer) = try await request(.verify, http, query: client.query) { reply, peer in
+            guard try reply.checkHost(id, authenticated: true) == port else { throw SessionError.invalidResponse }
+            return (reply, peer)
         }
+        guard server.fields["DaylightHostVersion"] == "1" else {
+            return VerifiedHost(response: server, daylightEndpoint: nil)
+        }
+        let requested = http.endpoint.host
+        guard let peer, server.fields["LocalIP"] == peer.literal,
+              requested == peer.literal || (requested.hasSuffix(".local") && peer != .loopback)
+        else { throw SessionError.invalidResponse }
+        let endpoint = try HostEndpoint(host: peer.literal, port: http.endpoint.port)
+        return VerifiedHost(response: server, daylightEndpoint: endpoint)
     }
 
     private func request<T>(_ step: StartupFailure.Step, _ http: SunshineHTTP, query: String,
-                            recover: Bool = false, decode: (SunshineResponse) throws -> T) async throws -> T {
+                            recover: Bool = false, decode: (SunshineResponse, DaylightIPv4?) throws -> T) async throws -> T {
         let timeout: TimeInterval = step == .resume || step == .launch ? 30 : 5
         // Only Connect's initial, anonymous status check is replayable. Each
         // call to send creates a fresh Exchange and NWConnection for the same host.
@@ -130,9 +154,9 @@ public actor SunshineSessionClient {
         while true {
             try Task.checkCancellation()
             do {
-                let data = try await send(http, step.path, query, timeout)
+                let reply = try await send(http, step.path, query, timeout)
                 try Task.checkCancellation()
-                return try decode(SunshineResponse(data))
+                return try decode(SunshineResponse(reply.body), reply.authenticatedPeer)
             } catch let error as SessionError {
                 try Task.checkCancellation()
                 if canRetry && attempt == 1 && error.transientLookupFailure {
@@ -170,6 +194,14 @@ private struct DesktopStatus {
         self.codecs = codecs
         self.current = current
     }
+
+    // Decide once from the latest authenticated state. The outgoing path
+    // and expected reply field must describe the very same operation.
+    func operation(for desktop: Int32) throws -> StartupFailure.Step {
+        if current == 0 { return .launch }
+        guard current == desktop else { throw SessionError.otherApp }
+        return .resume
+    }
 }
 
 private extension ClientCredentials {
@@ -189,8 +221,8 @@ package struct SharingInvitation: @unchecked Sendable {
 }
 
 extension SunshineSessionClient {
-    /// Only a numeric endpoint can be reused without another name resolution.
-    /// Take the sharing port from the authenticated reply, never a redirect.
+    /// Use the numeric endpoint from the verified Daylight launch. A discovered
+    /// hostname or a redirect from the ticket can never select this connection.
     package func sharingInvitation(id: UUID, endpoint: HostEndpoint) async throws -> SharingInvitation {
         guard let address = DaylightIPv4(endpoint.host) else { throw SessionError.invalidResponse }
         guard !busy else { throw SessionError.busy }
@@ -199,10 +231,11 @@ extension SunshineSessionClient {
         guard let pairing = try store.load(id) else { throw SessionError.missingPairing }
         let (port, _) = try await publicInfo(id, at: endpoint)
         let (http, verified) = try await authenticate(id, at: endpoint, port: port, pairing: pairing)
-        guard verified.fields["LocalIP"] == address.literal else { throw SessionError.invalidResponse }
-        let data = try await send(http, "/daylight-share", "version=1", 5)
+        guard verified.daylightEndpoint == endpoint else { throw SessionError.invalidResponse }
+        let ticketReply = try await send(http, "/daylight-share", "version=1", 5)
         try Task.checkCancellation()
-        let reply = try SunshineResponse(data)
+        guard ticketReply.authenticatedPeer == address else { throw SessionError.invalidResponse }
+        let reply = try SunshineResponse(ticketReply.body)
         guard reply.fields["version"] == "1", let port = UInt16(reply.fields["port"] ?? ""), port != 0,
               let ticket = reply.fields["binding"], let binding = Data(base64Encoded: ticket), binding.count == 32
         else { throw SessionError.invalidResponse }

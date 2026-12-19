@@ -18,19 +18,21 @@ final class SharingInvitationTests: XCTestCase {
             if path == "/serverinfo" {
                 // The initial anonymous response is never a trusted destination.
                 let ip = http.trust == nil ? "10.0.0.30" : verifiedIP
-                return Data("""
-                <root status_code="200"><uniqueid>\(id)</uniqueid><HttpsPort>47984</HttpsPort>
+                let data = Data("""
+                <root status_code="200"><DaylightHostVersion>1</DaylightHostVersion><uniqueid>\(id)</uniqueid><HttpsPort>47984</HttpsPort>
                 <PairStatus>1</PairStatus><LocalIP>\(ip)</LocalIP></root>
                 """.utf8)
+                return SunshineHTTP.Reply(body: data, authenticatedPeer: http.trust == nil ? nil : DaylightIPv4(endpoint.host))
             }
             XCTAssertEqual(path, "/daylight-share")
             XCTAssertNotNil(http.trust)
             XCTAssertEqual(verifiedIP, endpoint.host)
             let ticket = Data(repeating: 7, count: 32).base64EncodedString()
-            return Data("""
+            let data = Data("""
             <root status_code="200"><version>1</version><port>49000</port>
             <binding>\(ticket)</binding><host>10.0.0.33</host></root>
             """.utf8)
+            return SunshineHTTP.Reply(body: data, authenticatedPeer: DaylightIPv4(endpoint.host))
         }
     }
 

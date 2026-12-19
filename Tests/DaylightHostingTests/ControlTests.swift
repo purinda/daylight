@@ -48,6 +48,7 @@ final class ControlTests: XCTestCase {
             XCTAssertEqual(error as? SessionError, .unauthorized)
         }
         XCTAssertEqual(try response.appVersion(), "7.1.431.-1")
+        XCTAssertNil(response.fields["DaylightHostVersion"])
         XCTAssertEqual(response.fields["currentgame"], "0")
         XCTAssertEqual(response.fields["state"], "SUNSHINE_SERVER_FREE")
     }
@@ -57,6 +58,7 @@ final class ControlTests: XCTestCase {
         let response = try SunshineResponse(fixture("paired-busy"))
         XCTAssertEqual(try response.checkHost(uuid, authenticated: true), 47984)
         XCTAssertEqual(try response.appVersion(), "7.1.431.-1")
+        XCTAssertEqual(response.fields["DaylightHostVersion"], "1")
         XCTAssertEqual(response.fields["ServerCodecModeSupport"], "1")
         XCTAssertEqual(response.fields["state"], "SUNSHINE_SERVER_BUSY")
         let apps = try SunshineResponse(fixture("applist"))

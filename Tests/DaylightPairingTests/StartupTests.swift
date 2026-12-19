@@ -26,7 +26,8 @@ private actor StartupScript {
         let identity = try ClientCredentials.generate()
         store.save(Pairing(client: identity, serverDER: try ClientCredentials.certificateDER(identity.certificate)), for: id)
         return SunshineSessionClient(store: store) { [self] http, path, query, timeout in
-            try await reply(path, secure: http.trust != nil, anonymous: query.isEmpty, timeout: timeout)
+            let data = try await reply(path, secure: http.trust != nil, anonymous: query.isEmpty, timeout: timeout)
+            return SunshineHTTP.Reply(body: data, authenticatedPeer: nil)
         }
     }
 

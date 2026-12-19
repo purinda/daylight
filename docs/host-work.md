@@ -356,3 +356,26 @@ hostname while the sharing channel deliberately requires a verified
 numeric address. Derive that address from the authenticated control
 connection before enabling sharing for discovered computers. Keep the
 existing outbound Sunshine workflow and the permission dialog unchanged.
+
+## 01:10 AEDT · Keep discovered streams and sharing on the paired address
+
+A paired Daylight server now identifies the extension after mutual TLS.
+The client takes its numeric address from the verified connection and
+checks the host metadata before using it for launch, resume, encrypted
+RTSP and sharing. The name is never resolved again during that launch.
+The existing Sunshine path keeps its hostname. Simulated DNS results
+covered address mismatches, redirects, downgrade, another ticket peer
+and an anonymous claim of Daylight support. Live loopback tests exercised
+the actual Network.framework peer address with both clipboard and file
+directions. Real Bonjour and multiple network interfaces still need a
+physical-device test.
+
+During development a release build sent a resume request for an idle
+host. The existing startup test reproduced it three times while debug
+passed. The client now selects one action from the latest authenticated
+status and uses it for both the request and reply parser. All 22 release
+startup tests passed on five consecutive runs. The complete debug and
+release builds each passed 371 Swift and 66 Rust tests. Clippy, formatting,
+strict C checks and 18 Linux tests passed. The isolated arm64 bundle passed
+signature, property list, licence and linked-library checks. No app was
+installed or opened. Next measure sustained moving pictures on loopback.

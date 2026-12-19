@@ -39,6 +39,7 @@ service starts as part of this milestone.
 - [x] Carry an explicitly selected interface, address and peer through control, RTSP, media and sharing. Simulate link loss during a live loopback stream.
 - [ ] Verify physical Ethernet and Wi-Fi binding, rejection of another device, address changes and cable removal with a separate controller.
 - [x] Implement opt-in Bonjour registration on the selected interface. Test confirmation, conflict, failure, expiry and withdrawal with an isolated registrar.
+- [x] Bind a discovered Daylight name to the verified control connection for launch, resume and sharing. Reject redirects and preserve Sunshine connections.
 - [ ] Verify discovery from a second device and test pairing approval with the host operator present.
 - [ ] Exercise launch, resume, cancel, an occupied host, a changed certificate and listener teardown on loopback, then on a LAN with Moonlight.
 

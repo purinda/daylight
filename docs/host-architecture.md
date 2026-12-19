@@ -83,6 +83,16 @@ Stopping withdraws the record before closing the ports. Tests inject an
 in-memory registrar and keep system advertising off. Before exposing
 hosting, review the local-network permission wording for both roles.
 
+Discovery supplies a name, never proof of identity. Only the paired
+`/serverinfo` reply carries `DaylightHostVersion=1`. After verifying the
+certificate, UUID, HTTPS port and pairing, the client compares `LocalIP`
+with the address of that TLS connection. A `.local` name must lead to
+a private IPv4 address. An explicit numeric address must match exactly,
+including for the private loopback fixtures. The client uses that address
+for the remaining requests, encrypted RTSP, media and sharing for this
+launch. A changed address or an unencrypted stream URL aborts startup.
+Existing Sunshine hosts without the marker keep their original endpoint.
+
 ## Host identity and trust
 
 The host can use a dedicated identity store. A run without one uses fresh
@@ -250,9 +260,9 @@ Ordinary Moonlight clients retain desktop streaming with all grants off.
 Existing connections to Sunshine on Linux keep their current behaviour.
 
 A paired client requests a ticket from `/daylight-share` over the pinned
-control channel. The current client requires a numeric private IPv4 or
-loopback endpoint matching the verified server metadata. It reuses that
-address and takes only the port and ticket from the reply. An anonymous
+control channel. The client rechecks the verified numeric endpoint from
+the launch against the paired host and the connection that delivered the
+ticket. It takes only the port and ticket from the reply. An anonymous
 lookup or extra hostname in the ticket cannot redirect the connection.
 Only the owner of the active, authenticated
 stream can obtain it. A new ticket invalidates the previous one. The

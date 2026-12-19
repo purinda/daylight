@@ -16,8 +16,15 @@ package struct DaylightIPv4: Hashable, Sendable {
 
     package init?(_ literal: String) {
         guard let address = IPv4Address(literal) else { return nil }
-        self.init(address: address)
+        self.init(resolved: address)
         guard self.literal == literal else { return nil }
+    }
+
+    package init?(resolved address: IPv4Address) {
+        // A Network.framework path may include a scope. Retain just the
+        // four address bytes, independent of how the hostname was written.
+        guard let numeric = IPv4Address(address.rawValue) else { return nil }
+        self.init(address: numeric)
         switch number {
         case Self.loopback.number, 0x0a00_0000...0x0aff_ffff,
              0xac10_0000...0xac1f_ffff, 0xc0a8_0000...0xc0a8_ffff:

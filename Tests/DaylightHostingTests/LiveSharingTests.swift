@@ -106,7 +106,9 @@ final class LiveSharingTests: XCTestCase {
         try run.authorize(der, desktop, all)
         let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
                                                      height: 720, fps: 60, bitrateKbps: 15_000)
-        try await expectDenied(client, run, endpoint)
+        let verified = try XCTUnwrap(launch.daylightEndpoint)
+        XCTAssertEqual(verified, endpoint)
+        try await expectDenied(client, run, verified)
         let stream = StreamSession()
         let decoder = VideoDecoder()
         defer { decoder.shutdown() }
@@ -126,14 +128,14 @@ final class LiveSharingTests: XCTestCase {
         let first = try XCTUnwrap(decoder.latest?.number)
         try await recorder.exercise()
         try await expectDenied(other, run, endpoint)
-        let expired = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+        let expired = try await client.sharingInvitation(id: run.id, endpoint: verified)
         clock.withLock { $0 = $0.advanced(by: .seconds(10)) }
         do {
             let stale = try await SharingSession.connect(expired, grants: all)
             stale.stop()
             XCTFail("Accepted an expired ticket")
         } catch {}
-        let invitation = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+        let invitation = try await client.sharingInvitation(id: run.id, endpoint: verified)
         let remote = try await SharingSession.connect(invitation, grants: all)
         defer { remote.stop() }
         let local = try XCTUnwrap(run.sharing())

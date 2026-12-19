@@ -12,11 +12,21 @@ struct SunshineHTTP: Sendable {
         let serverDER: Data
     }
 
+    struct Reply: Sendable {
+        let body: Data
+        let authenticatedPeer: DaylightIPv4?
+    }
+
     let endpoint: HostEndpoint
     let trust: Trust?
 
     func request(_ path: String, query: String, timeout: TimeInterval = 5,
                  post: Data? = nil, contentType: String? = nil) async throws -> Data {
+        try await reply(path, query: query, timeout: timeout, post: post, contentType: contentType).body
+    }
+
+    func reply(_ path: String, query: String, timeout: TimeInterval,
+               post: Data? = nil, contentType: String? = nil) async throws -> Reply {
         try Task.checkCancellation()
         let port = trust?.port ?? endpoint.port
         let host = endpoint.host.contains(":")
@@ -109,7 +119,8 @@ private final class Exchange: @unchecked Sendable {
     // All mutable state, including TLS callbacks and cancellation, is confined to queue.
     private let queue = DispatchQueue(label: "app.daylight.mac.sunshine")
     private var connection: NWConnection!
-    private var completion: CheckedContinuation<Data, Error>?
+    private var completion: CheckedContinuation<SunshineHTTP.Reply, Error>?
+    private var authenticatedPeer: DaylightIPv4?
     private var cancelled = false
     private var response = HTTPResponse()
     private var progress = RequestProgress()
@@ -150,7 +161,7 @@ private final class Exchange: @unchecked Sendable {
                                   using: NWParameters(tls: tls, tcp: NWProtocolTCP.Options()))
     }
 
-    func run(_ message: Data, timeout: TimeInterval, publicProbe: Bool) async throws -> Data {
+    func run(_ message: Data, timeout: TimeInterval, publicProbe: Bool) async throws -> SunshineHTTP.Reply {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { completion in
                 queue.async {
@@ -168,10 +179,17 @@ private final class Exchange: @unchecked Sendable {
                                 // A new path must complete its own TLS checks.
                                 self.pinMatched = false
                                 self.identityRequested = false
+                                self.authenticatedPeer = nil
                             }
                             guard try self.progress.shouldSend(state, localNetworkDenied: self.localNetworkDenied) else { return }
                             guard !self.secure || (self.pinMatched && self.identityRequested) else {
                                 return self.finish(.failure(SessionError.tls))
+                            }
+                            // The original endpoint may be a Bonjour hostname. Only the
+                            // pinned socket tells us which address actually answered.
+                            if self.secure,
+                               case .hostPort(.ipv4(let ip), _) = self.connection.currentPath?.remoteEndpoint {
+                                self.authenticatedPeer = DaylightIPv4(resolved: ip)
                             }
                             self.connection.send(content: message, completion: .contentProcessed { error in
                                 if let error { self.fail(error) } else { self.receive() }
@@ -237,7 +255,7 @@ private final class Exchange: @unchecked Sendable {
         connection.stateUpdateHandler = nil
         connection.pathUpdateHandler = nil
         connection.cancel()
-        completion.resume(with: result)
+        completion.resume(with: result.map { SunshineHTTP.Reply(body: $0, authenticatedPeer: authenticatedPeer) })
     }
 }
 

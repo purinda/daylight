@@ -1,0 +1,126 @@
+import DaylightHosts
+import XCTest
+import os
+@testable import DaylightPairing
+
+/// Simulate a resolved Bonjour name at the HTTP boundary. Private addresses
+/// here are fixture data. No DNS resolution or network connection occurs.
+final class DiscoveredHostTests: XCTestCase {
+    private struct Fixture: Sendable {
+        let id = UUID()
+        var marker = true
+        var busy = false
+        var connectedIP = "192.168.5.7"
+        var declaredIP = "192.168.5.7"
+        var streamURL = "rtspenc://192.168.5.7:48010"
+        var ticketIP = "192.168.5.7"
+        let requests = OSAllocatedUnfairLock(initialState: [String]())
+
+        func client() throws -> SunshineSessionClient {
+            let store = MemoryStore()
+            let identity = try ClientCredentials.generate()
+            let der = try ClientCredentials.certificateDER(identity.certificate)
+            store.save(Pairing(client: identity, serverDER: der), for: id)
+            return SunshineSessionClient(store: store) { [self] http, path, _, _ in
+                requests.withLock { $0.append(http.endpoint.host + path) }
+                let secure = http.trust != nil
+                let fields: String
+                switch path {
+                case "/serverinfo":
+                    let ip = secure ? declaredIP : "10.1.2.3"
+                    // Even an anonymous lookup claiming to be Daylight cannot
+                    // change a Sunshine connection or select a new destination.
+                    let version = !secure || marker ? "<DaylightHostVersion>1</DaylightHostVersion>" : ""
+                    fields = """
+                    <uniqueid>\(id)</uniqueid><HttpsPort>47984</HttpsPort><PairStatus>1</PairStatus>
+                    <appversion>7.1.431.-1</appversion><ServerCodecModeSupport>1</ServerCodecModeSupport>
+                    <currentgame>\(busy ? 1 : 0)</currentgame><state>SUNSHINE_SERVER_\(busy ? "BUSY" : "FREE")</state>
+                    <LocalIP>\(ip)</LocalIP>\(version)
+                    """
+                case "/applist":
+                    fields = "<App><AppTitle>Desktop</AppTitle><ID>1</ID></App>"
+                case "/launch", "/resume":
+                    let flag = path == "/launch" ? "gamesession" : "resume"
+                    fields = "<\(flag)>1</\(flag)><sessionUrl0>\(streamURL)</sessionUrl0>"
+                case "/daylight-share":
+                    let ticket = Data(repeating: 3, count: 32).base64EncodedString()
+                    fields = "<version>1</version><port>49110</port><binding>\(ticket)</binding>"
+                default:
+                    XCTFail("Unexpected request")
+                    throw SessionError.invalidResponse
+                }
+                let ip = path == "/daylight-share" ? ticketIP : connectedIP
+                return SunshineHTTP.Reply(body: Data("<root status_code=\"200\">\(fields)</root>".utf8),
+                                          authenticatedPeer: secure ? DaylightIPv4(ip) : nil)
+            }
+        }
+
+        func launch(_ client: SunshineSessionClient) async throws -> StreamLaunch {
+            let endpoint = try HostEndpoint(host: "studio.local", port: 51234)
+            return try await client.launchDesktop(id: id, endpoint: endpoint, width: 1280,
+                                                  height: 720, fps: 60, bitrateKbps: 15_000)
+        }
+    }
+
+    func testLaunchResumeAndSharingStayOnTheVerifiedPeerWithoutResolvingTheNameAgain() async throws {
+        for resume in [false, true] {
+            let fixture = Fixture(busy: resume)
+            let client = try fixture.client()
+            let launch = try await fixture.launch(client)
+            let peer = try XCTUnwrap(launch.daylightEndpoint)
+            XCTAssertEqual(peer.host, fixture.connectedIP)
+            XCTAssertEqual(peer.port, 51234)
+            XCTAssertEqual(launch.host, peer.host)
+            let ticket = try await client.sharingInvitation(id: fixture.id, endpoint: peer)
+            XCTAssertEqual(ticket.address.literal, peer.host)
+            let requests = fixture.requests.withLock { $0 }
+            XCTAssertEqual(requests.prefix(2), ["studio.local/serverinfo", "studio.local/serverinfo"])
+            XCTAssertTrue(requests.dropFirst(2).allSatisfy { $0.hasPrefix(peer.host + "/") })
+            XCTAssertTrue(requests.contains(peer.host + (resume ? "/resume" : "/launch")))
+            XCTAssertEqual(requests.last, peer.host + "/daylight-share")
+        }
+    }
+
+    func testUnmarkedSunshineKeepsTheOriginalHostname() async throws {
+        let fixture = Fixture(marker: false, streamURL: "rtsp://10.1.2.4:48010")
+        let launch = try await fixture.launch(fixture.client())
+        XCTAssertNil(launch.daylightEndpoint)
+        XCTAssertEqual(launch.host, "studio.local")
+        XCTAssertTrue(fixture.requests.withLock { $0 }.allSatisfy { $0.hasPrefix("studio.local/") })
+    }
+
+    func testMismatchedMissingAndNonLANAddressesCannotLaunch() async throws {
+        for ip in ["192.168.5.9", "127.0.0.1", "192.0.2.90", "::1"] {
+            let fixture = Fixture(connectedIP: ip, declaredIP: ip == "192.168.5.9" ? "192.168.5.7" : ip)
+            do {
+                _ = try await fixture.launch(fixture.client())
+                XCTFail("Launched on an unverified route")
+            } catch { XCTAssertEqual(error as? SessionError, .invalidResponse) }
+            XCTAssertEqual(fixture.requests.withLock { $0.count }, 2)
+        }
+    }
+
+    func testDaylightCannotRedirectOrDowngradeTheStream() async throws {
+        for url in ["rtspenc://192.168.5.10:48010", "rtsp://192.168.5.7:48010"] {
+            let fixture = Fixture(streamURL: url)
+            do {
+                _ = try await fixture.launch(fixture.client())
+                XCTFail("Accepted a redirected stream")
+            } catch let error as StartupFailure {
+                XCTAssertEqual(error.step, .launch)
+                XCTAssertEqual(error.cause, .invalidResponse)
+            }
+        }
+    }
+
+    func testTicketFromAnotherSocketAddressIsRejected() async throws {
+        let fixture = Fixture(ticketIP: "192.168.5.8")
+        let client = try fixture.client()
+        let launch = try await fixture.launch(client)
+        let peer = try XCTUnwrap(launch.daylightEndpoint)
+        do {
+            _ = try await client.sharingInvitation(id: fixture.id, endpoint: peer)
+            XCTFail("Trusted a ticket from a different address")
+        } catch { XCTAssertEqual(error as? SessionError, .invalidResponse) }
+    }
+}

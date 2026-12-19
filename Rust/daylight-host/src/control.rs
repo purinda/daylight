@@ -91,6 +91,13 @@ impl Metadata {
             Status::InSession => (DESKTOP_ID, "SUNSHINE_SERVER_BUSY"),
         };
         let paired = u8::from(peer.is_some());
+        // Daylight clients can opt into the host extensions only after
+        // verifying this server over the paired control channel.
+        let extension = if peer.is_some() {
+            "\n  <DaylightHostVersion>1</DaylightHostVersion>"
+        } else {
+            ""
+        };
         // appversion selects the GameStream protocol family. Codec bit 0 is H.264.
         Ok(format!(
             r#"<root status_code="200">
@@ -98,7 +105,7 @@ impl Metadata {
   <uniqueid>{}</uniqueid>
   <LocalIP>{}</LocalIP>
   <HttpsPort>{}</HttpsPort>
-  <PairStatus>{paired}</PairStatus>
+  <PairStatus>{paired}</PairStatus>{extension}
   <appversion>7.1.431.-1</appversion>
   <ServerCodecModeSupport>1</ServerCodecModeSupport>
   <currentgame>{current}</currentgame>
