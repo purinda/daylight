@@ -11,6 +11,7 @@ final class HostedStream: @unchecked Sendable {
     private let queue = DispatchQueue(label: "app.daylight.host.media", qos: .userInteractive)
     private let desktop: HostDesktop
     private var input: HostInputSink?
+    private var nextInputCheck = DispatchTime.now()
     private var source: HostMediaSource?
     private var startup: Task<Void, Never>?
     private var audio: HostAudioEncoder?
@@ -161,6 +162,15 @@ final class HostedStream: @unchecked Sendable {
         let now = DispatchTime.now()
         guard now < controlDeadline else { return finish() }
         if let pictureDeadline, now >= pictureDeadline { return finish() }
+        // Held keys and drags can outlive the last input packet. Use the
+        // existing media clock to withdraw a lost grant even while idle.
+        if let input, now >= nextInputCheck {
+            nextInputCheck = now + .milliseconds(250)
+            if !input.isAuthorized {
+                input.releaseAll()
+                self.input = nil
+            }
+        }
         for _ in 0..<32 {
             let count = dl_media_poll(sockets, &controlBuffer, controlBuffer.count)
             if count < 0 { return finish() }

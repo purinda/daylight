@@ -54,9 +54,10 @@ final class MacInput: HostInputSink {
 
     deinit { releaseAll() }
 
+    var isAuthorized: Bool { active && authorized() && bounds() == display }
+
     func handle(_ event: DLInput) {
-        guard active else { return }
-        guard authorized(), bounds() == display else { return releaseAll() }
+        guard isAuthorized else { return releaseAll() }
         switch Int32(event.kind) {
         case DL_INPUT_KEY_DOWN, DL_INPUT_KEY_UP:
             guard let key = Self.keyCode(event.code, extended: event.modifiers & 16 != 0) else { return }

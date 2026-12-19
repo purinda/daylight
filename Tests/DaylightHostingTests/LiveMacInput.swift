@@ -8,6 +8,13 @@ import os
 /// Real client event mapping and Mac host adapter. All geometry and requests
 /// are synthetic. Record values on the media queue without posting any event.
 final class LiveMacInput: Sendable {
+    enum Loss { case geometry, permission }
+
+    private struct Access {
+        var loss: Loss?
+        var observed = false
+    }
+
     private struct Sample {
         let type: CGEventType
         let point: CGPoint
@@ -27,11 +34,48 @@ final class LiveMacInput: Sendable {
     }
 
     private let events = OSAllocatedUnfairLock(initialState: [Sample]())
+    private let access = OSAllocatedUnfairLock(initialState: Access())
 
     func make(width: Int, height: Int) -> HostInputSink? {
-        MacInput(width: width, height: height, authorized: { true },
-                 bounds: { CGRect(x: -1440, y: -120, width: 1440, height: 900) },
-                 post: { [events] event in events.withLock { $0.append(Sample(event)) } })
+        MacInput(width: width, height: height, authorized: { [access] in
+            access.withLock {
+                if $0.loss == .permission { $0.observed = true; return false }
+                return true
+            }
+        }, bounds: { [access] in
+            access.withLock {
+                if $0.loss == .geometry { $0.observed = true }
+                return CGRect(x: $0.loss == .geometry ? 0 : -1440, y: -120, width: 1440, height: 900)
+            }
+        }, post: { [events] event in events.withLock { $0.append(Sample(event)) } })
+    }
+
+    @MainActor
+    func interruptWhileIdle(_ loss: Loss, after held: Int, decoder: VideoDecoder) async throws {
+        func awaitVideo() async throws {
+            let before = try XCTUnwrap(decoder.latest?.number)
+            let deadline = ContinuousClock.now + .seconds(2)
+            while (decoder.latest?.number ?? 0) < before + 10, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(decoder.latest?.number), before + 10)
+        }
+        access.withLock { $0.loss = loss }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !access.withLock({ $0.observed }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(access.withLock { $0.observed }, "Input changes must be detected without a new event")
+        try await awaitVideo()
+        if loss == .geometry { checkRelease(after: held) }
+        else { XCTAssertEqual(events.withLock { $0.count }, held) }
+        // The selected display or permission can return. The old stream
+        // must never silently regain input, even though its video is live.
+        access.withLock { $0.loss = nil }
+        XCTAssertTrue(RemoteEvent.key(RemoteKey(0x42), down: true, modifiers: 0).send())
+        XCTAssertTrue(RemoteEvent.key(RemoteKey(0x42), down: false, modifiers: 0).send())
+        try await awaitVideo()
+        XCTAssertEqual(events.withLock { $0.count }, held + (loss == .geometry ? 3 : 0))
     }
 
     @MainActor

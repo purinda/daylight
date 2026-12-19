@@ -83,6 +83,7 @@ service starts as part of this milestone.
 - [ ] Verify actual display capture and permissions on an unlocked Mac with the operator present.
 - [x] Decode keyboard, pointer and scrolling control messages from the real Daylight client into a recording device. Exercise release on sleep.
 - [x] Route synthetic AppKit input through encrypted control to the Mac adapter. Record key positions, scrolling and drag coordinates and verify held input release after disconnect and revocation.
+- [x] Detect changed bounds and permission loss during an idle held drag. Retire input for the stream, avoid posting after permission loss and verify video continues.
 - [x] Add Mac input and system audio adapters. Verify synthetic stereo through the client decoder, permission failures, coordinates, held input release and cancellation with isolated fixtures.
 - [ ] Exercise live audio, keyboard and mouse events with user consent. Verify all stop paths, key repeat and target-specific Command shortcuts.
 - [x] Measure H.264 latency, submission gaps and thermal state at 1440p and 4K with moving synthetic pictures on loopback.

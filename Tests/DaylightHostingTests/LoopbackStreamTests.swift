@@ -58,6 +58,25 @@ final class LoopbackStreamTests: XCTestCase {
         }
     }
 
+    func testIdleInputRetiresOnDisplayChangeOrPermissionLossWhileVideoContinues() async throws {
+        let (host, run, endpoint, client, der) = try await pairedHost()
+        defer { host.stop() }
+        for loss in [LiveMacInput.Loss.geometry, .permission] {
+            let probe = LiveMacInput()
+            let desktop = HostDesktop(input: { probe.make(width: $0, height: $1) }, open: HostDesktop.synthetic.open)
+            try run.authorize(der, desktop, [])
+            let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                                        height: 720, fps: 60, bitrateKbps: 15_000)
+            let decoder = VideoDecoder()
+            try await receivePictures(launch, from: host, decoder: decoder) {
+                let held = try await probe.exerciseAndHold()
+                try await probe.interruptWhileIdle(loss, after: held, decoder: decoder)
+                XCTAssertEqual(host.status, .inSession)
+            }
+            try await expectDisconnect(host)
+        }
+    }
+
     func testResumeReplacesLiveHEVCWithH264AndNarrowerSharingGrants() async throws {
         let (host, run, endpoint, client, der) = try await pairedHost(allowHEVC: true, sharing: true)
         defer { host.stop() }

@@ -4,6 +4,8 @@ import Foundation
 /// Owned by a single authenticated stream on its serial media queue.
 /// A new stream (including resume) always gets a fresh device state.
 protocol HostInputSink: AnyObject {
+    /// A lost permission or a changed target retires this device permanently.
+    var isAuthorized: Bool { get }
     func handle(_ event: DLInput)
     func releaseAll()
 }

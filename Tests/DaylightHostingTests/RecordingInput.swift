@@ -8,6 +8,7 @@ import XCTest
 /// Records the host end of the encrypted client input path. Never create
 /// a native input device, request permissions or post a system event.
 final class RecordingInput: HostInputSink, Sendable {
+    let isAuthorized = true
     private struct State {
         var events: [(event: DLInput, received: ContinuousClock.Instant)] = []
         var releases = 0

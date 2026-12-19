@@ -321,7 +321,12 @@ events. Input is off by default. The media queue owns the device and
 releases held input on every teardown, including resume and sleep.
 Only the first successfully sent keyframe enables the input device and
 sharing. The Mac device preflights event posting and checks display bounds
-and permission on each event. Movement uses the aspect-fit image and
+and permission on each event. The media clock also rechecks these every
+250 ms while input is enabled. A detected change permanently retires the
+device for this stream, even if the controller is idle. The host releases
+held keys and buttons if it still has posting permission. Otherwise it
+clears local state without posting. Video can continue independently.
+Movement uses the aspect-fit image and
 ignores clicks in the bars. The client integration test uses a recording
 device. The [Mac adapter test](../Tests/DaylightHostingTests/LiveMacInput.swift)
 also routes synthetic AppKit input through the client, encrypted control,

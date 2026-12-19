@@ -869,3 +869,20 @@ runs of this path. Real desktop posting and shortcut policy remain
 untested. Next change the synthetic display bounds during a held drag
 without another input packet. MacInput currently checks bounds and
 permission only on an incoming event.
+
+## 03:11 AEDT · Retire idle input after a display or permission change
+
+Before the fix, changing either simulated display bounds or posting
+permission while Shift, A and a drag were held went unnoticed for two
+seconds. Restoring access let that same grant deliver another keystroke.
+The existing media clock now checks input authority every 250 ms as well
+as the Mac adapter checking every event. A detected change retires that
+device for the stream. A display change releases held input. Losing
+permission clears state without trying to post. The display and permission
+checks use injected values in tests. A change shorter than one idle check
+interval can go unobserved. No change was made to shipped client shortcuts.
+
+All 35 focused tests passed in debug and release plus five additional
+release runs. Video continued through both simulated changes. Next check
+the complete stereo path with synthetic samples and the production client
+decoder, routing the result only to memory so no test tones reach speakers.
