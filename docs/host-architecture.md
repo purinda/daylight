@@ -739,6 +739,15 @@ A stalled disk can delay normal quit. Forced termination, a crash or
 a filesystem refusing deletion can still leave a private partial file.
 Daylight does not scan user directories on startup.
 
+The [socket lifetime tests](../Tests/DaylightHostingTests/HostShutdownTests.swift)
+call the app delegate's quit decision before PLAY, with a pending sharing
+ticket and with both sharing directions active. They check that this test
+process releases its three media sockets and that the HTTP, HTTPS, RTSP
+and sharing ports can be bound again on loopback. The sharing port must
+also become reusable once the invitation is consumed, while text and
+files still flow over the accepted connection. The checks keep the
+controller running so its own teardown cannot mask host cleanup.
+
 ### Reusing a destination after resume
 
 A [live resume](../Tests/DaylightHostingTests/ResumeSharingTests.swift)

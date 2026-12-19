@@ -1706,3 +1706,24 @@ reproduced the color results. This does not measure real capture, fine
 colored lettering, a physical display or LAN performance. Next include
 the new test in the combined run and finish private readiness checks.
 The in-app controls and permission journey remain deferred.
+
+## 07:31 AEDT · Observe socket release before the controller exits
+
+The initial fixture could see the three media sockets, but its count
+of listening descriptors missed active Network.framework endpoints.
+Changed the TCP check to bind a temporary socket to each known loopback
+address without listening or connecting. Each address must be busy
+while in use, then available again. UDP checks use only this process's
+loopback descriptors, identified before client media starts.
+
+All 15 focused tests passed in both builds and 30 additional release
+runs passed. The actual app delegate stopped the embedded host before
+PLAY, with an unused sharing invitation and after two-way clipboard and
+file exchange. All three media sockets disappeared before client stop.
+HTTP, HTTPS and RTSP ports became reusable. A consumed invitation also
+released its port during the stream. The client received graceful
+termination and lost sharing permissions.
+
+These are delegate checks inside XCTest. The installed app was untouched.
+A signed app exit on a real network is still pending. Next run all checks
+with the new socket and Metal color tests included.
