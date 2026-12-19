@@ -54,6 +54,7 @@ final class SharingSession: @unchecked Sendable {
     private struct Outgoing {
         let id: UInt64
         let source: SharedFileSource
+        var acknowledged: UInt64 = 0
         var chunkPending = false
         var waitingForPeer = false
     }
@@ -107,6 +108,22 @@ final class SharingSession: @unchecked Sendable {
     }
 
     var permissions: SharingPermissions { queue.sync { pipe.isReady ? engine.permissions : [] } }
+
+    /// Poll only for visible transfers. Keep per-chunk updates off the
+    /// event stream and count only bytes written by the receiving peer.
+    func transferredBytes(for transfer: FileTransferID) -> UInt64? {
+        queue.sync {
+            guard transfer.session == sessionID else { return nil }
+            switch transfer.direction {
+            case .incoming:
+                guard let receiving, receiving.id == transfer.sequence else { return nil }
+                return receiving.written
+            case .outgoing:
+                guard let sending, sending.id == transfer.sequence else { return nil }
+                return sending.acknowledged
+            }
+        }
+    }
 
     func stop() { queue.sync { close() } }
 
@@ -182,7 +199,7 @@ final class SharingSession: @unchecked Sendable {
     }
 
     @MainActor
-    func sendClipboard(from board: SharingPasteboard) async throws {
+    func sendClipboard(from board: SharingPasteboard, matching preview: (count: Int, text: String)? = nil) async throws {
         try Task.checkCancellation()
         try queue.sync {
             guard active, pipe.isReady, engine.permissions.contains(.sendText) else { throw SharingFailure.denied }
@@ -193,7 +210,13 @@ final class SharingSession: @unchecked Sendable {
         guard !readingClipboard else { throw SharingFailure.busy }
         readingClipboard = true
         defer { readingClipboard = false }
+        if let preview, board.changeCount != preview.count { throw SharingFailure.denied }
         let (count, text) = try await board.read()
+        // A promised representation can change even without a new owner.
+        // Compare the exact bytes the user reviewed, not Unicode equivalence.
+        if let preview, count != preview.count || !text.utf8.elementsEqual(preview.text.utf8) {
+            throw SharingFailure.denied
+        }
         guard let count = UInt64(exactly: count) else { throw SharingFailure.malformed }
         try queue.sync {
             try Task.checkCancellation()
@@ -235,14 +258,41 @@ final class SharingSession: @unchecked Sendable {
         return transfer.sequence
     }
 
-    func offer(_ url: URL) async throws -> FileTransferID {
+    /// Pin the selection before showing its name and size. Approval can
+    /// consume this exact file once, only on the session that prepared it.
+    final class PreparedFile {
+        fileprivate let session: UUID
+        fileprivate let source: SharedFileSource
+        fileprivate var used = false
+        var name: String { source.name }
+        var size: UInt64 { source.size }
+
+        fileprivate init(session: UUID, source: SharedFileSource) {
+            self.session = session
+            self.source = source
+        }
+    }
+
+    func prepareOffer(_ url: URL) async throws -> PreparedFile {
         guard permissions.contains(.sendFiles) else { throw SharingFailure.denied }
         let source = try await prepare(on: reads) { try SharedFileSource(url: url) }
         try Task.checkCancellation()
+        return PreparedFile(session: sessionID, source: source)
+    }
+
+    func offer(_ url: URL) async throws -> FileTransferID {
+        let file = try await prepareOffer(url)
+        return try offer(file)
+    }
+
+    func offer(_ file: PreparedFile) throws -> FileTransferID {
         return try queue.sync {
+            try Task.checkCancellation()
+            guard file.session == sessionID, !file.used else { throw SharingFailure.denied }
             guard sending == nil else { throw SharingFailure.busy }
-            let id = try send(.offer, value: source.size, data: Data(source.name.utf8)).id
-            sending = Outgoing(id: id, source: source)
+            let id = try send(.offer, value: file.size, data: Data(file.name.utf8)).id
+            file.used = true
+            sending = Outgoing(id: id, source: file.source)
             return transfer(id, .outgoing)
         }
     }
@@ -403,6 +453,7 @@ final class SharingSession: @unchecked Sendable {
             cancelled(id, sending: event.kind == .cancelReceiver)
         case .progress:
             guard sending?.id == id else { throw SharingFailure.malformed }
+            sending?.acknowledged = event.value
             sendProgress = now()
             if sending?.waitingForPeer == true {
                 sending?.waitingForPeer = false
