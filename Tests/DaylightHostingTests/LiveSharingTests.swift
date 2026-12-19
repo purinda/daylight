@@ -17,7 +17,11 @@ final class LiveSharingTests: LoopbackTestCase {
     }
 
     func testTwoWayClipboardAndFilesWith4KHEVCMotion() async throws {
-        try await exchange(ending: .sleep, codec: .hevc)
+        try await exchange(ending: .sleep, motion4K: .hevc)
+    }
+
+    func testTwoWayClipboardAndFilesWith4KH264Motion() async throws {
+        try await exchange(ending: .sleep, motion4K: .h264)
     }
 
     func testInterfaceLossEndsTheLiveStreamAndBothSharingDirections() async throws {
@@ -63,14 +67,15 @@ final class LiveSharingTests: LoopbackTestCase {
     private enum Ending { case sleep, interfaceLoss, sharingLoss(hostStops: Bool), revocation(StoragePause.Stage?) }
     private enum Exercise { case ordinary, expiry, fileConflicts, slowStorage, replaceCancelled }
 
-    private func exchange(ending: Ending, codec: HostVideoCodec = .h264, exercise: Exercise = .ordinary) async throws {
+    private func exchange(ending: Ending, motion4K: HostVideoCodec? = nil, exercise: Exercise = .ordinary) async throws {
         let workspace = NotificationCenter()
         let clock = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
         let host = try XCTUnwrap(EmbeddedHost(workspace: workspace, now: { clock.withLock { $0 } }))
         let recorder = RecordingInput()
-        let (width, height, bitrate) = codec == .hevc ? (3840, 2160, 60_000) : (1280, 720, 15_000)
+        let codec = motion4K ?? .h264
+        let (width, height, bitrate) = motion4K != nil ? (3840, 2160, 60_000) : (1280, 720, 15_000)
         let desktop = HostDesktop(input: { _, _ in recorder }) { width, height, fps, failed in
-            if codec == .hevc { return try MotionFixture(width: width, height: height) }
+            if motion4K != nil { return try MotionFixture(width: width, height: height) }
             return try HostDesktop.synthetic.open(width, height, fps, failed)
         }
         let index = OSAllocatedUnfairLock(initialState: if_nametoindex("lo0"))
@@ -110,7 +115,8 @@ final class LiveSharingTests: LoopbackTestCase {
         let verified = try XCTUnwrap(launch.daylightEndpoint)
         XCTAssertEqual(verified, endpoint)
         try await expectDenied(client, run, verified)
-        let stream = StreamSession()
+        let measureLoad = ProcessInfo.processInfo.environment["DAYLIGHT_HOST_LOAD_TEST"] == "1"
+        let stream = measureLoad ? LoopbackVideoClock.stream() : StreamSession()
         let decoder = VideoDecoder()
         defer { decoder.shutdown() }
         let termination = LoopbackTermination()
@@ -235,7 +241,7 @@ final class LiveSharingTests: LoopbackTestCase {
             XCTAssertTrue(run.pairedCertificates().isEmpty)
             XCTAssertNil(run.sharing())
         case .sleep:
-            if ProcessInfo.processInfo.environment["DAYLIGHT_HOST_LOAD_TEST"] == "1" {
+            if measureLoad {
                 try await concurrentTransfers(a, b, recorder, decoder)
             }
             workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
@@ -531,6 +537,7 @@ final class LiveSharingTests: LoopbackTestCase {
                 return size > 0 && size < bytes
             }.count == 2
         }
+        if interrupt == nil { try await LoopbackAudio.beginMeasurement() }
         let start = ContinuousClock.now
         try await client.session.accept(downloadID, at: download)
         try await host.session.accept(uploadID, at: upload)
@@ -556,7 +563,9 @@ final class LiveSharingTests: LoopbackTestCase {
             return
         }
         let first = try XCTUnwrap(decoder.latest?.number)
+        let firstAudio = LoopbackAudio.timing.blocks
         var last = first
+        var lastAudio = firstAudio
         var input = [Duration](), toClient = [Duration](), toHost = [Duration]()
         while try bothWriting(), ContinuousClock.now < deadline {
             let index = input.count
@@ -564,17 +573,24 @@ final class LiveSharingTests: LoopbackTestCase {
             let sent = try await host.copy(to: client, sequence: index * 2)
             let reply = try await client.copy(to: host, sequence: index * 2 + 1)
             let frame = try XCTUnwrap(decoder.latest?.number)
+            let blocks = LoopbackAudio.timing.blocks
             guard try bothWriting() else { break }
             input.append(move)
             toClient.append(sent)
             toHost.append(reply)
             last = frame
+            lastAudio = blocks
         }
         try await client.inbox.take(.received(downloadID))
         try await host.inbox.take(.received(uploadID))
         try await host.inbox.take(.sent(out))
         try await client.inbox.take(.sent(back))
         let elapsed = start.duration(to: .now)
+        let sound = LoopbackAudio.timing
+        let clock = LoopbackVideoClock.timing
+        XCTAssertGreaterThan(lastAudio, firstAudio)
+        XCTAssertEqual(clock.invalidTimestamps, 0)
+        let shortfall = try XCTUnwrap(sound.shortfallMS)
         for (source, destination) in [(a, download), (b, upload)] {
             XCTAssertEqual(try destination.resourceValues(forKeys: [.fileSizeKey]).fileSize, bytes)
             XCTAssertTrue(manager.contentsEqual(atPath: source.path, andPath: destination.path))
@@ -592,6 +608,8 @@ final class LiveSharingTests: LoopbackTestCase {
             return "\(name)_p50_us=\(micros(p50)) \(name)_p95_us=\(micros(p95))"
         }
         print("bytes_each=\(bytes) transfer_us=\(micros(elapsed)) frames=\(last - first) samples=\(input.count)",
+              "frame_gaps=\(clock.frameGaps) audio_blocks=\(lastAudio - firstAudio)",
+              "audio_shortfall_ms=\(String(format: "%.2f", shortfall)) audio_gap_us=\(micros(sound.longestGap))",
               metrics("input", input), metrics("clipboard_down", toClient), metrics("clipboard_up", toHost))
     }
 }

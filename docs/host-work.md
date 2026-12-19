@@ -1143,3 +1143,21 @@ requests. Decoded audio tracked elapsed time within 1.3 ms over each
 sample. The longest gap between 10 ms reads reached 19.90 ms. These
 figures exclude live capture, output devices and the physical network.
 Next exercise both 4K codecs with simultaneous file and clipboard traffic.
+
+## 04:15 AEDT · Exercise both 4K codecs with live sharing
+
+Separated the motion fixture from codec selection. The same authenticated
+pairing, clipboard, file and sleep checks now cover 4K H.264 and HEVC as
+well as the static 720p case. The extended run observes the in-memory
+client audio decoder and video timestamps alongside transfer progress.
+All three tests passed in debug and release.
+
+Three alternating release runs per 4K codec transferred 64 MiB each way
+and verified both files byte for byte. Both files completed in 348–352 ms
+per run. While both writes were in progress each run recorded 36–40
+complete input and two-way clipboard samples, 20–21 new pictures and
+34 decoded stereo blocks. No frame number gaps or invalid timestamps
+were observed. The longest audio gap was 11.26 ms. The highest per-run
+p95 was 6.08 ms for recorded input, 2.28 ms for clipboard to the client
+and 2.14 ms to the host. The 720p load check passed too. These are
+short same-Mac measurements using temporary files and private pasteboards.

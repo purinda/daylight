@@ -564,6 +564,23 @@ LAN listener. Require separate real-device runs for pairing, capture,
 latency, input release, pasteboard and filesystem permissions. Keep all
 diagnostics free of keys, PINs, text, names, paths and file contents.
 
+The [live sharing tests](../Tests/DaylightHostingTests/LiveSharingTests.swift)
+pair the actual Daylight client and in-process host. To send 64 MiB each
+way while they stream synthetic 4K motion in H.264 and HEVC, run
+
+```sh
+DAYLIGHT_HOST_LOAD_TEST=1 swift test -c release \
+  --scratch-path .build/daylight-host-swift \
+  --filter 'LiveSharingTests/testTwoWayClipboardAndFilesWith4K'
+```
+
+Samples count only when both temporary files are partially written
+before and after a recorded input event and two clipboard updates.
+The test checks that video and decoded stereo advance in that interval
+and verifies both received files byte for byte. Audio timing covers
+the transfer from acceptance through the final receipts. Video frame
+number gaps cover the entire connection up to those receipts.
+
 ## Sharing protocol v1
 
 The initial limits are 32 KiB of plain text, a 255-byte UTF-8 display name,
