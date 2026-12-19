@@ -1,7 +1,6 @@
 import CryptoKit
 import DaylightPairing
 import Foundation
-import LocalAuthentication
 import Security
 
 /// Only the host identity and paired leaf certificates survive a host run.
@@ -35,6 +34,21 @@ final class HostIdentityStore: @unchecked Sendable {
 
     init(storage: any HostIdentityStorage) {
         self.storage = storage
+    }
+
+    /// Managing devices while stopped must not create a new identity. The
+    /// active listener owns its in-memory copy and handles its own revocations.
+    func devices(removing peer: Data? = nil) throws -> [Data] {
+        try Self.lock.withLock {
+            guard let data = try storage.read() else { return [] }
+            var record = try load(data)
+            if let peer, record.trusted.remove(peer) != nil {
+                let updated = try Archive(record).encoded()
+                try storage.replace(updated)
+                remember(record, updated)
+            }
+            return record.trusted.sorted { $0.lexicographicallyPrecedes($1) }
+        }
     }
 
     func loadOrCreate() throws -> HostIdentityRecord {
@@ -127,18 +141,14 @@ final class HostIdentityStore: @unchecked Sendable {
     }
 }
 
-/// Explicit opt-in only. Requires a signed app with Keychain access. Never
-/// fall back to the client credential service or a file if access is denied.
+/// Use the default Mac Keychain and its access controls, like the client.
+/// Local builds have no provisioned Keychain group. Keep the service separate
+/// and never fall back to temporary credentials or a file if access is denied.
 struct HostKeychainStorage: HostIdentityStorage {
     private func query() -> [CFString: Any] {
-        let context = LAContext()
-        context.interactionNotAllowed = true
-        return [kSecClass: kSecClassGenericPassword,
-                kSecAttrService: "app.daylight.mac.host",
-                kSecAttrAccount: "identity",
-                kSecUseDataProtectionKeychain: true,
-                kSecAttrSynchronizable: false,
-                kSecUseAuthenticationContext: context]
+        [kSecClass: kSecClassGenericPassword,
+         kSecAttrService: "app.daylight.mac.host",
+         kSecAttrAccount: "identity"]
     }
 
     func read() throws -> Data? {
@@ -155,7 +165,6 @@ struct HostKeychainStorage: HostIdentityStorage {
 
     func create(_ data: Data) throws -> Bool {
         var item = query()
-        item[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         item[kSecAttrLabel] = "Daylight host identity"
         item[kSecValueData] = data
         let status = SecItemAdd(item as CFDictionary, nil)

@@ -137,9 +137,11 @@ immediately and is retried before the same runtime can listen again.
 This pending retry is in memory. A failed write must be reported and
 resolved before quitting to guarantee the change survives a process exit.
 
-The Mac implementation uses the Data Protection Keychain service
-`app.daylight.mac.host` with a local, unlocked-device-only item and
-no interactive fallback. Real Keychain use needs signed-app verification.
+The Mac app uses the default local Keychain service `app.daylight.mac.host`,
+separate from outgoing Sunshine pairings. The local build has no provisioned
+access group. macOS can ask for access after a rebuild. A denial stops startup
+without changing the identity. Opening Paired Devices while stopped never
+creates an identity. Real Keychain access still needs a test with the app.
 Loopback tests inject a memory store with generated certificates and
 exercise restart, contention, failed writes and revocation.
 

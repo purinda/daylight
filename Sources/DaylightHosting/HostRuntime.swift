@@ -187,6 +187,9 @@ final class HostRuntime: @unchecked Sendable {
         try Task.checkCancellation()
         guard !name.utf8.contains(0), streaming || (!sharing && !allowHEVC) else { throw Failure.invalidConfiguration }
         let generation = UUID()
+        // Keychain access can require user interaction on a new build. Leave
+        // the control queue free so stop and sleep can cancel the pending run.
+        let prepared = try route.interface == nil ? nil : lanStore.map { try HostPairing(store: $0, now: now) }
         let run: Service = try queue.sync {
             try Task.checkCancellation()
             // An app delegate used by loopback tests must never read the user's Keychain.
@@ -197,7 +200,7 @@ final class HostRuntime: @unchecked Sendable {
             guard route.available, route.interface == nil || store != nil else {
                 throw Failure.invalidConfiguration
             }
-            let pairing = try HostPairing(store: store, now: now)
+            let pairing = try prepared ?? HostPairing(store: store, now: now)
             if let pendingRevocation {
                 try pairing.revoke(pendingRevocation)
                 self.pendingRevocation = nil

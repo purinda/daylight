@@ -52,6 +52,27 @@ final class HostIdentityStoreTests: XCTestCase {
         try ClientCredentials.certificateDER(ClientCredentials.generate().certificate)
     }
 
+    func testManagingDevicesWithoutAListenerDoesNotCreateOrResetIdentity() throws {
+        let storage = MemoryHostIdentityStorage()
+        let store = HostIdentityStore(storage: storage)
+        let one = try peer(), two = try peer()
+        XCTAssertTrue(try store.devices().isEmpty)
+        XCTAssertTrue(try store.devices(removing: one).isEmpty)
+        XCTAssertNil(try storage.read())
+        var record = try store.loadOrCreate()
+        record.trusted = [one, two]
+        try store.save(record)
+        let manager = HostIdentityStore(storage: storage)
+        storage.fail(.replace)
+        XCTAssertThrowsError(try manager.devices(removing: one))
+        XCTAssertEqual(Set(try manager.devices()), record.trusted)
+        storage.fail(nil)
+        XCTAssertEqual(try manager.devices(removing: one), [two])
+        XCTAssertThrowsError(try store.save(record))
+        XCTAssertEqual(try store.loadOrCreate().credentials.id, record.credentials.id)
+        XCTAssertEqual(try store.devices(), [two])
+    }
+
     func testStableIdentityAndPinsAcrossRunsAndRevocation() throws {
         let storage = MemoryHostIdentityStorage()
         let first = HostIdentityStore(storage: storage)
