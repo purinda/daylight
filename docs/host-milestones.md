@@ -1,0 +1,50 @@
+# Daylight host delivery
+
+[Architecture](host-architecture.md) · [Client roadmap](roadmap.md)
+
+A checked item has implementation and verification in this checkout. The
+host stays disabled in the app until the network, permission and UX gates pass.
+
+## 1. Library and session ownership
+
+- [ ] Build a library-only Rust crate on Apple silicon.
+- [ ] Test explicit start, single-controller admission, stale callbacks, revocation and idempotent shutdown.
+- [ ] Negotiate four independent sharing permissions, denied by default for every new session.
+
+## 2. Bidirectional sharing core
+
+- [ ] Round-trip bounded UTF-8 clipboard messages in both directions and reject echoes or replay.
+- [ ] Offer, accept, decline, cancel and verify bounded streamed files in both directions.
+- [ ] Test the versioned message format, malformed input and session teardown with transfers in flight.
+
+## 3. Embedded integration and client compatibility
+
+- [ ] Generate server metadata and a Desktop application list with anonymous access restrictions.
+- [ ] Link the Rust archive into Apple silicon builds. Test the Swift lifetime boundary, stop on sleep and quit, and keep the client unchanged.
+- [ ] Parse actual host responses with the Swift client and check debug and release builds.
+
+## 4. Trusted LAN control
+
+- [ ] Provision a stable host identity and Keychain storage separate from client credentials.
+- [ ] Implement bounded HTTP and HTTPS, local discovery, pairing with PIN approval, expiry, rate limits and revocation.
+- [ ] Exercise launch, resume, cancel, an occupied host, a changed certificate and listener teardown on loopback, then on a LAN with Moonlight.
+
+## 5. Live sharing transport and Mac adapters
+
+- [ ] Bind an encrypted extension to one verified controller and stream. Test replay, downgrade, timeouts and a Moonlight peer without extensions.
+- [ ] Connect both clipboard directions to a pasteboard adapter. Test consent, change counts and sensitive types using an isolated pasteboard.
+- [ ] Connect file offers to user-selected files, bounded queues and private staging. Verify no overwrite, low space, source changes, cancellation, receiver acknowledgement and cleanup.
+- [ ] Run two Daylight endpoints under load. Measure input and clipboard latency while transferring a large file in each direction.
+
+## 6. Streaming and input
+
+- [ ] Negotiate RTSP, protected control and media, packet recovery and a synthetic H.264 desktop with an unmodified Moonlight client.
+- [ ] Capture a selected display with ScreenCaptureKit and verify hardware H.264 SDR encoding on Apple silicon.
+- [ ] Add stereo Opus, keyboard and pointer. Verify permissions and release held input on every exit.
+- [ ] Measure latency, frame loss and thermal behaviour, then qualify HEVC and 4K.
+
+## 7. Product and release gates
+
+- [ ] Review rendered mockups and a clickable walkthrough before implementing host controls, pairing, visible session state, consent or recovery.
+- [ ] Test real devices, stock Moonlight compatibility, native sharing, reconnects, sleep, quit and client regressions. Confirm no background process or open listener after exit.
+- [ ] Review licensing, corresponding source, dependency notices, codec terms, privacy declarations and signing before distribution.

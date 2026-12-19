@@ -1,0 +1,119 @@
+# Embedded Daylight host
+
+[Delivery checklist](host-milestones.md) · [Existing client](architecture.md) · [Linux clipboard](clipboard.md)
+
+Daylight will host **one Mac desktop for one paired controller** on the LAN.
+The host runs inside the open Daylight app on Apple silicon and macOS 14 or
+later. The [checklist](host-milestones.md) distinguishes implemented code from
+the design below. There is no hosting UI or listening service in this build.
+
+## Boundaries and lifetime
+
+- Swift owns the app lifetime, macOS permissions, Keychain, display selection,
+  pasteboard and user-selected files. It links `daylight-host` as a Rust
+  static library behind an opaque C handle. The main actor serialises handle
+  calls. Media buffers stay on bounded worker queues.
+- Rust owns the host state, admission, GameStream control and transport, and
+  the two sharing protocols. Keep transport parsing separate from policy.
+  The existing outbound client retains its own Moonlight connection and
+  saved computers. Its pairing material grants no incoming access.
+- The host has no executable target, helper, agent, subprocess or login item.
+  Starting the app leaves hosting off. A future explicit start can make the
+  host available. Switching focus to another app keeps hosting alive.
+  Stop, sleep, session switch and quit invalidate the session, withdraw
+  discovery, close sockets, cancel transfers, stop capture, release pressed
+  input and drain workers. Wake requires another explicit start.
+
+| Event | State afterwards | Invariant |
+| --- | --- | --- |
+| Create or stop | Stopped | No active session or grants |
+| Start | Available | Publish only after all listeners are ready |
+| Admit verified controller | In session | One identity and one fresh local session handle |
+| Disconnect or revoke controller | Available | Late callbacks from the old session are rejected |
+| Start failure | Stopped | Unwind partial resources before reporting failure |
+
+Session handles guard in-process work only. Network authentication is a
+separate boundary. A name, address, query parameter or local session handle
+can never authenticate a peer. Keep device trust separate from ephemeral
+access to the display, input, clipboard and files.
+
+## Moonlight compatibility
+
+1. Use a stable, random host UUID and a Keychain-backed host identity.
+   Advertise `_nvstream._tcp` only on selected LAN interfaces. HTTP
+   `/serverinfo` exposes limited metadata. Use the GameStream pairing
+   exchange with explicit local PIN approval, expiry, rate limits and
+   certificate verification. Persist trust only on success. Require an
+   authenticated paired certificate for application and session requests.
+2. Offer one application named `Desktop`. Support secure launch, resume
+   and cancel for its owner. Reject a second controller. Use the state
+   strings and fields parsed by [Daylight's client](../Sources/DaylightPairing/SunshineSessionClient.swift).
+   Negotiate RTSP and the media, control, input and recovery channels with
+   real Moonlight clients. Fail closed on unsupported security modes.
+3. Prove a synthetic H.264 SDR stream first. Then feed ScreenCaptureKit
+   pixel buffers directly into low-latency VideoToolbox hardware encoding.
+   Add stereo Opus, keyboard and pointer via Core Graphics. Gate each native
+   facility on its own macOS permissions. Add HEVC and 4K after measuring
+   queue depth, dropped frames and capture-to-send latency. Advertise only
+   modes that have passed negotiation and hardware checks.
+
+No Sunshine installation, game launcher, WAN forwarding or web admin
+interface is required. Write original host code from protocol observations
+and interoperability tests. Before distribution review dependency notices,
+source delivery for the [existing linked core](architecture.md), host
+dependencies and codec terms. This design makes no project licence change.
+
+## Two independent sharing features
+
+Daylight peers negotiate a versioned extension after authentication. Use a
+separate encrypted, mutually authenticated channel bound to the **same
+paired identity and live stream** with a fresh single-use session binding.
+No discovery packet, URL or log carries secrets. Do not put private messages
+in GameStream input, simulate typing, or fall back to SSH for this extension.
+Ordinary Moonlight clients retain desktop streaming with all grants off.
+Existing connections to Sunshine on Linux keep their current behaviour.
+
+For both clipboard and files, local send requires peer receive, and local
+receive requires peer send. Each permission defaults off. Exchanging
+capabilities alone never implies consent. Revoke immediately on either end,
+invalidate pending work and require fresh grants on reconnect. The local
+adapter must check the live session again before each asynchronous side
+effect. Separate control and bulk queues so a file cannot stall input,
+video or paste. Bound frame lengths before allocating. Close the extension
+on malformed framing without taking down the desktop.
+
+### Clipboard
+
+Start with explicit plain UTF-8 text in either direction. Preserve newlines
+and Unicode. Enforce a byte limit at both ends. Track a per-sender sequence
+for the session and suppress reflection of remote pasteboard writes.
+Never log contents or poll the clipboard while disabled. The Mac adapter
+will use pasteboard change counts, reject sensitive types and ignore its
+own writes. A future iOS adapter must honour platform paste permissions.
+A file URL on the clipboard grants no file access.
+
+### File transfer
+
+Both peers may offer a single named file in either direction. Send just a
+display name and length before consent. A receiver accepts or declines each
+offer, selects a destination locally and reserves capacity. The peer cannot
+choose a path, enumerate a directory or request an arbitrary local file.
+Enforce a size cap, bounded chunks, ordered offsets and end-to-end SHA-256.
+Cancel on truncation, overflow, digest mismatch, timeout, revocation or
+disconnect. Limit concurrency and give clipboard traffic priority.
+
+The native adapter will read only explicitly selected sources. Write to
+private staging at the chosen destination, recheck the grant and publish
+atomically without overwrite after verification. Remove unfinished files on
+failure. Never auto-open a received item. Report completion only after the
+receiver commits it. Directory sync and implicit file access are out of scope.
+
+## Verification boundaries
+
+Use deterministic Rust tests with synthetic identities, text and file
+bytes. Exercise both directions, denial, partial failure and stale work.
+Run Swift tests against the actual static archive, including the existing
+client parsers and app shutdown. Use loopback fixtures before opening a
+LAN listener. Require separate real-device runs for pairing, capture,
+latency, input release, pasteboard and filesystem permissions. Keep all
+diagnostics free of keys, PINs, text, names, paths and file contents.

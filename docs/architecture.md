@@ -1,6 +1,6 @@
 # Client architecture
 
-[Daylight](../README.md) · [Desktop behaviour](desktop.md) · [Validation](roadmap.md)
+[Daylight](../README.md) · [Desktop behaviour](desktop.md) · [Validation](roadmap.md) · [Embedded host](host-architecture.md)
 
 ## Why Swift and a small C boundary
 
