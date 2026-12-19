@@ -158,27 +158,44 @@ pairs with an in-process host on ephemeral loopback ports. Network.framework
 handles HTTP and mutual TLS. A successful launch installs the session in
 Rust, then passes the validated mode and key material to a single Mac
 transport. The client negotiates encrypted RTSP before the host starts
-VideoToolbox. Only a valid encrypted control start and the corresponding
+the live encoder. Only a valid encrypted control start and the corresponding
 UDP probes enable media transmission.
 
 The host accepts either a synthetic source or an explicitly selected
-display. Rust packetises Annex B H.264 into GameStream RTP. The Mac
+display. Rust packetises Annex B H.264 or HEVC into GameStream RTP. The Mac
 transport encrypts video and stereo Opus, and uses the same pinned ENet
 library as the client with its own server instance. Missing frames can
 trigger a fresh keyframe request. Resume replaces the transport and its counters. Disconnect, failed
 startup, inactivity or stop retire the transport. A fresh launch key is
 required each time.
 
+### Video negotiation
+
+H.264 remains the default. Enabling HEVC on an explicit host start runs
+a [hardware check](../Sources/DaylightHosting/HEVCOffer.swift) before
+opening listeners. It encodes one synthetic 4K picture, waits up to two
+seconds for output and retains only a bounded video parameter set (VPS).
+If this fails, the host continues with H.264. Stop, sleep and cancellation
+invalidate the pending run. No display is accessed during this check.
+
+For a successful probe Rust adds HEVC Main to the codec mask for this run.
+The encrypted RTSP description uses the VPS prefix as the GameStream
+capability marker. The controller selects one profile in ANNOUNCE. The
+host rejects unsupported formats, HEVC without a matching offer and
+client declaration, HDR and 4:4:4. A controller can still choose H.264.
+PLAY passes the same validated parameters to the encoder and packetiser.
+If live encoder setup fails, the stream ends and a fresh launch is needed.
+
 The [hardware encoder](../Sources/DaylightHosting/HostVideoEncoder.swift)
-can also produce HEVC Main, 8-bit SDR. It requests no frame reordering,
+produces HEVC Main, 8-bit SDR. It requests no frame reordering,
 zero frame delay and closed GOPs. Each HEVC IDR starts with ordered VPS,
 SPS and PPS units. The encoder requires hardware acceleration and rejects
 malformed or multilayer headers. The [Rust packetiser](../Rust/daylight-host/src/video.rs)
 accepts one fixed bitstream format for its lifetime. Format 0 selects
 H.264 and format 1 selects HEVC. It checks that the required headers fit
 in the first data packet before emitting anything. Both formats use the
-same parity and packet boundaries. Only H.264 is advertised until the
-client and host can negotiate HEVC end to end.
+same parity and packet boundaries. Tests check the codec delivered to
+Daylight’s decoder, including when either peer requires H.264.
 
 ### Measuring moving pictures
 
@@ -198,7 +215,7 @@ at 1440p and 4K, run the release test on an idle Apple silicon Mac.
 ```sh
 DAYLIGHT_HOST_VIDEO_LOAD_TEST=1 swift test -c release \
   --scratch-path .build/daylight-host-swift \
-  --filter LoopbackStreamTests/testMotionThroughEncryptedDesktopStream
+  --filter 'LoopbackStreamTests/test(HEVC)?MotionThroughEncryptedDesktopStream'
 ```
 
 The extended run stops on serious thermal pressure or a stalled stream.

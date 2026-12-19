@@ -41,7 +41,7 @@ final class RTSPTests: XCTestCase {
         return text
     }
 
-    private func setup(_ host: RTSPHandshake, _ launch: MediaLaunch) throws -> String {
+    private func setup(_ host: RTSPHandshake, _ launch: MediaLaunch, hevc: HEVCOffer? = nil) throws -> String {
         let initial = try request(launch, 1, options)
         _ = try Self.decrypt(host.respond(to: initial), 1, launch)
         XCTAssertThrowsError(try host.respond(to: initial))
@@ -50,6 +50,11 @@ final class RTSPTests: XCTestCase {
         let sdp = try Self.decrypt(host.respond(to: describe), 2, launch)
         XCTAssertTrue(sdp.contains("a=x-ss-general.encryptionRequested:7\r\n"))
         XCTAssertTrue(sdp.contains("H264/90000"))
+        if let hevc {
+            XCTAssertTrue(sdp.contains("a=fmtp:96 sprop-parameter-sets=\(hevc.parameter)\r\n"))
+        } else {
+            XCTAssertFalse(sdp.contains("sprop-parameter-sets"))
+        }
         XCTAssertTrue(sdp.contains("opus/48000/2"))
         let transport = "Transport: unicast;X-GS-ClientPort=50000-50001"
         let audio = try request(launch, 3, "SETUP streamid=audio/0/0", headers: [transport])
@@ -87,7 +92,7 @@ final class RTSPTests: XCTestCase {
         for target in ["rtspenc://192.168.31.7:49159", "rtsp://0.0.0.0:49159", "rtspenc://127.0.0.1:49159"] {
             let launch = launch()
             let host = try XCTUnwrap(RTSPHandshake(launch: launch, endpoints: endpoints, port: 49159,
-                                                    local: local) { _, _, _ in XCTFail("Unexpected PLAY") })
+                                                    local: local) { _ in XCTFail("Unexpected PLAY") })
             let initial = try request(launch, 1, "OPTIONS \(target)")
             if target.contains("127.0.0.1") {
                 XCTAssertThrowsError(try host.respond(to: initial))
@@ -106,7 +111,8 @@ final class RTSPTests: XCTestCase {
         let launch = launch()
         var started = [[Int]]()
         let host = try XCTUnwrap(RTSPHandshake(launch: launch, endpoints: endpoints, port: 49159) {
-            started.append([$0, $1, $2])
+            XCTAssertEqual($0.codec, .h264)
+            started.append([$0.packetSize, $0.audioDuration, $0.bitrate])
         })
         let session = try setup(host, launch)
         _ = try Self.decrypt(host.respond(to: announce(launch, session)), 6, launch)
@@ -118,14 +124,47 @@ final class RTSPTests: XCTestCase {
         XCTAssertEqual(started, [[992, 5, 16000]])
     }
 
+    func testHEVCRequiresAnOfferAndConsistentSDRAnnouncement() throws {
+        let offer = try XCTUnwrap(HEVCOffer(keyframe: Data([0, 0, 0, 1, 64, 1, 128, 0, 0, 0, 1, 66, 1])))
+        let cases: [(HEVCOffer?, String, String, HostVideoCodec?)] = [
+            (offer, "0", "0", .h264), (offer, "1", "1", .hevc),
+            (nil, "1", "1", nil), (offer, "1", "0", nil), (offer, "0", "1", nil),
+            (offer, "2", "1", nil), (offer, "01", "1", nil)
+        ]
+        for (offered, format, support, expected) in cases {
+            let launch = launch()
+            var started = [HostVideoCodec]()
+            let host = try XCTUnwrap(RTSPHandshake(launch: launch, endpoints: endpoints, port: 49159,
+                                                    hevc: offered) { started.append($0.codec) })
+            let session = try setup(host, launch, hevc: offered)
+            let frame = try announce(launch, session) {
+                $0.replacingOccurrences(of: "bitStreamFormat:0",
+                                        with: "bitStreamFormat:\(format)\r\na=x-nv-clientSupportHevc:\(support)")
+            }
+            if let expected {
+                _ = try Self.decrypt(host.respond(to: frame), 6, launch)
+                XCTAssertTrue(started.isEmpty)
+                let play = try request(launch, 7, "PLAY /", headers: [session])
+                _ = try Self.decrypt(host.respond(to: play), 7, launch)
+                XCTAssertEqual(started, [expected])
+            } else {
+                XCTAssertThrowsError(try host.respond(to: frame))
+                XCTAssertTrue(started.isEmpty)
+            }
+            XCTAssertTrue(host.finished)
+        }
+    }
+
     func testRejectsMalformedOrIncompatibleAnnouncements() throws {
         for (field, replacement) in [("Enabled:7", "Enabled:5"), ("Wd:1280", "Wd:3840"), ("FPS:60", "FPS:30"),
                                      ("numChannels:2", "numChannels:6"), ("packetSize:992", "packetSize:1"),
                                      ("bitStreamFormat:0", "bitStreamFormat:1"), ("packetDuration:5", "packetDuration:20"),
+                                     ("dynamicRangeMode:0", "dynamicRangeMode:1"),
+                                     ("chromaSamplingType:0", "chromaSamplingType:1"),
                                      ("fec.enable:1", "fec.enable:0"), ("FecPackets:2", "FecPackets:5"),
                                      ("49161", "1"), ("t=0 0", "a=x-nv-video[0].maxFPS:60\r\nt=0 0")] {
             let launch = launch()
-            let host = try XCTUnwrap(RTSPHandshake(launch: launch, endpoints: endpoints, port: 49159) { _, _, _ in
+            let host = try XCTUnwrap(RTSPHandshake(launch: launch, endpoints: endpoints, port: 49159) { _ in
                 XCTFail("Invalid profile started playback")
             })
             let session = try setup(host, launch)
@@ -138,7 +177,7 @@ final class RTSPTests: XCTestCase {
     func testRejectsForeignSessionAndAmbiguousHeaders() throws {
         for headers in [["CSeq: 1"], ["Content-Length: 100"], ["Transfer-Encoding: chunked"], ["Session: stale"]] {
             let launch = launch()
-            let host = try XCTUnwrap(RTSPHandshake(launch: launch, endpoints: endpoints, port: 49159) { _, _, _ in
+            let host = try XCTUnwrap(RTSPHandshake(launch: launch, endpoints: endpoints, port: 49159) { _ in
                 XCTFail("Malformed request started playback")
             })
             let frame = try request(launch, 1, options, headers: headers)
@@ -147,7 +186,7 @@ final class RTSPTests: XCTestCase {
         }
 
         let launch = launch()
-        let host = try XCTUnwrap(RTSPHandshake(launch: launch, endpoints: endpoints, port: 49159) { _, _, _ in
+        let host = try XCTUnwrap(RTSPHandshake(launch: launch, endpoints: endpoints, port: 49159) { _ in
             XCTFail("Foreign session started playback")
         })
         let session = try setup(host, launch)
@@ -158,7 +197,7 @@ final class RTSPTests: XCTestCase {
 
     func testFramingRejectsPlaintextTamperingAndWrongOrder() throws {
         let launch = launch()
-        let host = try XCTUnwrap(RTSPHandshake(launch: launch, endpoints: endpoints, port: 49159) { _, _, _ in
+        let host = try XCTUnwrap(RTSPHandshake(launch: launch, endpoints: endpoints, port: 49159) { _ in
             XCTFail("Unauthenticated playback")
         })
         let frame = try request(launch, 1, options)
@@ -188,7 +227,7 @@ final class RTSPTests: XCTestCase {
         let service = try XCTUnwrap(NWEndpoint.Port(rawValue: port))
         let launch = launch()
         queue.sync {
-            listener.configure(launch: launch, endpoints: endpoints) { _, _, _ in
+            listener.configure(launch: launch, endpoints: endpoints) { _ in
                 XCTFail("OPTIONS alone started a stream")
             }
         }

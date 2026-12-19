@@ -461,3 +461,33 @@ retains H.264. The initial Swift check exposed a missing test import,
 which was corrected. All 68 Rust tests and 14 focused Swift tests passed
 in both build modes. Next wire the probe into explicit startup and verify
 the selected format through the whole encrypted stream.
+
+## 01:34 AEDT · Encrypted HEVC sessions
+
+Daylight’s client negotiated HEVC Main through the real Moonlight core,
+received video from the Rust packetiser and decoded moving pictures at
+1440p and 4K. The test checks the codec delivered to the decoder. H.264
+remained available when either peer declined HEVC or hardware probing
+failed. Stopping during a delayed probe and restarting could not revive
+the previous run. Conflicting announcements and unsupported video modes
+were rejected. Both codecs recovered after the first encrypted datagram
+of every picture was deliberately dropped in separate 720p tests.
+All 32 focused tests passed in each build mode.
+
+These sequential release runs used the same synthetic motion fixture for
+30 seconds per mode, requesting 60 FPS at 35 Mbps and 60 Mbps respectively.
+
+| Codec | Size | Measured FPS | Median | p95 | Observations |
+| --- | --- | --- | --- | --- | --- |
+| HEVC | 2560 × 1440 | 60.00 | 23.15 ms | 25.91 ms | 1,799 |
+| HEVC | 3840 × 2160 | 59.99 | 24.33 ms | 26.10 ms | 1,799 |
+| H.264 | 2560 × 1440 | 59.99 | 11.35 ms | 12.99 ms | 1,799 |
+| H.264 | 3840 × 2160 | 55.21 | 20.85 ms | 22.10 ms | 1,654 |
+
+No gaps were detected before decoder submission. One H.264 4K submission
+went unobserved. Peak thermal state was nominal. HEVC sustained 60 FPS
+at 4K in this run with higher surface-to-decoder delay. The internal host
+request for HEVC remains opt-in. This is insufficient evidence to change
+product defaults. Next check simultaneous HEVC motion, input, clipboard
+and file transfers, then verify replacement identities and an occupied
+host with an actual paired controller on loopback.

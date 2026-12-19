@@ -14,22 +14,24 @@ final class RTSPHandshake {
     private let endpoints: StreamEndpoints
     private let port: UInt16
     private let local: DaylightIPv4
-    private let play: (Int, Int, Int) -> Void
+    private let hevc: HEVCOffer?
+    private let play: (RTSPMediaParameters) -> Void
     private let token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
     private var step = Step.options
     private var target: String?
-    private var media: MediaParameters?
+    private var media: RTSPMediaParameters?
 
     var finished: Bool { step == .closed }
 
     init?(launch: MediaLaunch, endpoints: StreamEndpoints, port: UInt16, local: DaylightIPv4 = .loopback,
-          play: @escaping (Int, Int, Int) -> Void) {
+          hevc: HEVCOffer? = nil, play: @escaping (RTSPMediaParameters) -> Void) {
         guard launch.key.count == 16, endpoints.valid, port != 0 else { return nil }
         self.key = SymmetricKey(data: launch.key)
         self.launch = launch
         self.endpoints = endpoints
         self.port = port
         self.local = local
+        self.hevc = hevc
         self.play = play
     }
 
@@ -61,13 +63,19 @@ final class RTSPHandshake {
         case .describe:
             guard request.method == "DESCRIBE", request.target == target,
                   request.headers["accept"] == "application/sdp" else { throw RTSPFailure.request }
-            body = [
+            var lines = [
                 "v=0", "o=Daylight 0 1 IN IP4 \(local.literal)", "s=Desktop", "t=0 0",
                 "a=x-ss-general.featureFlags:0",
                 "a=x-ss-general.encryptionSupported:7", "a=x-ss-general.encryptionRequested:7",
-                "m=video \(endpoints.video) RTP/AVP 96", "a=rtpmap:96 H264/90000",
+                "m=video \(endpoints.video) RTP/AVP 96", "a=rtpmap:96 H264/90000"
+            ]
+            // GameStream uses the VPS prefix as the HEVC capability marker
+            // for the same video payload. ANNOUNCE selects exactly one codec.
+            if let hevc { lines.append("a=fmtp:96 sprop-parameter-sets=\(hevc.parameter)") }
+            lines += [
                 "m=audio \(endpoints.audio) RTP/AVP 97", "a=rtpmap:97 opus/48000/2", ""
-            ].joined(separator: "\r\n")
+            ]
+            body = lines.joined(separator: "\r\n")
             headers.append("Content-Type: application/sdp")
             next = .audio
         case .audio:
@@ -88,7 +96,8 @@ final class RTSPHandshake {
         case .announce:
             guard request.method == "ANNOUNCE", request.target == "streamid=control/13/0",
                   request.headers["content-type"] == "application/sdp" else { throw RTSPFailure.request }
-            media = try MediaParameters(request.body, launch: launch, videoPort: endpoints.video)
+            media = try RTSPMediaParameters(request.body, launch: launch, videoPort: endpoints.video,
+                                            offeredHEVC: hevc != nil)
             next = .play
         case .play:
             guard request.method == "PLAY", request.target == "/", media != nil else {
@@ -103,7 +112,7 @@ final class RTSPHandshake {
         let reply = headers.joined(separator: "\r\n") + "\r\n\r\n" + body
         let sealed = try RTSPRecord.seal(Data(reply.utf8), key: key, sequence: sequence)
         step = next
-        if current == .play, let media { play(media.packetSize, media.audioDuration, media.bitrate) }
+        if current == .play, let media { play(media) }
         return sealed
     }
 }
@@ -144,10 +153,11 @@ private struct Request {
     }
 }
 
-private struct MediaParameters {
+struct RTSPMediaParameters: Sendable {
     let packetSize, audioDuration, bitrate: Int
+    let codec: HostVideoCodec
 
-    init(_ body: Data, launch: MediaLaunch, videoPort: UInt16) throws {
+    fileprivate init(_ body: Data, launch: MediaLaunch, videoPort: UInt16, offeredHEVC: Bool) throws {
         guard let text = String(data: body, encoding: .ascii) else { throw RTSPFailure.request }
         let lines = text.components(separatedBy: "\r\n").map { $0.trimmingCharacters(in: .whitespaces) }
         guard (7...128).contains(lines.count), lines.first == "v=0",
@@ -165,15 +175,19 @@ private struct MediaParameters {
             }
         }
 
-        // Constrain ANNOUNCE to the authorised mode and the encrypted stereo
-        // H.264 profile. Packet size already excludes the video encryption header.
+        switch (attributes["x-nv-vqos[0].bitStreamFormat"], attributes["x-nv-clientSupportHevc"]) {
+        case ("0", nil), ("0", "0"): codec = .h264
+        case ("1", "1") where offeredHEVC: codec = .hevc
+        default: throw RTSPFailure.unsupported
+        }
+        // Constrain ANNOUNCE to the authorised mode and encrypted SDR profile.
+        // Packet size already excludes the video encryption header.
         guard attributes["x-ss-general.encryptionEnabled"] == "7",
               attributes["x-nv-general.useReliableUdp"] == "13",
               let flags = UInt32(attributes["x-nv-general.featureFlags"] ?? ""), flags & 0xa0 == 0xa0,
               attributes["x-nv-video[0].clientViewportWd"] == String(launch.width),
               attributes["x-nv-video[0].clientViewportHt"] == String(launch.height),
               attributes["x-nv-video[0].maxFPS"] == String(launch.fps),
-              attributes["x-nv-vqos[0].bitStreamFormat"] == "0",
               attributes["x-nv-vqos[0].fec.enable"] == "1",
               attributes["x-nv-vqos[0].fec.minRequiredFecPackets"] == "2",
               attributes["x-nv-video[0].dynamicRangeMode"] == "0",

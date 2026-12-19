@@ -10,9 +10,10 @@ import ScreenCaptureKit
 
 @MainActor
 final class LoopbackStreamTests: XCTestCase {
-    private func pairedHost() async throws -> (EmbeddedHost, HostRun, HostEndpoint, SunshineSessionClient, Data) {
+    private func pairedHost(allowHEVC: Bool = false) async throws
+        -> (EmbeddedHost, HostRun, HostEndpoint, SunshineSessionClient, Data) {
         let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter()))
-        let run = try await host.startLoopback(name: "Test Mac", streaming: true)
+        let run = try await host.startLoopback(name: "Test Mac", streaming: true, allowHEVC: allowHEVC)
         let endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))
         let store = IsolatedPairings()
         let client = SunshineSessionClient(store: store)
@@ -35,8 +36,29 @@ final class LoopbackStreamTests: XCTestCase {
         }
     }
 
+    func testEitherPeerCanRestrictTheStreamToH264() async throws {
+        for hostOffersHEVC in [true, false] {
+            let (host, run, endpoint, client, der) = try await pairedHost(allowHEVC: hostOffersHEVC)
+            defer { host.stop() }
+            try run.authorize(der, .synthetic, [])
+            let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                                       height: 720, fps: 60, bitrateKbps: 15_000)
+            XCTAssertEqual(launch.codecSupport, hostOffersHEVC ? 257 : 1)
+            try await receivePictures(launch, from: host, allowHEVC: !hostOffersHEVC)
+            try await expectDisconnect(host)
+        }
+    }
+
     func testMotionThroughEncryptedDesktopStream() async throws {
-        let (host, run, endpoint, client, der) = try await pairedHost()
+        try await measureMotion(.h264)
+    }
+
+    func testHEVCMotionThroughEncryptedDesktopStream() async throws {
+        try await measureMotion(.hevc)
+    }
+
+    private func measureMotion(_ codec: HostVideoCodec) async throws {
+        let (host, run, endpoint, client, der) = try await pairedHost(allowHEVC: codec == .hevc)
         defer { host.stop() }
         let extended = ProcessInfo.processInfo.environment["DAYLIGHT_HOST_VIDEO_LOAD_TEST"] == "1"
         for (width, height, bitrate) in [(2560, 1440, 35_000), (3840, 2160, 60_000)] {
@@ -46,7 +68,8 @@ final class LoopbackStreamTests: XCTestCase {
             let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: width,
                                                        height: height, fps: 60, bitrateKbps: bitrate)
             let decoder = VideoDecoder()
-            try await receivePictures(launch, from: host, decoder: decoder) {
+            try await receivePictures(launch, from: host, decoder: decoder, allowHEVC: codec == .hevc,
+                                      expectedCodec: codec) {
                 try await source.measure(decoder, duration: extended ? .seconds(30) : .milliseconds(600))
                 XCTAssertEqual(host.status, .inSession)
             }
@@ -99,7 +122,15 @@ final class LoopbackStreamTests: XCTestCase {
     }
 
     func testClientRecoversAfterLosingFirstDatagramOfEveryPicture() async throws {
-        let (host, run, endpoint, client, der) = try await pairedHost()
+        try await recoverPictures(.h264)
+    }
+
+    func testClientRecoversAfterLosingFirstDatagramOfEveryHEVCPicture() async throws {
+        try await recoverPictures(.hevc)
+    }
+
+    private func recoverPictures(_ codec: HostVideoCodec) async throws {
+        let (host, run, endpoint, client, der) = try await pairedHost(allowHEVC: codec == .hevc)
         defer { host.stop() }
         var desktop = HostDesktop.synthetic
         let send = desktop.sendVideo
@@ -118,7 +149,7 @@ final class LoopbackStreamTests: XCTestCase {
         try run.authorize(der, desktop, [])
         let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
                                                      height: 720, fps: 60, bitrateKbps: 15_000)
-        try await receivePictures(launch, from: host) {
+        try await receivePictures(launch, from: host, allowHEVC: codec == .hevc, expectedCodec: codec) {
             var statistics = RTP_VIDEO_STATS()
             LiGetRTPVideoStats(&statistics)
             XCTAssertGreaterThanOrEqual(loss.withLock { $0.count }, 10)
@@ -170,8 +201,10 @@ final class LoopbackStreamTests: XCTestCase {
 
     private func receivePictures(_ launch: StreamLaunch, from host: EmbeddedHost,
                                  decoder: VideoDecoder = VideoDecoder(),
+                                 allowHEVC: Bool = false, expectedCodec: HostVideoCodec = .h264,
                                  whileConnected: () async throws -> Void = {}) async throws {
         let stream = StreamSession()
+        let received = OSAllocatedUnfairLock(initialState: Set<CMVideoCodecType>())
         defer { decoder.shutdown() }
         try await Task.detached {
             try stream.start(host: launch.host, appVersion: launch.appVersion, gfeVersion: launch.gfeVersion,
@@ -179,7 +212,10 @@ final class LoopbackStreamTests: XCTestCase {
                              inputKey: launch.inputKey, inputIV: launch.inputIV,
                              width: launch.width, height: launch.height,
                              fps: launch.fps, bitrateKbps: launch.bitrateKbps,
-                             video: { decoder.submit($0, codec: $1) }, terminated: { _ in })
+                             allowHEVC: allowHEVC, video: { data, codec in
+                                 received.withLock { _ = $0.insert(codec) }
+                                 return decoder.submit(data, codec: codec)
+                             }, terminated: { _ in })
         }.value
         defer { stream.stop() }
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
@@ -191,5 +227,6 @@ final class LoopbackStreamTests: XCTestCase {
         XCTAssertEqual(frame.size, CGSize(width: launch.width, height: launch.height))
         XCTAssertEqual(host.status, .inSession)
         try await whileConnected()
+        XCTAssertEqual(received.withLock { $0 }, [expectedCodec.type])
     }
 }

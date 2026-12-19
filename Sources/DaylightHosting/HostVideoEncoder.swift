@@ -2,8 +2,9 @@ import Foundation
 import os
 import VideoToolbox
 
-enum HostVideoCodec: Sendable {
-    case h264, hevc
+/// The raw value is the GameStream ANNOUNCE bitStreamFormat.
+enum HostVideoCodec: UInt32, Sendable {
+    case h264 = 0, hevc = 1
 
     var type: CMVideoCodecType {
         self == .hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264

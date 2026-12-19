@@ -8,6 +8,55 @@ import os
 
 @MainActor
 final class HostNetworkTests: XCTestCase {
+    func testUnavailableHEVCHardwareKeepsTheServerOnH264() async throws {
+        let invoked = OSAllocatedUnfairLock(initialState: false)
+        let runtime = try XCTUnwrap(HostRuntime(store: nil, probeHEVC: {
+            invoked.withLock { $0 = true }
+            return nil
+        }, now: { .now }))
+        defer { runtime.stop() }
+        let run = try await runtime.listen(name: "Mac", streaming: true, sharing: false, allowHEVC: true)
+        XCTAssertTrue(invoked.withLock { $0 })
+        try await checkH264(run)
+    }
+
+    func testStoppedHardwareProbeCannotReviveAnOldHostOrChangeANewOne() async throws {
+        let invoked = OSAllocatedUnfairLock(initialState: false)
+        let (wait, resume) = AsyncStream<Void>.makeStream()
+        let runtime = try XCTUnwrap(HostRuntime(store: nil, probeHEVC: {
+            invoked.withLock { $0 = true }
+            for await _ in wait { break }
+            return HEVCOffer(keyframe: Data([0, 0, 0, 1, 64, 1, 128, 0, 0, 0, 1, 66, 1]))
+        }, now: { .now }))
+        defer { runtime.stop() }
+        let pending = Task {
+            try await runtime.listen(name: "Old", streaming: true, sharing: true, allowHEVC: true)
+        }
+        defer { resume.finish(); pending.cancel() }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !invoked.withLock({ $0 }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(invoked.withLock { $0 })
+        runtime.stop()
+        let active = try await runtime.listen(name: "New", streaming: true, sharing: false)
+        resume.finish()
+        do {
+            _ = try await pending.value
+            XCTFail("A stopped run resumed listening")
+        } catch is CancellationError {}
+        try await checkH264(active)
+    }
+
+    private func checkH264(_ run: HostRun) async throws {
+        let endpoint = try HostEndpoint(host: run.address.literal, port: Int(run.port))
+        let http = SunshineHTTP(endpoint: endpoint, trust: nil)
+        let info = try await http.request("/serverinfo", query: "")
+        let response = try SunshineResponse(info)
+        XCTAssertEqual(try response.checkHost(run.id, authenticated: false), Int(run.securePort))
+        XCTAssertEqual(response.fields["ServerCodecModeSupport"], "1")
+    }
+
     func testOnlyTheSelectedLiveInterfaceCanSupplyTheSubnet() throws {
         let local = try XCTUnwrap(DaylightIPv4("192.168.31.7"))
         var ip = sockaddr_in()

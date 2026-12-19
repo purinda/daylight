@@ -48,14 +48,14 @@ final class HostedStream: @unchecked Sendable {
 
     deinit { releaseResources() }
 
-    func play(launch: MediaLaunch, packetSize: Int, audioMs: Int, bitrate: Int,
+    func play(launch: MediaLaunch, media: RTSPMediaParameters,
               connected: @escaping @Sendable () -> Void, ended: @escaping @Sendable () -> Void) {
         queue.async { [weak self] in
             guard let self, self.sockets != nil, self.pump == nil else { return }
             self.connected = connected
             self.end = ended
             do {
-                try self.begin(launch, packetSize: packetSize, audioMs: audioMs, bitrate: bitrate)
+                try self.begin(launch, media: media)
             } catch { self.finish() }
         }
     }
@@ -98,15 +98,17 @@ final class HostedStream: @unchecked Sendable {
         end = nil
     }
 
-    private func begin(_ launch: MediaLaunch, packetSize: Int, audioMs: Int, bitrate: Int) throws {
-        guard let video = dl_video_create_fec(UInt32(packetSize), dl_fec_encode) else { throw Failure.codec }
+    private func begin(_ launch: MediaLaunch, media: RTSPMediaParameters) throws {
+        let audioMs = media.audioDuration
+        guard let video = dl_video_create_fec_for_format(UInt32(media.packetSize), media.codec.rawValue,
+                                                        dl_fec_encode) else { throw Failure.codec }
         packetizer = video
         cipher = MediaCipher(launch)
         audio = try HostAudioEncoder(durationMs: audioMs)
         audioRecovery = dl_audio_recovery_create(UInt32(audioMs), dl_audio_fec_encode)
         guard audioRecovery != nil else { throw Failure.codec }
         encoder = try HostVideoEncoder(width: launch.width, height: launch.height, fps: launch.fps,
-                                       bitrateKbps: bitrate) { [weak self] bytes, idr, timestamp in
+                                       bitrateKbps: media.bitrate, codec: media.codec) { [weak self] bytes, idr, timestamp in
             self?.queue.async { [weak self] in
                 self?.sendFrame(bytes, keyframe: idr, timestamp: timestamp)
             }

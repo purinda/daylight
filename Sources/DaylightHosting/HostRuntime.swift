@@ -26,6 +26,7 @@ struct HostRun: Sendable {
 final class HostRuntime: @unchecked Sendable {
     typealias Clock = @Sendable () -> ContinuousClock.Instant
     private let now: Clock
+    private let probeHEVC: @Sendable () async -> HEVCOffer?
     private let store: HostIdentityStore?
     private var pendingRevocation: Data?
     enum Failure: Error { case unavailable, invalidConfiguration }
@@ -47,6 +48,7 @@ final class HostRuntime: @unchecked Sendable {
         let http: ControlListener
         let https: ControlListener
         let rtsp: RTSPListener?
+        var hevc: HEVCOffer?
         var authorization: Authorization?
         let sharing: SharingGate?
         let route: HostRoute
@@ -96,8 +98,11 @@ final class HostRuntime: @unchecked Sendable {
         }
     }
 
-    init?(store: HostIdentityStore?, now: @escaping Clock) {
+    init?(store: HostIdentityStore?, probeHEVC: @escaping @Sendable () async -> HEVCOffer? = {
+        await HEVCOffer.probe()
+    }, now: @escaping Clock) {
         self.store = store
+        self.probeHEVC = probeHEVC
         self.now = now
         guard let handle = daylight_host_create() else { return nil }
         self.handle = handle
@@ -127,10 +132,11 @@ final class HostRuntime: @unchecked Sendable {
 
     /// The optional stream endpoint belongs to the in-process media adapter.
     /// Without a bound endpoint all launch and resume requests fail closed.
-    func listen(name: String, streaming: Bool, sharing: Bool, route: HostRoute = .loopback,
+    func listen(name: String, streaming: Bool, sharing: Bool, allowHEVC: Bool = false,
+                route: HostRoute = .loopback,
                 discovery: HostDiscovery? = nil, bind: @escaping HostNetwork.Bind = HostNetwork.bind) async throws -> HostRun {
         try Task.checkCancellation()
-        guard !name.utf8.contains(0), !sharing || streaming else { throw Failure.invalidConfiguration }
+        guard !name.utf8.contains(0), streaming || (!sharing && !allowHEVC) else { throw Failure.invalidConfiguration }
         let generation = UUID()
         let run: Service = try queue.sync {
             guard service == nil, daylight_host_status(handle) == DL_HOST_STOPPED else {
@@ -162,6 +168,16 @@ final class HostRuntime: @unchecked Sendable {
             return service
         }
         do {
+            // Reserve the run before probing so a stop or sleep during the
+            // hardware check cannot start a new listener after shutdown.
+            if allowHEVC {
+                let offer = await probeHEVC()
+                try Task.checkCancellation()
+                try queue.sync {
+                    guard service === run else { throw CancellationError() }
+                    run.hevc = offer
+                }
+            }
             try await run.sharing?.start()
             let streamPort = try await run.rtsp?.start()
             let securePort = try await run.https.start()
@@ -173,8 +189,9 @@ final class HostRuntime: @unchecked Sendable {
                       route.available, daylight_host_start(handle) else { throw Failure.unavailable }
                 let id = run.pairing.id
                 let configured = withUnsafeBytes(of: id.uuid) { bytes in
-                    daylight_host_configure(handle, bytes.bindMemory(to: UInt8.self).baseAddress,
-                                            name, route.local.number, securePort, streamPort ?? 0)
+                    daylight_host_configure_video(handle, bytes.bindMemory(to: UInt8.self).baseAddress,
+                                                  name, route.local.number, securePort, streamPort ?? 0,
+                                                  run.hevc != nil)
                 }
                 guard configured else { throw Failure.invalidConfiguration }
                 return HostRun(id: id, address: route.local, port: port, securePort: securePort,
@@ -315,11 +332,10 @@ final class HostRuntime: @unchecked Sendable {
                     active.sharing?.activate(owner: peer, grants: grants)
                 }
             }
-            rtsp.configure(launch: launch, endpoints: next.endpoints) { [weak next, weak service] size, ms, bitrate in
+            rtsp.configure(launch: launch, endpoints: next.endpoints, hevc: service.hevc) { [weak next, weak service] media in
                 guard let next, let service, service.transport === next else { return }
                 service.waitingForPlay = false
-                next.play(launch: launch, packetSize: size, audioMs: ms, bitrate: bitrate,
-                          connected: connected, ended: finished)
+                next.play(launch: launch, media: media, connected: connected, ended: finished)
             }
             queue.asyncAfter(deadline: .now() + 20) { [weak service, weak next] in
                 if let service, let next, service.transport === next, service.waitingForPlay { finished() }

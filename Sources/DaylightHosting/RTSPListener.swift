@@ -46,14 +46,15 @@ final class RTSPListener: @unchecked Sendable {
 
     func start() async throws -> UInt16 { try await listener.start() }
 
-    func configure(launch: MediaLaunch, endpoints: StreamEndpoints,
-                   play: @escaping (Int, Int, Int) -> Void) {
+    func configure(launch: MediaLaunch, endpoints: StreamEndpoints, hevc: HEVCOffer? = nil,
+                   play: @escaping (RTSPMediaParameters) -> Void) {
         dispatchPrecondition(condition: .onQueue(queue))
         reset()
         guard let port = listener.port else { return }
         // HostRuntime's launch deadline expires the handshake and its media
         // resources together if the client never reaches PLAY.
-        run.handshake = RTSPHandshake(launch: launch, endpoints: endpoints, port: port, local: local, play: play)
+        run.handshake = RTSPHandshake(launch: launch, endpoints: endpoints, port: port, local: local,
+                                      hevc: hevc, play: play)
     }
 
     func reset() {

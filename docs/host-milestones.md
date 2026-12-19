@@ -69,7 +69,7 @@ service starts as part of this milestone.
 - [x] Measure H.264 latency, submission gaps and thermal state at 1440p and 4K with moving synthetic pictures on loopback.
 - [x] Verify hardware HEVC Main at 1440p and 4K through Daylight’s decoder, including forced keyframes.
 - [x] Packetise hardware HEVC and H.264 at the smallest negotiated packet size with real parity. Reject unsupported formats and malformed prefixes.
-- [ ] Negotiate HEVC with the real client while preserving H.264 and repeat motion and recovery checks.
+- [x] Negotiate HEVC with the real client, keep H.264 when either peer declines HEVC, and repeat motion and recovery checks.
 - [ ] Qualify sustained HEVC and 4K with two devices, real display motion, packet loss and thermal measurements.
 
 ## 7. Product and release gates
