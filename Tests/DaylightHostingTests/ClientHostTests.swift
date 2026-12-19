@@ -8,7 +8,7 @@ import XCTest
 /// Runs the production Daylight client, including the Moonlight pairing
 /// library and certificate pinning, against the in-process host.
 @MainActor
-final class ClientHostTests: XCTestCase {
+final class ClientHostTests: LoopbackTestCase {
     func testDiscoveryPairLaunchResumeCancelAndRevocation() async throws {
         let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter()))
         let run = try await host.startLoopback(name: "Studio & Lab", streaming: true)

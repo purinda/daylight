@@ -951,3 +951,18 @@ launch. The current helper only covers live sharing and the repeated
 reconnect case. Reproduce the intermittent network error with
 the numeric code before deciding on any transport change. Also exercise
 disconnect during capture startup, before a first frame or sharing grant.
+
+## 03:30 AEDT · Loopback startup diagnostics
+
+Reproduced XCTest losing a numeric Darwin error in two intentionally
+failing test probes. The original error survives on the XCTest issue.
+All host fixtures that use the real pairing and streaming client now
+report numeric transport reasons there, including the startup phase and
+attempt when available. The probe failures still failed normally.
+Replaced the probes with tests of bridged errors and ignored details.
+
+All 34 focused debug tests passed. A debug run of 32 reconnects with
+input, clipboard and file checks took 22.96 seconds. The live host-side
+sharing stop also passed. No intermittent startup error occurred in
+those runs. Keep the original network deadlines and retry rules while
+gathering evidence. The diagnostics change is confined to tests.

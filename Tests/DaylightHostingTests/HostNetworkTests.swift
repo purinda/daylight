@@ -9,7 +9,7 @@ import os
 @testable import DaylightPairing
 
 @MainActor
-final class HostNetworkTests: XCTestCase {
+final class HostNetworkTests: LoopbackTestCase {
     func testUnavailableHEVCHardwareKeepsTheServerOnH264() async throws {
         let invoked = OSAllocatedUnfairLock(initialState: false)
         let runtime = try XCTUnwrap(HostRuntime(store: nil, probeHEVC: {

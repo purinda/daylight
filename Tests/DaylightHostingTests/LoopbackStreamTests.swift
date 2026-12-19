@@ -11,7 +11,7 @@ import ScreenCaptureKit
 @testable import DaylightPairing
 
 @MainActor
-final class LoopbackStreamTests: XCTestCase {
+final class LoopbackStreamTests: LoopbackTestCase {
     private func pairedHost(allowHEVC: Bool = false, sharing: Bool = false) async throws
         -> (EmbeddedHost, HostRun, HostEndpoint, SunshineSessionClient, Data) {
         let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter()))

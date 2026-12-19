@@ -9,7 +9,7 @@ import os
 @testable import DaylightPairing
 
 @MainActor
-final class LiveSharingTests: XCTestCase {
+final class LiveSharingTests: LoopbackTestCase {
     private let all: SharingPermissions = [.sendText, .receiveText, .sendFiles, .receiveFiles]
 
     func testTwoWayClipboardAndFilesOnLiveStream() async throws {
@@ -64,12 +64,6 @@ final class LiveSharingTests: XCTestCase {
     private enum Exercise { case ordinary, expiry, fileConflicts, slowStorage, replaceCancelled }
 
     private func exchange(ending: Ending, codec: HostVideoCodec = .h264, exercise: Exercise = .ordinary) async throws {
-        try await withLoopbackDiagnostics {
-            try await runExchange(ending: ending, codec: codec, exercise: exercise)
-        }
-    }
-
-    private func runExchange(ending: Ending, codec: HostVideoCodec, exercise: Exercise) async throws {
         let workspace = NotificationCenter()
         let clock = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
         let host = try XCTUnwrap(EmbeddedHost(workspace: workspace, now: { clock.withLock { $0 } }))

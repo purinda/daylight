@@ -5,7 +5,7 @@ import XCTest
 @testable import DaylightPairing
 
 @MainActor
-final class PersistentPairingTests: XCTestCase {
+final class PersistentPairingTests: LoopbackTestCase {
     private func makeHost(_ storage: MemoryHostIdentityStorage) throws -> EmbeddedHost {
         try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter(), store: HostIdentityStore(storage: storage)))
     }

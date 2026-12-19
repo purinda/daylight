@@ -7,7 +7,7 @@ import os
 @testable import DaylightPairing
 
 @MainActor
-final class DelayedApprovalTests: XCTestCase {
+final class DelayedApprovalTests: LoopbackTestCase {
     private struct Attempt {
         let endpoint: HostEndpoint
         let client: SunshineSessionClient

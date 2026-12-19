@@ -45,7 +45,7 @@ private final class RegistrationFixture: Sendable {
 }
 
 @MainActor
-final class HostDiscoveryTests: XCTestCase {
+final class HostDiscoveryTests: LoopbackTestCase {
     func testNoRealRegistrationOnLoopbackOrUnscopedInterfaces() throws {
         XCTAssertThrowsError(try HostDiscovery.bonjour(on: .loopback)) {
             XCTAssertEqual($0 as? HostDiscovery.Failure, .invalidInterface)

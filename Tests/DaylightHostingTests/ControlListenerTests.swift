@@ -4,7 +4,7 @@ import XCTest
 @testable import DaylightHosting
 @testable import DaylightPairing
 
-final class ControlListenerTests: XCTestCase {
+final class ControlListenerTests: LoopbackTestCase {
     func testRequestFragmentsAndSizeLimit() throws {
         let reader = ControlRequestBuffer()
         let request = Data("GET /pair?clientcert=0a&devicename=Daylight%20Mac HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8)
