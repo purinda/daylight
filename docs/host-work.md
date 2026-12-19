@@ -145,3 +145,20 @@ All 15 focused pairing and persistence tests passed in debug and release.
 Tests used a generated memory store. The Keychain adapter stays opt-in and
 has not accessed this Mac’s Keychain. Verify a signed build and signing
 entitlements before product activation.
+
+## 00:06 AEDT · Simultaneous file transfer and input
+
+Run the developer-only load check with
+`DAYLIGHT_HOST_LOAD_TEST=1 swift test -c release --scratch-path .build/daylight-host-swift --filter LiveSharingTests`.
+It measures client input enqueue to host recording and clipboard send
+through the receiving pasteboard write. It counts samples only while both
+destinations are partially written. All data is synthetic. No measurements
+are exposed in the app.
+
+Three release runs transferred 64 MiB each way concurrently in 353–358 ms.
+Each pair of received files matched the originals. Video advanced 16–21
+frames during sampling. The six or seven samples per run are a small
+loopback baseline, not a LAN latency guarantee. The per-run median input
+time ranged from 2.2 to 3.7 ms. Clipboard medians ranged from 12 to 19 ms,
+with the slowest samples reaching 42–52 ms. Investigate how much bulk data
+is queued ahead of clipboard frames before setting a performance target.

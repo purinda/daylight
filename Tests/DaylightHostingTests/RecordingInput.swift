@@ -9,7 +9,7 @@ import XCTest
 /// a native input device, request permissions or post a system event.
 final class RecordingInput: HostInputSink, Sendable {
     private struct State {
-        var events: [DLInput] = []
+        var events: [(event: DLInput, received: ContinuousClock.Instant)] = []
         var releases = 0
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -17,20 +17,38 @@ final class RecordingInput: HostInputSink, Sendable {
     var releases: Int { state.withLock { $0.releases } }
     var count: Int { state.withLock { $0.events.count } }
 
-    func handle(_ event: DLInput) { state.withLock { $0.events.append(event) } }
+    func handle(_ event: DLInput) {
+        let now = ContinuousClock.now
+        state.withLock { $0.events.append((event, now)) }
+    }
     func releaseAll() { state.withLock { $0.releases += 1 } }
 
     @MainActor
     func send(_ remote: RemoteEvent, kind: Int32) async throws -> DLInput {
+        try await timedSend(remote, kind: kind).event
+    }
+
+    /// Stop the clock on the host media queue, not in the polling loop.
+    @MainActor
+    private func timedSend(_ remote: RemoteEvent, kind: Int32) async throws -> (event: DLInput, latency: Duration) {
         let start = count
+        let sent = ContinuousClock.now
         XCTAssertTrue(remote.send())
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        let deadline = sent.advanced(by: .seconds(2))
         while count == start, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(2))
         }
-        let event = try XCTUnwrap(state.withLock { $0.events.dropFirst(start).first })
+        let (event, received) = try XCTUnwrap(state.withLock { $0.events.dropFirst(start).first })
         XCTAssertEqual(Int32(event.kind), kind)
-        return event
+        return (event, sent.duration(to: received))
+    }
+
+    @MainActor
+    func measureMove(_ sample: Int) async throws -> Duration {
+        let position = PointerPosition(x: Int16(sample % 1280), y: 360, width: 1280, height: 720)
+        let (event, latency) = try await timedSend(.move(position), kind: DL_INPUT_ABSOLUTE)
+        XCTAssertEqual([event.x, event.y, event.max_x, event.max_y], [position.x, position.y, 1279, 719])
+        return latency
     }
 
     @MainActor

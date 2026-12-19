@@ -12,28 +12,49 @@ import os
 final class LiveSharingTests: XCTestCase {
     private let all: SharingPermissions = [.sendText, .receiveText, .sendFiles, .receiveFiles]
 
+    @MainActor
     private final class Inbox {
+        private enum Failure: Error { case timedOut }
         private var pending: [SharingEvent] = []
+        private var waiting: (event: SharingEvent, completion: CheckedContinuation<Void, Error>)?
         private var reader: Task<Void, Never>?
 
-        @MainActor
         init(_ session: SharingSession) {
             let events = session.events
             reader = Task { [weak self] in
-                for await event in events { self?.pending.append(event) }
+                for await event in events {
+                    guard let self else { return }
+                    if let waiting = self.waiting, waiting.event == event {
+                        self.waiting = nil
+                        waiting.completion.resume()
+                    } else {
+                        self.pending.append(event)
+                    }
+                }
             }
         }
 
         deinit { reader?.cancel() }
 
-        @MainActor
         func take(_ event: SharingEvent) async throws {
-            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-            while !pending.contains(event), ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(5))
+            if let index = pending.firstIndex(of: event) {
+                pending.remove(at: index)
+                return
             }
-            let index = try XCTUnwrap(pending.firstIndex(of: event), "Missing sharing event")
-            pending.remove(at: index)
+            // One consumer per endpoint. Resume it on delivery so measured
+            // clipboard latency never includes a polling interval.
+            precondition(waiting == nil)
+            let timer = Task {
+                try await Task.sleep(for: .seconds(5))
+                try Task.checkCancellation()
+                let completion = waiting?.completion
+                waiting = nil
+                completion?.resume(throwing: Failure.timedOut)
+            }
+            defer { timer.cancel() }
+            try await withCheckedThrowingContinuation {
+                waiting = (event, $0)
+            }
         }
     }
 
@@ -121,6 +142,11 @@ final class LiveSharingTests: XCTestCase {
         try local.sendClipboard(from: isolated)
         try await remoteInbox.take(.text("after cancellation"))
         XCTAssertGreaterThan(try XCTUnwrap(decoder.latest?.number), first)
+        if ProcessInfo.processInfo.environment["DAYLIGHT_HOST_LOAD_TEST"] == "1" {
+            let a = LoadPeer(session: local, inbox: localInbox, board: isolated)
+            let b = LoadPeer(session: remote, inbox: remoteInbox, board: SharingPasteboard(target))
+            try await measureConcurrentTransfers(a, b, recorder, decoder)
+        }
         workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
         XCTAssertEqual(host.status, .stopped)
         XCTAssertEqual(recorder.releases, 1)
@@ -221,5 +247,99 @@ final class LiveSharingTests: XCTestCase {
         try await remoteInbox.take(.cancelled(race, sending: true))
         XCTAssertFalse(manager.fileExists(atPath: unfinished.path))
         XCTAssertEqual(try manager.contentsOfDirectory(atPath: directory.path).count, 4)
+    }
+
+    @MainActor
+    private struct LoadPeer {
+        let session: SharingSession
+        let inbox: Inbox
+        let board: SharingPasteboard
+
+        func copy(to peer: LoadPeer, sequence: Int) async throws -> Duration {
+            let text = "Sample \(sequence) 🌄"
+            _ = try board.write(text, ifUnchanged: board.changeCount)
+            let before = peer.board.changeCount
+            let started = ContinuousClock.now
+            try session.sendClipboard(from: board)
+            try await peer.inbox.take(.text(text))
+            try peer.session.applyClipboard(text, to: peer.board, ifUnchanged: before)
+            let elapsed = started.duration(to: .now)
+            XCTAssertTrue(try peer.board.read().1 == text)
+            return elapsed
+        }
+    }
+
+    private func measureConcurrentTransfers(_ host: LoadPeer, _ client: LoadPeer,
+                                            _ recorder: RecordingInput, _ decoder: VideoDecoder) async throws {
+        let manager = FileManager.default
+        let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try manager.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: directory) }
+        let bytes = 64 * 1024 * 1024
+        let a = directory.appendingPathComponent("a.bin"), b = directory.appendingPathComponent("b.bin")
+        let download = directory.appendingPathComponent("download.bin")
+        let upload = directory.appendingPathComponent("upload.bin")
+        try Data(repeating: 0x42, count: bytes).write(to: a)
+        try Data(repeating: 0x53, count: bytes).write(to: b)
+        let out = try await host.session.offer(a)
+        let back = try await client.session.offer(b)
+        try await client.inbox.take(.offered(id: out, name: a.lastPathComponent, size: UInt64(bytes)))
+        try await host.inbox.take(.offered(id: back, name: b.lastPathComponent, size: UInt64(bytes)))
+
+        // Only partially written destinations have a nonzero length below
+        // the source size. Check both before and after each timed sample.
+        func bothWriting() throws -> Bool {
+            let files = try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey])
+            return files.filter {
+                guard let size = try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize else { return false }
+                return size > 0 && size < bytes
+            }.count == 2
+        }
+        let start = ContinuousClock.now
+        try await client.session.accept(out, at: download)
+        try await host.session.accept(back, at: upload)
+        let deadline = start.advanced(by: .seconds(30))
+        while try !bothWriting(), !manager.fileExists(atPath: download.path),
+              !manager.fileExists(atPath: upload.path), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        let first = try XCTUnwrap(decoder.latest?.number)
+        var last = first
+        var input = [Duration](), toClient = [Duration](), toHost = [Duration]()
+        while try bothWriting(), ContinuousClock.now < deadline {
+            let index = input.count
+            let move = try await recorder.measureMove(index)
+            let sent = try await host.copy(to: client, sequence: index * 2)
+            let reply = try await client.copy(to: host, sequence: index * 2 + 1)
+            let frame = try XCTUnwrap(decoder.latest?.number)
+            guard try bothWriting() else { break }
+            input.append(move)
+            toClient.append(sent)
+            toHost.append(reply)
+            last = frame
+        }
+        try await client.inbox.take(.received(out))
+        try await host.inbox.take(.received(back))
+        try await host.inbox.take(.sent(out))
+        try await client.inbox.take(.sent(back))
+        let elapsed = start.duration(to: .now)
+        for (source, destination) in [(a, download), (b, upload)] {
+            XCTAssertEqual(try destination.resourceValues(forKeys: [.fileSizeKey]).fileSize, bytes)
+            XCTAssertTrue(manager.contentsEqual(atPath: source.path, andPath: destination.path))
+        }
+        XCTAssertGreaterThan(last, first)
+        guard !input.isEmpty else { return XCTFail("No samples completed during both transfers") }
+
+        func micros(_ duration: Duration) -> Int64 {
+            let parts = duration.components
+            return parts.seconds * 1_000_000 + parts.attoseconds / 1_000_000_000_000
+        }
+        func metrics(_ name: String, _ values: [Duration]) -> String {
+            let sorted = values.sorted()
+            let p50 = sorted[(sorted.count - 1) / 2], p95 = sorted[(95 * sorted.count - 1) / 100]
+            return "\(name)_p50_us=\(micros(p50)) \(name)_p95_us=\(micros(p95))"
+        }
+        print("bytes_each=\(bytes) transfer_us=\(micros(elapsed)) frames=\(last - first) samples=\(input.count)",
+              metrics("input", input), metrics("clipboard_down", toClient), metrics("clipboard_up", toHost))
     }
 }
