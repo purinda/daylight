@@ -32,15 +32,16 @@ service starts as part of this milestone.
 - [ ] Provision a stable host identity and Keychain storage separate from client credentials.
 - [x] Bind bounded HTTP and mutual TLS on loopback. Check PIN approval, expiry, throttling and revocation against the real client and protocol tests.
 - [x] Check launch, resume and cancel through the real Daylight client on loopback with the embedded RTSP listener. Reject launch when no endpoint is available.
+- [x] Require one expiring local authorization per paired certificate and launch or resume. Reject reuse by another paired device.
 - [ ] Implement LAN discovery and pairing approval with the host operator present.
 - [ ] Exercise launch, resume, cancel, an occupied host, a changed certificate and listener teardown on loopback, then on a LAN with Moonlight.
 
 ## 5. Live sharing transport and Mac adapters
 
-- [x] Bind an encrypted extension to one verified controller and stream. Test ticket reuse, wrong identities, protocol confusion and a stream without extensions.
+- [x] Bind an encrypted extension to one verified controller and stream. Test expiry, ticket reuse, wrong identities, protocol confusion and a stream without extensions.
 - [x] Connect both clipboard directions to a pasteboard adapter. Test consent, change counts and sensitive types using isolated pasteboards.
 - [x] Connect file offers to explicit URLs, bounded queues and private staging. Verify no overwrite, source changes, cancellation, receiver acknowledgement and cleanup.
-- [ ] Exercise expiry, insufficient storage and a stock Moonlight client without extensions.
+- [ ] Exercise insufficient storage and a stock Moonlight client without extensions.
 - [ ] Run two Daylight endpoints under load. Measure input and clipboard latency while transferring a large file in each direction.
 
 ## 6. Streaming and input

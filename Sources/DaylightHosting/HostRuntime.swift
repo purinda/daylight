@@ -10,6 +10,8 @@ struct LoopbackHost: Sendable {
     let securePort: UInt16
     let streamPort: UInt16?
     let approve: @Sendable (String) throws -> Void
+    /// Locally authorize the next launch or resume by this paired controller.
+    let authorize: @Sendable (Data, HostDesktop, SharingPermissions) throws -> Void
     let revoke: @Sendable (Data) -> Void
     let sharing: @Sendable () -> SharingSession?
 }
@@ -17,10 +19,19 @@ struct LoopbackHost: Sendable {
 /// One serial queue owns the Rust handle, both control listeners and all
 /// pairing state. No handler calls the main actor synchronously.
 final class HostRuntime: @unchecked Sendable {
+    typealias Clock = @Sendable () -> ContinuousClock.Instant
+    private let now: Clock
     enum Failure: Error { case unavailable, invalidConfiguration }
     private let queue = DispatchQueue(label: "app.daylight.host.control", qos: .userInitiated)
     private let handle: OpaquePointer
     private var service: Service?
+
+    private struct Authorization {
+        let peer: Data
+        let desktop: HostDesktop
+        let grants: SharingPermissions
+        let expires: ContinuousClock.Instant
+    }
 
     private final class Service {
         let generation: UUID
@@ -28,26 +39,26 @@ final class HostRuntime: @unchecked Sendable {
         let http: ControlListener
         let https: ControlListener
         let rtsp: RTSPListener?
-        let desktop: HostDesktop?
+        var authorization: Authorization?
         let sharing: SharingGate?
         var streamPort: UInt16?
         var transport: HostedStream?
         var waitingForPlay = false
 
-        init(queue: DispatchQueue, generation: UUID, desktop: HostDesktop?,
-             host: OpaquePointer, grants: SharingPermissions, handle: @escaping ControlListener.Handler) throws {
-            let pairing = try HostPairing()
+        init(queue: DispatchQueue, generation: UUID, now: @escaping Clock, streaming: Bool,
+             host: OpaquePointer, sharingEnabled: Bool, handle: @escaping ControlListener.Handler) throws {
+            let pairing = try HostPairing(now: now)
             self.generation = generation
             self.pairing = pairing
-            sharing = grants.isEmpty ? nil : try SharingGate(queue: queue, host: host, pairing: pairing, grants: grants)
-            self.desktop = desktop
-            rtsp = desktop != nil ? try RTSPListener(queue: queue) : nil
+            sharing = sharingEnabled ? try SharingGate(queue: queue, host: host, pairing: pairing, now: now) : nil
+            rtsp = streaming ? try RTSPListener(queue: queue) : nil
             https = try ControlListener(queue: queue, identity: pairing.identity,
                                         verify: pairing.permitsTLS, handle: handle)
             http = try ControlListener(queue: queue, identity: nil, verify: { _ in false }, handle: handle)
         }
 
         func endStream() {
+            authorization = nil
             sharing?.invalidate()
             waitingForPlay = false
             rtsp?.reset()
@@ -56,6 +67,7 @@ final class HostRuntime: @unchecked Sendable {
         }
 
         func stop() {
+            authorization = nil
             sharing?.stop()
             rtsp?.stop()
             transport?.stop()
@@ -66,7 +78,8 @@ final class HostRuntime: @unchecked Sendable {
         }
     }
 
-    init?() {
+    init?(now: @escaping Clock) {
+        self.now = now
         guard let handle = daylight_host_create() else { return nil }
         self.handle = handle
     }
@@ -92,16 +105,16 @@ final class HostRuntime: @unchecked Sendable {
 
     /// The optional stream endpoint belongs to the in-process media adapter.
     /// Without a bound endpoint all launch and resume requests fail closed.
-    func listen(name: String, desktop: HostDesktop?, grants: SharingPermissions) async throws -> LoopbackHost {
+    func listen(name: String, streaming: Bool, sharing: Bool) async throws -> LoopbackHost {
         try Task.checkCancellation()
-        guard !name.utf8.contains(0), grants.isEmpty || desktop != nil else { throw Failure.invalidConfiguration }
+        guard !name.utf8.contains(0), !sharing || streaming else { throw Failure.invalidConfiguration }
         let generation = UUID()
         let run: Service = try queue.sync {
             guard service == nil, daylight_host_status(handle) == DL_HOST_STOPPED else {
                 throw Failure.unavailable
             }
-            let service = try Service(queue: queue, generation: generation, desktop: desktop,
-                                      host: handle, grants: grants) { [weak self] path, fields, peer in
+            let service = try Service(queue: queue, generation: generation, now: now, streaming: streaming,
+                                      host: handle, sharingEnabled: sharing) { [weak self] path, fields, peer in
                 guard let self, self.service?.generation == generation else { throw CancellationError() }
                 return try self.respond(path: path, fields: fields, peer: peer)
             }
@@ -128,6 +141,15 @@ final class HostRuntime: @unchecked Sendable {
                         guard let service = self.service, service.generation == generation else { throw CancellationError() }
                         try service.pairing.approve(pin: pin)
                     }
+                }, authorize: { [weak self] der, desktop, grants in
+                    guard let self else { throw CancellationError() }
+                    try self.queue.sync {
+                        guard let service = self.service, service.generation == generation,
+                              service.rtsp != nil, service.pairing.isTrusted(der),
+                              grants.isEmpty || service.sharing != nil else { throw Failure.unavailable }
+                        service.authorization = Authorization(peer: der, desktop: desktop, grants: grants,
+                                                              expires: self.now().advanced(by: .seconds(60)))
+                    }
                 }, revoke: { [weak self] der in
                     self?.revoke(der: der, for: generation)
                 }, sharing: { [weak self] in
@@ -147,6 +169,7 @@ final class HostRuntime: @unchecked Sendable {
     private func revoke(der: Data, for generation: UUID) {
         queue.sync {
             guard let service, service.generation == generation else { return }
+            if service.authorization?.peer == der { service.authorization = nil }
             service.pairing.revoke(der)
             if daylight_host_revoke(handle, Array(SHA256.hash(data: der))) { service.endStream() }
         }
@@ -174,7 +197,21 @@ final class HostRuntime: @unchecked Sendable {
         // The control listener rejects NUL and duplicate fields before dispatch.
         let fingerprint = peer.map { Array(SHA256.hash(data: $0)) } ?? []
         let launching = path == "/launch" || path == "/resume"
-        let next = launching && peer != nil ? try service.desktop.map { try HostedStream(desktop: $0) } : nil
+        var next: HostedStream?
+        let grants: SharingPermissions
+        if launching, let peer, service.rtsp != nil {
+            guard let approved = service.authorization, approved.peer == peer,
+                  now() < approved.expires else {
+                return #"<root status_code="403"/>"#
+            }
+            // Consume the decision even if this request is malformed. Only
+            // the matching certificate may consume a pending authorization.
+            service.authorization = nil
+            grants = approved.grants
+            next = try HostedStream(desktop: approved.desktop)
+        } else {
+            grants = []
+        }
         var activation = DLStreamLaunch()
         let xml: String = try fingerprint.withUnsafeBufferPointer { bytes in
             guard let response = DLHostRespond(handle, peer == nil ? nil : bytes.baseAddress, path,
@@ -197,7 +234,7 @@ final class HostRuntime: @unchecked Sendable {
             let connected: @Sendable () -> Void = { [weak self, weak next] in
                 self?.queue.async { [weak self, weak next] in
                     guard let next, let active = self?.service, active.transport === next else { return }
-                    active.sharing?.activate(owner: peer)
+                    active.sharing?.activate(owner: peer, grants: grants)
                 }
             }
             rtsp.configure(launch: launch, endpoints: next.endpoints) { [weak next, weak service] size, ms, bitrate in

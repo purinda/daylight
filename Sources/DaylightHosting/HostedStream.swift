@@ -138,7 +138,8 @@ final class HostedStream: @unchecked Sendable {
             if authenticated, message.type == 0x0206 {
                 input?.receive(message.payload)
             }
-            deadline = .now() + .seconds(10)
+            // Pre-start traffic cannot extend the fixed startup timeout.
+            if authenticated { deadline = .now() + .seconds(10) }
         }
         guard authenticated, dl_media_ready(sockets, false) else { return }
         do {

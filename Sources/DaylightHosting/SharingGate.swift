@@ -11,8 +11,9 @@ final class SharingGate {
     }
 
     private let queue: DispatchQueue
+    private let now: HostRuntime.Clock
     private let host: OpaquePointer
-    private let grants: SharingPermissions
+    private var grants: SharingPermissions = []
     private var listener: SharingListener?
     private var port: UInt16?
     private var owner: Data?
@@ -20,10 +21,10 @@ final class SharingGate {
     private(set) var session: SharingSession?
 
     init(queue: DispatchQueue, host: OpaquePointer, pairing: HostPairing,
-         grants: SharingPermissions) throws {
+         now: @escaping HostRuntime.Clock) throws {
+        self.now = now
         self.queue = queue
         self.host = host
-        self.grants = grants
         listener = try SharingListener(queue: queue, identity: pairing.identity, verify: { [weak self] der in
             self?.owner == der && pairing.isTrusted(der)
         }, accept: { [weak self] der, pipe in
@@ -33,13 +34,15 @@ final class SharingGate {
     }
 
     func start() async throws {
-        guard let listener, !grants.isEmpty else { throw SharingFailure.denied }
+        guard let listener else { throw SharingFailure.denied }
         let bound = try await listener.start()
         queue.sync { port = bound }
     }
 
-    func activate(owner: Data) {
+    func activate(owner: Data, grants: SharingPermissions) {
         dispatchPrecondition(condition: .onQueue(queue))
+        guard !grants.isEmpty else { return }
+        self.grants = grants
         self.owner = owner
     }
 
@@ -49,7 +52,7 @@ final class SharingGate {
             return #"<root status_code="401"/>"#
         }
         let token = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
-        ticket = Ticket(token: token, deadline: .now.advanced(by: .seconds(10)))
+        ticket = Ticket(token: token, deadline: now().advanced(by: .seconds(10)))
         return "<root status_code=\"200\"><version>1</version><port>\(port)</port>"
             + "<binding>\(token.base64EncodedString())</binding></root>"
     }
@@ -62,7 +65,7 @@ final class SharingGate {
         pipe.receive { [weak self, weak pipe] hello in
             guard let pipe else { return }
             guard let self, self.owner == der, self.session == nil, let ticket = self.ticket,
-                  ContinuousClock.now < ticket.deadline, let hello, hello.count == 34,
+                  self.now() < ticket.deadline, let hello, hello.count == 34,
                   hello.first == 1, let remote = hello.dropFirst().first,
                   ticket.token.withUnsafeBytes({ expected in
                       hello.suffix(32).withUnsafeBytes { timingsafe_bcmp(expected.baseAddress!, $0.baseAddress!, 32) == 0 }
@@ -82,6 +85,7 @@ final class SharingGate {
 
     func invalidate() {
         owner = nil
+        grants = []
         ticket = nil
         session?.close()
         session = nil

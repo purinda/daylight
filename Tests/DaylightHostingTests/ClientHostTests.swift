@@ -11,7 +11,7 @@ import XCTest
 final class ClientHostTests: XCTestCase {
     func testDiscoveryPairLaunchResumeCancelAndRevocation() async throws {
         let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter()))
-        let run = try await host.startLoopback(name: "Studio & Lab", desktop: .synthetic)
+        let run = try await host.startLoopback(name: "Studio & Lab", streaming: true)
         let streamPort = try XCTUnwrap(run.streamPort)
         defer { host.stop() }
         let endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))
@@ -36,18 +36,30 @@ final class ClientHostTests: XCTestCase {
             try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280, height: 720,
                                            fps: 60, bitrateKbps: 15_000)
         }
+        XCTAssertThrowsError(try run.authorize(der, .synthetic, [.sendText]))
+        try run.authorize(der, .synthetic, [])
         let first = try await launch()
         XCTAssertEqual(host.status, .inSession)
         XCTAssertEqual(first.sessionURL, "rtspenc://127.0.0.1:\(streamPort)")
         XCTAssertEqual(first.codecSupport, 1)
+        do {
+            _ = try await launch()
+            XCTFail("Reused an authorization on resume")
+        } catch let failure as StartupFailure {
+            XCTAssertEqual(failure.cause, .rejected(403))
+        }
+        XCTAssertEqual(host.status, .inSession)
+        try run.authorize(der, .synthetic, [])
         let resumed = try await launch()
         XCTAssertEqual(resumed.sessionURL, first.sessionURL)
         XCTAssertFalse(first.inputKey == resumed.inputKey)
         let cancel = try await authenticated.request("/cancel", query: "uniqueid=" + paired.client.uniqueID)
         XCTAssertEqual(try SunshineResponse(cancel).fields["cancel"], "1")
         XCTAssertEqual(host.status, .available)
+        try run.authorize(der, .synthetic, [])
         _ = try await launch()
         run.revoke(der)
+        XCTAssertThrowsError(try run.authorize(der, .synthetic, []))
         XCTAssertEqual(host.status, .available)
         do {
             _ = try await launch()

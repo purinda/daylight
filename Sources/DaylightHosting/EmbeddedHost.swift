@@ -12,8 +12,12 @@ public final class EmbeddedHost {
     private let workspace: NotificationCenter
     private var observers: [NSObjectProtocol] = []
 
-    public init?(workspace: NotificationCenter) {
-        guard let runtime = HostRuntime() else { return nil }
+    public convenience init?(workspace: NotificationCenter) {
+        self.init(workspace: workspace, now: { .now })
+    }
+
+    init?(workspace: NotificationCenter, now: @escaping HostRuntime.Clock) {
+        guard let runtime = HostRuntime(now: now) else { return nil }
         self.runtime = runtime
         self.workspace = workspace
         // A user switch or sleep ends hosting. Moving focus to another app
@@ -48,9 +52,9 @@ public final class EmbeddedHost {
     }
 
     /// No user-facing entry point until the consent and capture gates pass.
-    func startLoopback(name: String, desktop: HostDesktop? = nil,
-                       sharing: SharingPermissions = []) async throws -> LoopbackHost {
-        try await runtime.listen(name: name, desktop: desktop, grants: sharing)
+    func startLoopback(name: String, streaming: Bool = false,
+                       sharing: Bool = false) async throws -> LoopbackHost {
+        try await runtime.listen(name: name, streaming: streaming, sharing: sharing)
     }
 
     public func stop() {

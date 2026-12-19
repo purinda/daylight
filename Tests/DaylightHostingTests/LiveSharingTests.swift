@@ -3,6 +3,7 @@ import DaylightClipboard
 import DaylightHosts
 import DaylightStream
 import XCTest
+import os
 @testable import DaylightDesktop
 @testable import DaylightHosting
 @testable import DaylightPairing
@@ -38,16 +39,37 @@ final class LiveSharingTests: XCTestCase {
 
     func testTwoWayClipboardAndFilesOnLiveStream() async throws {
         let workspace = NotificationCenter()
-        let host = try XCTUnwrap(EmbeddedHost(workspace: workspace))
+        let clock = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
+        let host = try XCTUnwrap(EmbeddedHost(workspace: workspace, now: { clock.withLock { $0 } }))
         let recorder = RecordingInput()
         let desktop = HostDesktop(input: { _, _ in recorder })
-        let run = try await host.startLoopback(name: "Mac", desktop: desktop, sharing: all)
+        let run = try await host.startLoopback(name: "Mac", streaming: true, sharing: true)
         defer { host.stop() }
         let endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))
-        let client = SunshineSessionClient(store: IsolatedPairings())
+        let store = IsolatedPairings()
+        let client = SunshineSessionClient(store: store)
         try await pair(client, with: run, at: endpoint)
         let other = SunshineSessionClient(store: IsolatedPairings())
         try await pair(other, with: run, at: endpoint)
+        let der = try ClientCredentials.certificateDER(XCTUnwrap(store.load(run.id)).client.certificate)
+        try run.authorize(der, desktop, all)
+        do {
+            _ = try await other.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                              height: 720, fps: 60, bitrateKbps: 15_000)
+            XCTFail("Another paired controller consumed the authorization")
+        } catch let failure as StartupFailure {
+            XCTAssertEqual(failure.cause, .rejected(403))
+        }
+        XCTAssertEqual(host.status, .available)
+        clock.withLock { $0 = $0.advanced(by: .seconds(60)) }
+        do {
+            _ = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                               height: 720, fps: 60, bitrateKbps: 15_000)
+            XCTFail("Accepted an expired local authorization")
+        } catch let failure as StartupFailure {
+            XCTAssertEqual(failure.cause, .rejected(403))
+        }
+        try run.authorize(der, desktop, all)
         let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
                                                      height: 720, fps: 60, bitrateKbps: 15_000)
         try await expectDenied(client, run, endpoint)
@@ -70,6 +92,13 @@ final class LiveSharingTests: XCTestCase {
         let first = try XCTUnwrap(decoder.latest?.number)
         try await recorder.exercise()
         try await expectDenied(other, run, endpoint)
+        let expired = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+        clock.withLock { $0 = $0.advanced(by: .seconds(10)) }
+        do {
+            let stale = try await SharingSession.connect(expired, grants: all)
+            stale.stop()
+            XCTFail("Accepted an expired ticket")
+        } catch {}
         let invitation = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
         let remote = try await SharingSession.connect(invitation, grants: all)
         defer { remote.stop() }

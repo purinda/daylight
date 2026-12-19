@@ -83,6 +83,16 @@ request. Resume replaces the transport and its counters. Disconnect, failed
 startup, inactivity or stop retire the transport. A fresh launch key is
 required each time.
 
+### Local authorization
+
+A paired device still needs a one-time local decision for each launch
+or resume. It names the exact certificate, approved desktop, input device
+and allowed directions for clipboard and files. An unused decision expires
+in 60 seconds. Only the chosen certificate can consume it. Disconnect,
+local revocation or stopping the host invalidates the decision. The
+loopback tests supply this decision directly. The app does not grant
+these permissions from a network request.
+
 ### Host input
 
 A control message must first pass authentication and the replay window.

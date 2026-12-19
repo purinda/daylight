@@ -9,14 +9,17 @@ import XCTest
 final class LoopbackStreamTests: XCTestCase {
     func testDaylightDecodesEncryptedSyntheticDesktop() async throws {
         let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter()))
-        let run = try await host.startLoopback(name: "Test Mac", desktop: .synthetic)
+        let run = try await host.startLoopback(name: "Test Mac", streaming: true)
         defer { host.stop() }
         let endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))
-        let client = SunshineSessionClient(store: IsolatedPairings())
+        let store = IsolatedPairings()
+        let client = SunshineSessionClient(store: store)
         try await client.pair(id: run.id, endpoint: endpoint) { pin in
             do { try run.approve(pin) } catch { XCTFail("Local approval failed") }
         }
+        let der = try ClientCredentials.certificateDER(XCTUnwrap(store.load(run.id)).client.certificate)
         for (width, height, bitrate) in [(1280, 720, 15_000), (2560, 1440, 35_000), (3840, 2160, 60_000)] {
+            try run.authorize(der, .synthetic, [])
             let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: width,
                                                        height: height, fps: 60, bitrateKbps: bitrate)
             try await receivePictures(launch, from: host)

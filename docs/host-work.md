@@ -96,3 +96,15 @@ Simulating sleep caused one release. No real events were posted. Next
 are native input mapping, selected-display capture and system audio.
 Remote input and system audio each require an independent local grant.
 Host display selection must never fall back to another screen.
+
+## 00:00 AEDT · Fresh consent
+
+A review before enabling capture found that the early synthetic host
+kept sharing directions and the test input device for the entire run.
+Each launch and resume now consumes one local decision for a specific
+paired certificate. Tried a different trusted peer, reusing a decision,
+a revoked peer, an expired decision and an expired sharing ticket. All
+were denied. Injected monotonic time avoids sleeping through the deadlines.
+Pre-start control messages cannot keep the media handshake open indefinitely.
+The focused run included the live stream tests and both native adapter
+test suites using synthetic data. No user-facing prompts were added.
