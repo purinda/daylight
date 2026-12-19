@@ -7,6 +7,7 @@
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 compile_error!("Daylight hosting requires an Apple silicon Mac");
 
+pub mod audio;
 pub mod clipboard;
 pub mod control;
 mod ffi;

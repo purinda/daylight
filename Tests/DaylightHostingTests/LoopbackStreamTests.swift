@@ -41,6 +41,40 @@ final class LoopbackStreamTests: XCTestCase {
         }
     }
 
+    func testClientRecoversTwoLostEncryptedAudioPacketsPerBlock() async throws {
+        let (host, run, endpoint, client, der) = try await pairedHost()
+        defer { host.stop() }
+        var desktop = HostDesktop.synthetic
+        let send = desktop.sendAudio
+        let lost = OSAllocatedUnfairLock(initialState: 0)
+        desktop.sendAudio = { sockets, packet in
+            // Lose both middle data packets after encryption. Deliver all
+            // recovery datagrams through the normal UDP path.
+            if packet[1] == 97, (1...2).contains(packet[3] & 3) {
+                lost.withLock { $0 += 1 }
+                return
+            }
+            send(sockets, packet)
+        }
+        try run.authorize(der, desktop, [])
+        let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                                     height: 720, fps: 60, bitrateKbps: 15_000)
+        try await receivePictures(launch, from: host) {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+            var stats = RTP_AUDIO_STATS()
+            repeat {
+                try await Task.sleep(for: .milliseconds(20))
+                LiGetRTPAudioStats(&stats)
+            } while stats.packetCountFecRecovered < 8 && ContinuousClock.now < deadline
+            XCTAssertGreaterThanOrEqual(lost.withLock { $0 }, 8)
+            XCTAssertGreaterThanOrEqual(stats.packetCountFecRecovered, 8)
+            XCTAssertGreaterThanOrEqual(stats.packetCountFec, 8)
+            XCTAssertEqual(stats.packetCountFecInvalid, 0)
+            XCTAssertEqual(stats.packetCountInvalid, 0)
+            XCTAssertEqual(stats.packetCountFecFailed, 0)
+        }
+    }
+
     func testClientRecoversAfterLosingFirstDatagramOfEveryPicture() async throws {
         let (host, run, endpoint, client, der) = try await pairedHost()
         defer { host.stop() }

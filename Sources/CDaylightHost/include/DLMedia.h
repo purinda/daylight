@@ -32,6 +32,17 @@ int dl_media_poll(DLMedia *media, uint8_t *control, size_t capacity);
 bool dl_media_ready(const DLMedia *media, bool video);
 bool dl_media_send(DLMedia *media, bool video, const uint8_t *bytes, size_t size);
 
+// Feed complete, encrypted audio RTP packets before network transmission.
+// Returns 0 until all four packets arrive, -1 on error, or the length
+// of each of two adjacent parity datagrams. Provide 560 bytes of output.
+typedef struct DLAudioRecovery DLAudioRecovery;
+DLAudioRecovery *dl_audio_recovery_create(uint32_t duration_ms,
+                                          bool (*encode)(uint8_t *shards, size_t length));
+int32_t dl_audio_recovery_push(DLAudioRecovery *recovery, const uint8_t *packet, size_t length,
+                               uint8_t *output, size_t capacity);
+void dl_audio_recovery_destroy(DLAudioRecovery *recovery);
+bool dl_audio_fec_encode(uint8_t *shards, size_t length);
+
 // One encoder per stream. Each call consumes 480 or 960 interleaved
 // Float32 values (5 or 10 ms of 48 kHz stereo) and returns a byte count.
 typedef struct OpusEncoder DLOpusEncoder;

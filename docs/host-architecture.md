@@ -156,8 +156,8 @@ layout. Above 4,092 data packets the packetizer requests a fresh keyframe.
 These limits need measurement with high-motion 4K content. The
 [loss test](../Tests/DaylightHostingTests/LoopbackStreamTests.swift)
 discards the first encrypted datagram of every synthetic picture and
-checks decoded pictures and the client’s parity counters. Audio recovery
-and sustained loss on an actual LAN remain separate checks.
+checks decoded pictures and the client’s parity counters. Sustained loss on
+an actual LAN still needs measurement.
 
 ### Local authorization
 
@@ -186,6 +186,22 @@ at 60 ms, dropping oldest samples on overflow and padding underflow with
 silence. The Opus encoder uses 48 kHz stereo and 192 kbps constant bitrate
 for fixed-size 5 or 10 ms packets. The GameStream timestamp advances in
 milliseconds. The host sends silence without an audio grant.
+
+### Audio packet loss
+
+The [Rust audio packetizer](../Rust/daylight-host/src/audio.rs) groups
+four consecutive encrypted Opus payloads with the same source identifier
+and duration. Each audio packet goes out immediately. After the fourth,
+the host sends two repair packets using the GameStream audio matrix in
+the existing nanors adapter. The parity covers the encrypted payload only.
+The receiver can rebuild the original RTP headers from the block sequence,
+timestamp and source. Repair packets do not advance the audio clock.
+
+Tests check 5 and 10 ms packets, exact parity bytes, counter wraparound,
+invalid sizes and inconsistent timestamps. The live loopback test drops
+both middle audio packets in every group of four. It checks recovery and
+invalid packet counts in the real Moonlight client audio queue. This covers
+transport recovery. A listening test with actual system audio remains open.
 
 ### Host input
 

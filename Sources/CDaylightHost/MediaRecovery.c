@@ -1,5 +1,7 @@
+#include "DLMedia.h"
 #include "DLVideo.h"
 #include <nanors/rs.h>
+#include <string.h>
 
 _Static_assert(RS8_USE_GAMESTREAM == 1, "GameStream requires the nanors GameStream matrix");
 _Static_assert(RS8_DATA_SHARDS_MAX == 255, "Unexpected nanors shard limit");
@@ -8,7 +10,7 @@ _Static_assert(RS8_DATA_SHARDS_MAX == 255, "Unexpected nanors shard limit");
 // nanors' shared lookup table before any client or host threads can race its
 // unsynchronised first use. The table is read-only after initialisation.
 __attribute__((constructor))
-static void dl_init_video_recovery(void) {
+static void dl_init_media_recovery(void) {
     reed_solomon_init();
 }
 
@@ -32,4 +34,26 @@ bool dl_fec_encode(uint8_t *shards, size_t length, uint32_t data_count,
     int result = reed_solomon_encode(codec, rows, (int)total, (int)stride);
     reed_solomon_release(codec);
     return result == 0;
+}
+
+// GameStream audio uses a fixed 4+2 matrix distinct from the video
+// coefficients. The pinned Moonlight RTP audio queue expects these rows.
+bool dl_audio_fec_encode(uint8_t *shards, size_t length) {
+    enum { data = 4, parity = 2, total = data + parity };
+    static const uint8_t coefficients[parity * data] = {
+        0x77, 0x40, 0x38, 0x0e,
+        0xc7, 0xa7, 0x0d, 0x6c
+    };
+    if (!shards || (length != total * 128 && length != total * 256)) return false;
+    const size_t stride = length / total;
+    uint8_t *rows[total];
+    for (size_t i = 0; i < total; ++i) rows[i] = shards + i * stride;
+
+    // Small per-block storage keeps mutable codec state local without
+    // introducing heap allocations on the real-time audio path.
+    _Alignas(reed_solomon) uint8_t storage[reed_solomon_bufsize(data, parity)];
+    reed_solomon *codec = reed_solomon_new_static(storage, sizeof(storage), data, parity);
+    if (!codec) return false;
+    memcpy(codec->p, coefficients, sizeof(coefficients));
+    return reed_solomon_encode(codec, rows, total, (int)stride) == 0;
 }

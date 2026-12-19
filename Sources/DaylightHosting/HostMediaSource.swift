@@ -29,6 +29,12 @@ struct HostDesktop: Sendable {
         }
     }
 
+    var sendAudio: @Sendable (OpaquePointer, Data) -> Void = { sockets, bytes in
+        _ = bytes.withUnsafeBytes {
+            dl_media_send(sockets, false, $0.bindMemory(to: UInt8.self).baseAddress, $0.count)
+        }
+    }
+
     init(input: HostInputFactory? = nil, open: @escaping Open) {
         self.input = input
         self.open = open

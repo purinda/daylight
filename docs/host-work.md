@@ -309,3 +309,31 @@ checks passed. No host UI, public listener, discovery announcement or
 installed app changes. Still pending are physical LAN tests, real Mac
 permissions, a signed identity store trial and stock Moonlight. Next
 local tasks are audio loss recovery and discovery with isolated fixtures.
+
+## 00:51 AEDT · Recover encrypted audio after packet loss
+
+Before the change, deliberately removing both middle audio packets from
+every four-packet block produced 145 failed recoveries and zero recovered
+packets in the production Moonlight queue. Rust now builds two repair
+datagrams from each block of four encrypted Opus payloads. The existing
+nanors adapter uses the audio coefficients expected by the pinned client.
+There is no additional dependency. The real client reported at least
+eight recovered packets with zero invalid or unrecoverable blocks in
+each test. Six additional release repetitions passed. Tests also covered
+5 and 10 ms framing, exact parity contents and sequence and clock wrap.
+
+Both configurations passed all 361 Swift and 66 Rust tests. All 18 Linux
+helper tests, formatting, Clippy, strict C checks and the isolated arm64
+app verification passed. Three release load runs each moved 64 MiB in
+each direction concurrently during video and audio. Each pair finished
+in 374–384 ms with 21–22 additional decoded pictures. Per-run median
+clipboard time ranged from 1.43 to 1.77 ms across the two directions
+and median input time from 3.08 to 3.99 ms. These are synthetic loopback
+measurements with 38–41 samples per run. Actual audio quality and physical
+network performance have yet to be tested.
+
+For the next check, work on selected-interface discovery. Keep registration
+off by default. Exercise its lifetime and failure handling with an injected
+registrar and synthetic interface records only. Never advertise a service
+on this Mac during the unattended tests. Keep actual LAN, Keychain,
+display and input permission checks for a separate operator session.
