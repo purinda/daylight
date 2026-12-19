@@ -1379,3 +1379,33 @@ PLAY hands responsibility to media startup. The pending negotiation
 cleanup deliberately stops there. The tests used isolated keys and
 ephemeral loopback ports. No physical network or screen was involved.
 All 15 focused tests passed in debug and release.
+
+## 05:24 AEDT · Combined verification after handshake recovery
+
+Both complete builds passed 451 Swift tests including 185 host tests,
+and 68 Rust tests apiece. Formatting, Clippy, strict C11 and the 18
+Linux helper checks passed. The isolated arm64 application passed
+local signature, property list, dependency notice, system linkage and
+single executable checks. It remains uninstalled with hosting off.
+
+The release runner repeated eight delivery and storage scenarios 34
+times in total without failure. It then completed 32 authenticated
+reconnects in 23.09 seconds. Nine moving 4K runs covered H.264, HEVC
+and HEVC with an occupied client port. In each run both sides verified
+64 MiB, sent clipboard text both ways and exercised recorded input.
+Transfers took 350–355 ms with no frame number gaps. Across those short
+samples, the highest per-run p95 was 5.87 ms for input and 2.13 ms for
+clipboard. These are loopback observations with synthetic media.
+
+Two additional release runs each passed the real five-second stalled
+write deadline and the 20-second missing-PLAY deadline. No unexpected
+network error appeared in this pass.
+
+Next test the boundary between HTTP and RTSP. Inject a late failure of
+the original launch reply after an authenticated OPTIONS has succeeded
+but before PLAY. The HTTP cleanup currently checks only whether PLAY
+is pending. Verify it leaves an advancing handshake intact without
+extending the original deadline. Then test a missing PLAY reply before
+the media connection starts, including cleanup without capture or input.
+Keep physical LAN, live permission prompts, signed Keychain persistence,
+stock Moonlight and the host interface for separately attended testing.
