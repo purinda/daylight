@@ -3,7 +3,7 @@
 
 use crate::{Host, PeerId, Status};
 
-const DESKTOP_ID: u32 = 1;
+pub(crate) const DESKTOP_ID: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlError {

@@ -2,14 +2,14 @@ import CMoonlight
 import Foundation
 import Security
 
-struct ClientCredentials: Codable, Sendable {
-    let id: UUID
-    let certificate: Data
+package struct ClientCredentials: Codable, Sendable {
+    package let id: UUID
+    package let certificate: Data
     let privateKey: Data
 
     var uniqueID: String { id.uuidString.replacingOccurrences(of: "-", with: "") }
 
-    static func generate() throws -> Self {
+    package static func generate() throws -> Self {
         // A fresh key and protocol ID for each attempt also avoid collisions with
         // unanswered PIN requests on servers which don't implement /unpair.
         let pair = "Daylight".withCString { name in
@@ -31,7 +31,7 @@ struct ClientCredentials: Codable, Sendable {
                     privateKey: Data(bytes: key, count: strlen(key)))
     }
 
-    static func certificateDER(_ pem: Data) throws -> Data {
+    package static func certificateDER(_ pem: Data) throws -> Data {
         let lines = String(decoding: pem, as: UTF8.self).split(whereSeparator: \.isNewline)
         guard lines.count >= 3, lines.first == "-----BEGIN CERTIFICATE-----",
               lines.last == "-----END CERTIFICATE-----",
@@ -40,7 +40,7 @@ struct ClientCredentials: Codable, Sendable {
         return der
     }
 
-    func identity() throws -> SecIdentity {
+    package func identity() throws -> SecIdentity {
         // OpenSSL produces PKCS#8 PEM. Passing nil for importKeychain keeps
         // this SecKey in memory and avoids creating a second persistent key.
         var format = SecExternalFormat.formatUnknown

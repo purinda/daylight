@@ -8,13 +8,13 @@ public final class EmbeddedHost {
         case stopped, available, inSession, unknown
     }
 
-    private let handle: OpaquePointer
+    private let runtime: HostRuntime
     private let workspace: NotificationCenter
     private var observers: [NSObjectProtocol] = []
 
     public init?(workspace: NotificationCenter) {
-        guard let handle = daylight_host_create() else { return nil }
-        self.handle = handle
+        guard let runtime = HostRuntime() else { return nil }
+        self.runtime = runtime
         self.workspace = workspace
         // A user switch or sleep ends hosting. Moving focus to another app
         // on this desktop must leave the remote controller connected.
@@ -30,12 +30,11 @@ public final class EmbeddedHost {
 
     deinit {
         for observer in observers { workspace.removeObserver(observer) }
-        daylight_host_stop(handle)
-        daylight_host_destroy(handle)
+        runtime.stop()
     }
 
     public var status: Status {
-        switch daylight_host_status(handle) {
+        switch runtime.status {
         case UInt8(DL_HOST_STOPPED): .stopped
         case UInt8(DL_HOST_AVAILABLE): .available
         case UInt8(DL_HOST_IN_SESSION): .inSession
@@ -45,10 +44,15 @@ public final class EmbeddedHost {
 
     /// Returns false if the host is already started.
     public func start() -> Bool {
-        daylight_host_start(handle)
+        runtime.start()
+    }
+
+    /// No user-facing entry point until the consent and capture gates pass.
+    func startLoopback(name: String, streamPort: UInt16? = nil) async throws -> LoopbackHost {
+        try await runtime.listen(name: name, streamPort: streamPort)
     }
 
     public func stop() {
-        daylight_host_stop(handle)
+        runtime.stop()
     }
 }

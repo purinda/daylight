@@ -5,7 +5,6 @@
 #include <stdint.h>
 
 // A single owner must serialise all access, including destruction.
-// No calls start network listeners or capture services at this stage.
 typedef struct DLHost DLHost;
 
 #define DL_HOST_STOPPED 0
@@ -18,5 +17,33 @@ uint8_t daylight_host_status(const DLHost *host);
 void daylight_host_stop(DLHost *host);
 // Consumes the handle. Stop and destroy both tolerate null.
 void daylight_host_destroy(DLHost *host);
+
+// All arguments are borrowed for the call. ID is 16 UUID bytes in network order.
+bool daylight_host_configure(DLHost *host, const uint8_t *id, const char *name, uint16_t https_port);
+
+// Only pass a SHA-256 fingerprint after the TLS adapter authenticated the
+// paired certificate. A null peer always represents an anonymous request.
+typedef struct {
+    const uint8_t *peer;
+    const char *path;
+    const char *app_id;
+    const char *mode;
+    const char *key;
+    const char *key_id;
+    uint16_t loopback_rtsp_port;
+} DLControlRequest;
+
+// Free a non-null returned XML string once with daylight_host_free_response.
+char *daylight_host_control(DLHost *host, const DLControlRequest *request);
+void daylight_host_free_response(char *response);
+bool daylight_host_revoke(DLHost *host, const uint8_t *peer);
+
+// Swift lends these strings for one call. Keep each pointer inside that scope.
+static inline char *DLHostRespond(DLHost *host, const uint8_t *peer, const char *path,
+                                  const char *app_id, const char *mode, const char *key,
+                                  const char *key_id, uint16_t loopback_rtsp_port) {
+    DLControlRequest request = {peer, path, app_id, mode, key, key_id, loopback_rtsp_port};
+    return daylight_host_control(host, &request);
+}
 
 #endif

@@ -20,7 +20,7 @@ hostingTargets = [
         name: "CDaylightHost",
         linkerSettings: [.unsafeFlags(["-L" + hostArchive]), .linkedLibrary("daylight_host")]
     ),
-    .target(name: "DaylightHosting", dependencies: ["CDaylightHost"]),
+    .target(name: "DaylightHosting", dependencies: ["CDaylightHost", "DaylightPairing"]),
     .testTarget(
         name: "DaylightHostingTests",
         dependencies: ["DaylightHosting", "DaylightHosts", "DaylightPairing"],

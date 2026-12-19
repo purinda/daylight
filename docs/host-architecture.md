@@ -5,14 +5,14 @@
 Daylight will host **one Mac desktop for one paired controller** on the LAN.
 The host runs inside the open Daylight app on Apple silicon and macOS 14 or
 later. The [checklist](host-milestones.md) distinguishes implemented code from
-the design below. There is no hosting UI or listening service in this build.
+the design below. The app opens with hosting off. Only the integration tests start local listeners.
 
 ## Boundaries and lifetime
 
 - Swift owns the app lifetime, macOS permissions, Keychain, display selection,
   pasteboard and user-selected files. It links `daylight-host` as a Rust
-  static library behind an opaque C handle. The main actor serialises handle
-  calls. Media buffers stay on bounded worker queues.
+  static library behind an opaque C handle. The main actor owns the lifetime. A serial control queue
+  owns the handle and the Apple network and pairing adapters. Media buffers stay on bounded worker queues.
 - Rust owns the host state, admission, GameStream control and transport, and
   the two sharing protocols. Keep transport parsing separate from policy.
   The existing outbound client retains its own Moonlight connection and

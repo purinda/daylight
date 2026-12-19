@@ -1,0 +1,148 @@
+import CDaylightHost
+import CryptoKit
+import Foundation
+
+/// A local address and short-lived authority for one host run. Retaining an
+/// address cannot keep listeners alive or approve pairing on a later run.
+struct LoopbackHost: Sendable {
+    let id: UUID
+    let port: UInt16
+    let securePort: UInt16
+    let approve: @Sendable (String) throws -> Void
+    let revoke: @Sendable (Data) -> Void
+}
+
+/// One serial queue owns the Rust handle, both control listeners and all
+/// pairing state. No handler calls the main actor synchronously.
+final class HostRuntime: @unchecked Sendable {
+    enum Failure: Error { case unavailable, invalidConfiguration }
+    private let queue = DispatchQueue(label: "app.daylight.host.control", qos: .userInitiated)
+    private let handle: OpaquePointer
+    private var service: Service?
+
+    private final class Service {
+        let generation: UUID
+        let pairing: HostPairing
+        let http: ControlListener
+        let https: ControlListener
+        let streamPort: UInt16
+
+        init(queue: DispatchQueue, generation: UUID, streamPort: UInt16, handle: @escaping ControlListener.Handler) throws {
+            let pairing = try HostPairing()
+            self.generation = generation
+            self.pairing = pairing
+            self.streamPort = streamPort
+            https = try ControlListener(queue: queue, identity: pairing.identity,
+                                        verify: pairing.permitsTLS, handle: handle)
+            http = try ControlListener(queue: queue, identity: nil, verify: { _ in false }, handle: handle)
+        }
+
+        func stop() {
+            http.stop()
+            https.stop()
+            pairing.reset()
+        }
+    }
+
+    init?() {
+        guard let handle = daylight_host_create() else { return nil }
+        self.handle = handle
+    }
+
+    deinit {
+        // All outstanding queue calls have released the runtime.
+        service?.stop()
+        daylight_host_destroy(handle)
+    }
+
+    var status: UInt8 { queue.sync { daylight_host_status(handle) } }
+    func start() -> Bool { queue.sync { service == nil && daylight_host_start(handle) } }
+
+    func stop() {
+        queue.sync { shutdown() }
+    }
+
+    private func shutdown() {
+        service?.stop()
+        service = nil
+        daylight_host_stop(handle)
+    }
+
+    /// The optional stream endpoint belongs to the in-process media adapter.
+    /// Without a bound endpoint all launch and resume requests fail closed.
+    func listen(name: String, streamPort: UInt16?) async throws -> LoopbackHost {
+        try Task.checkCancellation()
+        guard !name.utf8.contains(0) else { throw Failure.invalidConfiguration }
+        let generation = UUID()
+        let run: Service = try queue.sync {
+            guard service == nil, daylight_host_status(handle) == DL_HOST_STOPPED else {
+                throw Failure.unavailable
+            }
+            let service = try Service(queue: queue, generation: generation, streamPort: streamPort ?? 0) { [weak self] path, fields, peer in
+                guard let self, self.service?.generation == generation else { throw CancellationError() }
+                return try self.respond(path: path, fields: fields, peer: peer)
+            }
+            self.service = service
+            return service
+        }
+        do {
+            let securePort = try await run.https.start()
+            let port = try await run.http.start()
+            try Task.checkCancellation()
+            return try queue.sync {
+                guard service === run, daylight_host_start(handle) else { throw CancellationError() }
+                let id = run.pairing.id
+                let configured = withUnsafeBytes(of: id.uuid) { bytes in
+                    daylight_host_configure(handle, bytes.bindMemory(to: UInt8.self).baseAddress, name, securePort)
+                }
+                guard configured else { throw Failure.invalidConfiguration }
+                return LoopbackHost(id: id, port: port, securePort: securePort, approve: { [weak self] pin in
+                    guard let self else { throw CancellationError() }
+                    try self.queue.sync {
+                        guard let service = self.service, service.generation == generation else { throw CancellationError() }
+                        try service.pairing.approve(pin: pin)
+                    }
+                }, revoke: { [weak self] der in
+                    self?.revoke(der: der, for: generation)
+                })
+            }
+        } catch {
+            queue.sync { if service === run { shutdown() } }
+            throw error
+        }
+    }
+
+    private func revoke(der: Data, for generation: UUID) {
+        queue.sync {
+            guard let service, service.generation == generation else { return }
+            service.pairing.revoke(der)
+            _ = daylight_host_revoke(handle, Array(SHA256.hash(data: der)))
+        }
+    }
+
+    private func respond(path: String, fields: [String: String], peer: Data?) throws -> String {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard let service, daylight_host_status(handle) != DL_HOST_STOPPED else { throw CancellationError() }
+        let pairing = service.pairing
+        if path == "/pair" {
+            do { return try pairing.handle(fields, peerDER: peer) }
+            catch HostPairing.Failure.expired { return #"<root status_code="408"/>"# }
+            catch HostPairing.Failure.busy, HostPairing.Failure.rateLimited { return #"<root status_code="409"/>"# }
+            catch { return #"<root status_code="200"><paired>0</paired></root>"# }
+        }
+        if path == "/unpair", peer == nil, let id = fields["uniqueid"] {
+            pairing.cancelPending(clientID: id)
+            return #"<root status_code="200"><paired>0</paired></root>"#
+        }
+        if let peer, !pairing.isTrusted(peer) { return #"<root status_code="401"/>"# }
+        // The control listener rejects NUL and duplicate fields before dispatch.
+        let fingerprint = peer.map { Array(SHA256.hash(data: $0)) } ?? []
+        return try fingerprint.withUnsafeBufferPointer { bytes in
+            guard let response = DLHostRespond(handle, peer == nil ? nil : bytes.baseAddress, path,
+                fields["appid"] ?? "", fields["mode"] ?? "", fields["rikey"] ?? "",
+                fields["rikeyid"] ?? "", service.streamPort) else { throw Failure.unavailable }
+            defer { daylight_host_free_response(response) }
+            return String(cString: response)
+        }
+    }
+}

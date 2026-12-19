@@ -1,6 +1,6 @@
 # Daylight host delivery
 
-[Architecture](host-architecture.md) · [Client roadmap](roadmap.md)
+[Architecture](host-architecture.md) · [Work notes](host-work.md) · [Client roadmap](roadmap.md)
 
 A checked item has implementation and verification in this checkout. The
 host stays disabled in the app until the network, permission and UX gates pass.
@@ -30,7 +30,9 @@ service starts as part of this milestone.
 ## 4. Trusted LAN control
 
 - [ ] Provision a stable host identity and Keychain storage separate from client credentials.
-- [ ] Implement bounded HTTP and HTTPS, local discovery, pairing with PIN approval, expiry, rate limits and revocation.
+- [x] Bind bounded HTTP and mutual TLS on loopback. Check PIN approval, expiry, throttling and revocation against the real client and protocol tests.
+- [x] Check launch, resume and cancel through the real Daylight client on loopback with a reserved stream port. Reject launch when no endpoint is available.
+- [ ] Implement LAN discovery and pairing approval with the host operator present.
 - [ ] Exercise launch, resume, cancel, an occupied host, a changed certificate and listener teardown on loopback, then on a LAN with Moonlight.
 
 ## 5. Live sharing transport and Mac adapters

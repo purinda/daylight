@@ -11,6 +11,7 @@ pub mod clipboard;
 pub mod control;
 mod ffi;
 pub mod files;
+pub mod launch;
 mod sharing;
 pub mod wire;
 pub use sharing::{Directions, Permissions, Sharing};
@@ -46,6 +47,7 @@ struct Session {
     peer: PeerId,
     key: SessionKey,
     sharing: Sharing,
+    launch: Option<launch::LaunchConfig>,
 }
 
 #[derive(Default)]
@@ -98,6 +100,7 @@ impl Host {
             peer,
             key: key.clone(),
             sharing: Sharing::new(local_grants.negotiate(peer_grants.unwrap_or_default())),
+            launch: None,
         }));
         Ok(key)
     }
