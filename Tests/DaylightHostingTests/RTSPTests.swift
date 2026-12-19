@@ -3,6 +3,7 @@ import CryptoKit
 import Foundation
 import Network
 import XCTest
+import os
 @testable import DaylightHosting
 
 final class RTSPTests: XCTestCase {
@@ -219,6 +220,79 @@ final class RTSPTests: XCTestCase {
         XCTAssertTrue(host.finished)
     }
 
+    func testInvalidStreamEndpointsReleaseTheReservationDuringConfiguration() async throws {
+        let queue = DispatchQueue(label: "test.host.rtsp.configuration")
+        let listener = try RTSPListener(queue: queue)
+        defer { listener.stop() }
+        _ = try await listener.start()
+        let invalid = StreamEndpoints(audio: 0, video: endpoints.video, control: endpoints.control,
+                                      audioPing: endpoints.audioPing, videoPing: endpoints.videoPing,
+                                      connectData: endpoints.connectData)
+        queue.sync {
+            var failures = 0
+            listener.configure(launch: launch(), endpoints: invalid, abandon: { failures += 1 }) { _ in
+                XCTFail("Invalid reservation started media")
+            }
+            XCTAssertEqual(failures, 1)
+        }
+    }
+
+    func testOnlyTerminalAuthenticatedFailureAbandonsPendingHandshake() async throws {
+        let queue = DispatchQueue(label: "test.host.rtsp.delivery")
+        let failures = OSAllocatedUnfairLock(initialState: 0)
+        let delayed = OSAllocatedUnfairLock<(@Sendable (Bool) -> Void)?>(initialState: nil)
+        let network = HostNetwork(write: { connection, bytes, complete in
+            guard bytes[7] == 1 else { return HostNetwork.write(connection, bytes, complete) }
+            // Send the real OPTIONS reply but report a write error only
+            // after a subsequent DESCRIBE has already succeeded.
+            delayed.withLock { $0 = complete }
+            HostNetwork.write(connection, bytes) { delivered in
+                XCTAssertTrue(delivered)
+                connection.cancel()
+            }
+        })
+        let listener = try RTSPListener(queue: queue, network: network)
+        defer { listener.stop() }
+        let port = try await listener.start()
+        let service = try XCTUnwrap(NWEndpoint.Port(rawValue: port))
+        let session = launch()
+        queue.sync {
+            listener.configure(launch: session, endpoints: endpoints, abandon: {
+                dispatchPrecondition(condition: .onQueue(queue))
+                failures.withLock { $0 += 1 }
+            }) { _ in XCTFail("Unexpected PLAY") }
+        }
+        func exchange(_ frame: Data, reply: UInt8? = nil) async {
+            let client = NWConnection(host: .ipv4(.loopback), port: service, using: .tcp)
+            defer { client.cancel() }
+            let done = expectation(description: "RTSP exchange ended")
+            client.start(queue: queue)
+            client.send(content: frame, completion: .idempotent)
+            client.receive(minimumIncompleteLength: 8192, maximumLength: 8192) { data, _, end, error in
+                defer { done.fulfill() }
+                XCTAssertTrue(end || error != nil)
+                if let reply {
+                    do { _ = try Self.decrypt(XCTUnwrap(data), reply, session) }
+                    catch { XCTFail("Failed to open encrypted loopback reply") }
+                } else {
+                    XCTAssertTrue(data?.isEmpty != false)
+                }
+            }
+            await fulfillment(of: [done], timeout: 3)
+        }
+        let target = "rtspenc://127.0.0.1:\(port)"
+        try await exchange(request(launch(), 1, "OPTIONS \(target)"))
+        XCTAssertEqual(failures.withLock { $0 }, 0)
+        try await exchange(request(session, 1, "OPTIONS \(target)"), reply: 1)
+        try await exchange(request(session, 2, "DESCRIBE \(target)", headers: ["Accept: application/sdp"]), reply: 2)
+        let complete = try XCTUnwrap(delayed.withLock { $0 })
+        queue.sync { complete(false) }
+        XCTAssertEqual(failures.withLock { $0 }, 0)
+        // An authenticated but invalid next step consumes its sequence.
+        try await exchange(request(session, 3, "PLAY /"))
+        XCTAssertEqual(failures.withLock { $0 }, 1)
+    }
+
     func testHostRequestListenerResetAndPlaceholderTarget() async throws {
         let queue = DispatchQueue(label: "test.host.rtsp")
         let listener = try RTSPListener(queue: queue)
@@ -227,7 +301,9 @@ final class RTSPTests: XCTestCase {
         let service = try XCTUnwrap(NWEndpoint.Port(rawValue: port))
         let launch = launch()
         queue.sync {
-            listener.configure(launch: launch, endpoints: endpoints) { _ in
+            listener.configure(launch: launch, endpoints: endpoints, abandon: {
+                XCTFail("Unexpected abandonment before reset")
+            }) { _ in
                 XCTFail("OPTIONS alone started a stream")
             }
         }

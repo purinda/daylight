@@ -334,16 +334,18 @@ final class HostRuntime: @unchecked Sendable {
                     active.sharing?.activate(owner: peer, grants: grants)
                 }
             }
-            rtsp.configure(launch: launch, endpoints: next.endpoints, hevc: service.hevc) { [weak next, weak service] media in
-                guard let next, let service, service.transport === next else { return }
-                service.waitingForPlay = false
-                next.play(launch: launch, media: media, connected: connected, ended: finished)
-            }
-            // A failed HTTP write and the no-PLAY deadline abandon only this
+            // A failed control exchange and the no-PLAY deadline abandon only this
             // reservation. An authenticated PLAY or a newer launch wins.
             let abandon: @Sendable () -> Void = { [weak self] in
                 if self?.service?.waitingForPlay == true { retire() }
             }
+            rtsp.configure(launch: launch, endpoints: next.endpoints, hevc: service.hevc, abandon: abandon) {
+                [weak next, weak service] media in
+                guard let next, let service, service.transport === next else { return }
+                service.waitingForPlay = false
+                next.play(launch: launch, media: media, connected: connected, ended: finished)
+            }
+            guard service.transport === next else { return .init(#"<root status_code="503"/>"#) }
             queue.asyncAfter(deadline: .now() + 20, execute: abandon)
             return .init(xml, undelivered: abandon)
         } else if path == "/cancel", daylight_host_status(handle) == DL_HOST_AVAILABLE {

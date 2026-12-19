@@ -192,6 +192,14 @@ transport. The client negotiates encrypted RTSP before the host starts
 the live encoder. Only a valid encrypted control start and the corresponding
 UDP probes enable media transmission.
 
+While [RTSP setup](../Sources/DaylightHosting/RTSPListener.swift) is in
+progress, a failed reply releases the pending desktop only if the same
+handshake is still waiting for the same next step. An authenticated
+request that consumes a sequence and then fails validation also ends
+setup. Empty probes, framing errors and records that fail authentication
+cannot cancel another controller's launch. Once PLAY succeeds the media
+transport owns the start and inactivity deadlines.
+
 The host accepts either a synthetic source or an explicitly selected
 display. Rust packetises Annex B H.264 or HEVC into GameStream RTP. The Mac
 transport encrypts video and stereo Opus, and uses the same pinned ENet

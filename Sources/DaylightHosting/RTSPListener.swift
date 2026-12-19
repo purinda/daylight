@@ -19,7 +19,13 @@ struct StreamEndpoints: Sendable {
 /// launch. Empty TCP probes and obsolete connections cannot advance it.
 final class RTSPListener: @unchecked Sendable {
     private final class Run {
-        var handshake: RTSPHandshake?
+        var current: (handshake: RTSPHandshake, abandon: () -> Void)?
+
+        func fail(_ handshake: RTSPHandshake) {
+            guard let current, current.handshake === handshake else { return }
+            self.current = nil
+            current.abandon()
+        }
     }
     private let queue: DispatchQueue
     private let local: DaylightIPv4
@@ -31,15 +37,30 @@ final class RTSPListener: @unchecked Sendable {
         local = network.route.local
         listener = try HostRequestListener(queue: queue, network: network, channel: .rtsp,
                                         maximumBytes: RTSPRecord.limit) { [weak run] in
-            guard let handshake = run?.handshake else { return nil }
+            guard let handshake = run?.current?.handshake else { return nil }
             let record = RTSPRecord()
             return { [weak run, weak handshake] bytes, _ in
-                guard let handshake, run?.handshake === handshake else { throw CancellationError() }
+                guard let run, let handshake, run.current?.handshake === handshake else { throw CancellationError() }
                 guard let frame = try record.append(bytes) else { return nil }
-                defer {
-                    if handshake.finished, run?.handshake === handshake { run?.handshake = nil }
+                let response: Data
+                do { response = try handshake.respond(to: frame) }
+                catch {
+                    // Only authenticated requests consume a step. Untrusted
+                    // records must never be able to evict the controller.
+                    if handshake.finished { run.fail(handshake) }
+                    throw error
                 }
-                return .immediate(try handshake.respond(to: frame))
+                if handshake.finished {
+                    if run.current?.handshake === handshake { run.current = nil }
+                    return .immediate(response)
+                }
+                let expected = handshake.nextSequence
+                return .immediate(response, undelivered: { [weak run, weak handshake] in
+                    // A later authenticated request proves the controller
+                    // already moved on, even if this write reports late.
+                    guard let handshake, handshake.nextSequence == expected else { return }
+                    run?.fail(handshake)
+                })
             }
         }
     }
@@ -47,25 +68,24 @@ final class RTSPListener: @unchecked Sendable {
     func start() async throws -> UInt16 { try await listener.start() }
 
     func configure(launch: MediaLaunch, endpoints: StreamEndpoints, hevc: HEVCOffer? = nil,
-                   play: @escaping (RTSPMediaParameters) -> Void) {
+                   abandon: @escaping () -> Void, play: @escaping (RTSPMediaParameters) -> Void) {
         dispatchPrecondition(condition: .onQueue(queue))
         reset()
-        guard let port = listener.port else { return }
-        // HostRuntime's launch deadline expires the handshake and its media
-        // resources together if the client never reaches PLAY.
-        run.handshake = RTSPHandshake(launch: launch, endpoints: endpoints, port: port, local: local,
-                                      hevc: hevc, play: play)
+        guard let port = listener.port,
+              let handshake = RTSPHandshake(launch: launch, endpoints: endpoints, port: port, local: local,
+                                            hevc: hevc, play: play) else { return abandon() }
+        run.current = (handshake, abandon)
     }
 
     func reset() {
         dispatchPrecondition(condition: .onQueue(queue))
-        run.handshake = nil
+        run.current = nil
         listener.resetConnections()
     }
 
     func stop() {
         listener.stop()
-        queue.async { [run] in run.handshake = nil }
+        queue.async { [run] in run.current = nil }
     }
 }
 

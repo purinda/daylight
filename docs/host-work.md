@@ -1360,3 +1360,22 @@ tests passed per configuration.
 
 The next gap is an authenticated RTSP negotiation that cannot finish.
 Check known reply failures separately from untrusted or stale traffic.
+
+## 05:15 AEDT · Release an abandoned RTSP setup
+
+The real client reported the expected RTSP failure when the host could
+not write OPTIONS or ANNOUNCE. Before the fix the host still reported
+an occupied desktop in both cases and selected resume on the next attempt.
+
+A failed setup write now retires only the current negotiation while
+its next sequence is unchanged. A terminal error after authentication
+also retires it. An unrelated record failed without affecting the
+legitimate controller. Delaying the OPTIONS write error until after a
+successful DESCRIBE left the negotiation intact. A malformed authenticated
+step then ended it exactly once. A fresh launch required a new decision
+and reached the client decoder and an approved text channel.
+
+PLAY hands responsibility to media startup. The pending negotiation
+cleanup deliberately stops there. The tests used isolated keys and
+ephemeral loopback ports. No physical network or screen was involved.
+All 15 focused tests passed in debug and release.

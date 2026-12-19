@@ -1,25 +1,38 @@
 import AppKit
 import CDaylightHost
+import CMoonlight
 import DaylightClipboard
 import DaylightHosts
-import DaylightStream
 import XCTest
 import os
 @testable import DaylightHosting
 @testable import DaylightPairing
+@testable import DaylightStream
 
 /// Exercise a real request through the Rust session change. Intercept only
-/// successful launch and resume responses at the host's final socket write.
+/// successful launch and resume responses or one encrypted RTSP step.
 private struct StreamReplies: Sendable {
     enum Action { case deliver, fail, stall, delayCompletion }
     private let actions: OSAllocatedUnfairLock<[Action]>
     private let delayed = OSAllocatedUnfairLock(initialState: [@Sendable (Bool) -> Void]())
 
-    init(_ actions: [Action]) { self.actions = .init(initialState: actions) }
+    private let rtspStep: UInt8?
+
+    init(_ actions: [Action], rtspStep: UInt8? = nil) {
+        self.actions = .init(initialState: actions)
+        self.rtspStep = rtspStep
+    }
+
+    private func matches(_ data: Data) -> Bool {
+        if let rtspStep {
+            return data.first == 0x80 && data.dropFirst(4).prefix(4) == Data([0, 0, 0, rtspStep])
+        }
+        return data.range(of: Data("<sessionUrl0>".utf8)) != nil
+    }
 
     var write: HostNetwork.Write {
         { connection, data, complete in
-            guard data.range(of: Data("<sessionUrl0>".utf8)) != nil else {
+            guard matches(data) else {
                 return HostNetwork.write(connection, data, complete)
             }
             switch actions.withLock({ $0.isEmpty ? .deliver : $0.removeFirst() }) {
@@ -66,6 +79,49 @@ extension HostNetworkTests {
 
     func testStalledLaunchReplyReleasesReservationAtRequestDeadline() async throws {
         try await checkReplyFailure(resume: false, stall: true)
+    }
+
+    func testFailedRTSPRepliesBeforePlayReleaseTheDesktopForFreshApproval() async throws {
+        // OPTIONS and ANNOUNCE bound the pre-PLAY part of the handshake.
+        for step: UInt8 in [1, 6] {
+            let replies = StreamReplies([.fail], rtspStep: step)
+            let runtime = try XCTUnwrap(HostRuntime(store: nil, now: { .now }))
+            defer { runtime.stop() }
+            let (run, client, endpoint, peer) = try await pair(runtime, replies: replies)
+            func launch() async throws -> StreamLaunch {
+                try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                               height: 720, fps: 60, bitrateKbps: 15_000)
+            }
+            try run.authorize(peer, .synthetic, [.sendText, .sendFiles])
+            let interrupted = try await launch()
+            let stream = StreamSession()
+            defer { stream.stop() }
+            do {
+                try await stream.startLoopback(interrupted) { _, _ in
+                    XCTFail("Delivered pictures without PLAY")
+                    return false
+                }
+                XCTFail("Started after an incomplete handshake")
+            } catch StreamError.connection(let stage, _) {
+                XCTAssertEqual(stage, Int32(STAGE_RTSP_HANDSHAKE))
+            }
+            XCTAssertEqual(runtime.status, UInt8(DL_HOST_AVAILABLE))
+            XCTAssertNil(run.sharing())
+            do {
+                _ = try await launch()
+                XCTFail("Reused approval after RTSP failure")
+            } catch let error as StartupFailure {
+                XCTAssertEqual(error.step, .launch)
+                XCTAssertEqual(error.cause, .rejected(403))
+            }
+            try run.authorize(peer, .synthetic, [.receiveText])
+            let fresh = try await play(launch())
+            defer { fresh.stop() }
+            let ticket = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+            let remote = try await SharingSession.connect(ticket, grants: [.sendText])
+            defer { remote.stop() }
+            XCTAssertEqual(run.sharing()?.permissions, [.receiveText])
+        }
     }
 
     func testLateWriteErrorsCannotRetireAReplacementOrPlayingSession() async throws {

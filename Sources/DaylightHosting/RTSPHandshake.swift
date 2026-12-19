@@ -22,6 +22,7 @@ final class RTSPHandshake {
     private var media: RTSPMediaParameters?
 
     var finished: Bool { step == .closed }
+    var nextSequence: UInt32 { step.rawValue }
 
     init?(launch: MediaLaunch, endpoints: StreamEndpoints, port: UInt16, local: DaylightIPv4 = .loopback,
           hevc: HEVCOffer? = nil, play: @escaping (RTSPMediaParameters) -> Void) {
