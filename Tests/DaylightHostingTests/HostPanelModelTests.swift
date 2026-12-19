@@ -1,4 +1,5 @@
 import AppKit
+import DaylightClipboard
 import DaylightHosts
 import XCTest
 import os
@@ -19,9 +20,11 @@ final class HostPanelFixture {
     var displays = [HostDisplayChoice(id: 41, title: "Studio Display"),
                     HostDisplayChoice(id: 42, title: "Built-in Display")]
     var networks = [HostNetworkChoice(id: "en0", title: "Ethernet · 192.168.1.12", address: "192.168.1.12") {
-        $0 == "192.168.1.42" ? .loopback : nil
+        $0.isEmpty || $0 == "192.168.1.42" ? .loopback : nil
     }]
     var granted: (CGDirectDisplayID, HostAccess)?
+    let clipboard = NSPasteboard.withUniqueName()
+    deinit { clipboard.releaseGlobally() }
 
     init() throws {
         host = try XCTUnwrap(EmbeddedHost(workspace: workspace, store: HostIdentityStore(storage: storage),
@@ -36,7 +39,8 @@ final class HostPanelFixture {
             requestInputAccess: { self.inputRequests += 1; return false },
             openSettings: { self.opened = $0; return true })
         let model = HostPanelModel(host: host, configuration: source, identity: HostIdentityStore(storage: storage),
-                                   name: "Harbor", hostname: "harbor.local") { display, access, _ in
+                                   name: "Harbor", hostname: "harbor.local",
+                                   sharing: HostSharingModel(board: SharingPasteboard(clipboard))) { display, access, _ in
             self.granted = (display, access)
             return .synthetic
         }
@@ -90,6 +94,26 @@ final class HostPanelFixture {
 
 @MainActor
 final class HostPanelModelTests: LoopbackTestCase {
+    func testOptionalAddressDoesNotSkipPairingOrFollowTheLastCaller() async throws {
+        let fixture = try HostPanelFixture()
+        let model = await fixture.makeModel()
+        defer { model.stop() }
+        model.peer = "invalid"
+        XCTAssertFalse(model.canStart)
+        model.peer = " \n"
+        XCTAssertEqual(model.allowedAddress, "Any IP address")
+        XCTAssertTrue(model.setupHint.contains("Any IP can request pairing"))
+        XCTAssertTrue(model.canStart)
+        XCTAssertFalse(model.advertise)
+        model.start()
+        try await fixture.wait { model.hosting }
+        _ = try await fixture.pair(model) { request in
+            XCTAssertEqual(request.address, "127.0.0.1")
+        }
+        XCTAssertEqual(model.address, "")
+        XCTAssertNil(model.session)
+    }
+
     func testNoListenersCredentialsOrPromptsUntilExplicitStartWithValidPeer() async throws {
         let fixture = try HostPanelFixture()
         fixture.screenAccess = false
@@ -182,7 +206,7 @@ final class HostPanelModelTests: LoopbackTestCase {
         fixture.networks.removeAll()
         await model.observeChoices()
         XCTAssertEqual(fixture.host.status, .stopped)
-        XCTAssertEqual(model.peer, "")
+        XCTAssertEqual(model.peer, "192.168.1.42", "Losing the network must not remove the IP restriction")
         XCTAssertNotNil(model.issue)
         XCTAssertFalse(model.canStart)
     }
@@ -211,6 +235,7 @@ extension LoopbackStreamTests {
         let termination = LoopbackTermination()
         try await receivePictures(launch, from: fixture.host, termination: termination) {
             try await fixture.wait { model.connected }
+            XCTAssertEqual(model.sessionAddress, "127.0.0.1")
             XCTAssertTrue(model.sharing.permissions.isEmpty)
             let invitation = try await client.sharingInvitation(for: XCTUnwrap(launch.sharingRequest))
             let remote = try await SharingSession.connect(invitation, grants: [.receiveText, .sendText])

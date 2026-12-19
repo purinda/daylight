@@ -51,7 +51,7 @@ struct HostSheet: View {
 
     @ViewBuilder private func pairing(_ request: HostPairingRequest) -> some View {
         Text("Pair a Device").font(.title2.bold())
-        Text("Enter the four-digit PIN shown on the device at **\(model.address)**. Only pair a device you recognise.")
+        Text("Enter the four-digit PIN shown on the device at **\(request.address)**. Only pair a device you recognise.")
             .fixedSize(horizontal: false, vertical: true)
         fingerprint(request.fingerprint)
         HStack {
@@ -139,7 +139,7 @@ struct HostSheet: View {
 
     @ViewBuilder private func approval(_ device: HostDevice) -> some View {
         Text("Allow a Session").font(.title2.bold())
-        HostIdentityCard(name: device.name, address: model.address, state: "Paired")
+        HostIdentityCard(name: device.name, address: model.allowedAddress, state: "Paired")
         Text("\(device.name) can see everything on **\(model.display?.title ?? "this display")**, including notifications. Allow access only if you’re ready to share.")
             .fixedSize(horizontal: false, vertical: true)
         Divider()
@@ -222,7 +222,7 @@ private struct HostSessionDetails: View {
 
     var body: some View {
         Text("Session Details").font(.title2.bold())
-        HostIdentityCard(name: model.deviceName, address: model.address, state: "Connected")
+        HostIdentityCard(name: model.deviceName, address: model.sessionAddress, state: "Connected")
         row("Display", "display", model.display?.title ?? "")
         row("Keyboard and mouse", "keyboard", model.access.input ? "On" : "Off")
         row("System audio", "speaker.wave.2", model.access.audio ? "On" : "Off")

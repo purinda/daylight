@@ -141,8 +141,8 @@ package struct HostPanel: View {
                 }
             }
             Divider()
-            field("Allowed Device IP", "laptopcomputer") {
-                TextField("Allowed Device IP", text: $model.peer, prompt: Text("IPv4 address"))
+            field("Allowed Device IP (optional)", "laptopcomputer") {
+                TextField("Allowed Device IP (optional)", text: $model.peer, prompt: Text("Any IP address"))
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
                     .multilineTextAlignment(.trailing)
@@ -155,7 +155,7 @@ package struct HostPanel: View {
                 Toggle("Show on Local Network", isOn: $model.advertise).labelsHidden().toggleStyle(.switch)
             }
             Text(model.advertise
-                 ? "Nearby devices can see \(model.name). The allowed IP address still applies."
+                 ? "Nearby devices can see \(model.name). This doesn’t change who can pair."
                  : "Connect by IP address. Daylight won’t advertise this Mac.")
                 .foregroundStyle(Color.hostDetail)
                 .padding(.leading, 29)
@@ -163,7 +163,7 @@ package struct HostPanel: View {
     }
 
     private var address: some View {
-        Text(verbatim: model.address).monospacedDigit().textSelection(.enabled)
+        Text(verbatim: model.sessionAddress).monospacedDigit().textSelection(.enabled)
     }
 
     private var waiting: some View {
@@ -172,7 +172,9 @@ package struct HostPanel: View {
             Divider()
             field("Network", "globe") { Text(verbatim: model.network?.title ?? "").textSelection(.enabled) }
             Divider()
-            field(model.selectedDevice?.name ?? "Allowed Device IP", "laptopcomputer") { address }
+            field("Allowed Device IP", "laptopcomputer") {
+                Text(verbatim: model.allowedAddress).monospacedDigit().textSelection(.enabled)
+            }
             Divider()
             field("Local discovery", "wifi") { Text(model.advertise ? "On" : "Off") }
             if let issue = model.issue {

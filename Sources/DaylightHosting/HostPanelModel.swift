@@ -60,9 +60,8 @@ package final class HostPanelModel: ObservableObject {
     @Published private(set) var networks = [HostNetworkChoice]()
     @Published private(set) var discovering = true
     @Published var displayID: CGDirectDisplayID?
-    @Published var networkID: String? {
-        didSet { if networkID != oldValue { peer = "" } }
-    }
+    // A network change must never silently broaden an explicit restriction.
+    @Published var networkID: String?
     @Published var peer = "" {
         didSet { if !hosting && permission == nil { issue = nil } }
     }
@@ -71,7 +70,7 @@ package final class HostPanelModel: ObservableObject {
     @Published var sheet: HostPanelSheet?
     let name: String
     let hostname: String
-    let sharing = HostSharingModel()
+    let sharing: HostSharingModel
 
     private let host: EmbeddedHost?
     private let configuration: HostConfigurationSource
@@ -92,7 +91,8 @@ package final class HostPanelModel: ObservableObject {
     }
 
     init(host: EmbeddedHost?, configuration: HostConfigurationSource, identity: HostIdentityStore,
-         name: String, hostname: String, desktop: @escaping DesktopFactory) {
+         name: String, hostname: String, sharing: HostSharingModel? = nil, desktop: @escaping DesktopFactory) {
+        self.sharing = sharing ?? HostSharingModel()
         self.host = host
         self.configuration = configuration
         self.identity = identity
@@ -119,6 +119,8 @@ package final class HostPanelModel: ObservableObject {
     var display: HostDisplayChoice? { displays.first { $0.id == displayID } }
     var network: HostNetworkChoice? { networks.first { $0.id == networkID } }
     var address: String { peer.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var allowedAddress: String { address.isEmpty ? "Any IP address" : address }
+    var sessionAddress: String { session?.address ?? allowedAddress }
     var deviceName: String { selectedDevice?.name ?? "Device" }
     var canStart: Bool {
         !starting && !hosting && !managing && host != nil && display != nil && network?.route(peer: address) != nil
@@ -129,9 +131,11 @@ package final class HostPanelModel: ObservableObject {
         if discovering { return "Looking for networks…" }
         if display == nil { return "Connect a display to this Mac." }
         if network == nil { return "Join a private Wi-Fi or Ethernet network to start hosting." }
-        if address.isEmpty { return "Enter the other device’s IPv4 address on this network." }
-        if !canStart { return "Use a different device’s IPv4 address on the selected network." }
-        return "Only the selected device can request pairing."
+        guard network?.route(peer: address) != nil else {
+            return "Enter one IPv4 address for another device or leave blank for any IP."
+        }
+        let who = address.isEmpty ? "Any IP" : "Only \(address)"
+        return "\(who) can request pairing on this network.\nEnter a PIN to pair. Approve each session separately."
     }
 
     func observeChoices() async {
