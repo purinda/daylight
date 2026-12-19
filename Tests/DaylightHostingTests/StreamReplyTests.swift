@@ -17,21 +17,33 @@ private struct StreamReplies: Sendable {
     private let delayed = OSAllocatedUnfairLock(initialState: [@Sendable (Bool) -> Void]())
 
     private let rtspStep: UInt8?
+    private let failHTTPAt: UInt8?
 
-    init(_ actions: [Action], rtspStep: UInt8? = nil) {
+    init(_ actions: [Action], rtspStep: UInt8? = nil, failHTTPAt: UInt8? = nil) {
         self.actions = .init(initialState: actions)
         self.rtspStep = rtspStep
+        self.failHTTPAt = failHTTPAt
+    }
+
+    var pendingWrites: Int { delayed.withLock { $0.count } }
+
+    private func isRTSP(_ data: Data, step: UInt8) -> Bool {
+        data.first == 0x80 && data.dropFirst(4).prefix(4) == Data([0, 0, 0, step])
     }
 
     private func matches(_ data: Data) -> Bool {
-        if let rtspStep {
-            return data.first == 0x80 && data.dropFirst(4).prefix(4) == Data([0, 0, 0, rtspStep])
-        }
+        if let rtspStep { return isRTSP(data, step: rtspStep) }
         return data.range(of: Data("<sessionUrl0>".utf8)) != nil
     }
 
     var write: HostNetwork.Write {
         { connection, data, complete in
+            if let failHTTPAt, isRTSP(data, step: failHTTPAt) {
+                // The host authenticated this step. Queue the earlier HTTP
+                // failure before delivering this reply to the real client.
+                do { try failOldestWrite() }
+                catch { XCTFail("Missing launch completion") }
+            }
             guard matches(data) else {
                 return HostNetwork.write(connection, data, complete)
             }
@@ -125,21 +137,37 @@ extension HostNetworkTests {
     }
 
     func testLateWriteErrorsCannotRetireAReplacementOrPlayingSession() async throws {
-        let replies = StreamReplies([.delayCompletion, .delayCompletion])
+        try await checkLateHTTPFailure(resume: true, duringSetup: nil)
+    }
+
+    func testLateLaunchErrorAfterOptionsKeepsNegotiating() async throws {
+        try await checkLateHTTPFailure(resume: false, duringSetup: 1)
+    }
+
+    func testLateResumeErrorAfterAnnounceKeepsNegotiating() async throws {
+        try await checkLateHTTPFailure(resume: true, duringSetup: 6)
+    }
+
+    private func checkLateHTTPFailure(resume: Bool, duringSetup step: UInt8?) async throws {
+        let replies = StreamReplies(resume ? [.delayCompletion, .delayCompletion] : [.delayCompletion],
+                                    failHTTPAt: step)
         let runtime = try XCTUnwrap(HostRuntime(store: nil, now: { .now }))
         defer { runtime.stop() }
         let (run, client, endpoint, peer) = try await pair(runtime, replies: replies)
         let all: SharingPermissions = [.sendText, .receiveText, .sendFiles, .receiveFiles]
-        try run.authorize(peer, .synthetic, [])
-        _ = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
-                                           height: 720, fps: 60, bitrateKbps: 15_000)
+        if resume {
+            try run.authorize(peer, .synthetic, [])
+            _ = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                               height: 720, fps: 60, bitrateKbps: 15_000)
+        }
         let input = RecordingInput()
         try run.authorize(peer, HostDesktop(input: { _, _ in input }, open: HostDesktop.synthetic.open), all)
         let replacement = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
                                                          height: 720, fps: 60, bitrateKbps: 15_000)
         // While the replacement is still waiting for PLAY, report failure
         // of the launch that it superseded. Status reads drain the queue.
-        try replies.failOldestWrite()
+        if resume { try replies.failOldestWrite() }
+        XCTAssertEqual(replies.pendingWrites, 1)
         XCTAssertEqual(runtime.status, UInt8(DL_HOST_IN_SESSION))
         let active = try await play(replacement)
         defer { active.stop() }
@@ -147,7 +175,8 @@ extension HostNetworkTests {
         let remote = try await SharingSession.connect(ticket, grants: all)
         defer { remote.stop() }
         let local = try XCTUnwrap(run.sharing())
-        try replies.failOldestWrite()
+        if step == nil { try replies.failOldestWrite() }
+        XCTAssertEqual(replies.pendingWrites, 0)
         XCTAssertEqual(runtime.status, UInt8(DL_HOST_IN_SESSION))
         XCTAssertTrue(run.sharing() === local)
         try await input.exercise()

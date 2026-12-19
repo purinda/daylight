@@ -385,14 +385,14 @@ loopback tests supply this decision directly. The app does not grant
 these permissions from a network request.
 
 Each accepted launch or resume owns a [control reply](../Sources/DaylightHosting/HostRequestListener.swift).
-If the host cannot encode or write that reply, or the five-second
-exchange deadline expires first, the control queue releases the pending
-media sockets and Rust session. The local decision stays consumed and
-pairing remains valid. Cleanup matches the exact stream and runs only
-while it is waiting for PLAY. A late error cannot interrupt authenticated
-playback or a replacement waiting on a different handshake. The
-[delivery tests](../Tests/DaylightHostingTests/StreamReplyTests.swift)
-exercise all three cases with the Daylight client.
+Until the first authenticated OPTIONS, a failed HTTP reply or five-second
+exchange timeout releases the pending media sockets and Rust session.
+The local decision stays consumed and pairing remains valid. Once the
+controller advances to RTSP, a delayed HTTP error cannot interrupt it.
+The [delivery tests](../Tests/DaylightHostingTests/StreamReplyTests.swift)
+exercise this boundary after OPTIONS and ANNOUNCE. The 20-second PLAY
+deadline still runs from acceptance, independent of progress or delayed
+write callbacks.
 
 ### Selected display and system audio
 

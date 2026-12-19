@@ -1409,3 +1409,18 @@ extending the original deadline. Then test a missing PLAY reply before
 the media connection starts, including cleanup without capture or input.
 Keep physical LAN, live permission prompts, signed Keychain persistence,
 stock Moonlight and the host interface for separately attended testing.
+
+## 05:29 AEDT · HTTP write errors during authenticated RTSP setup
+
+Reproduced the pending race. Reporting a delayed launch error at OPTIONS
+or a delayed resume error at ANNOUNCE interrupted the real client with
+RTSP error 54. Cleanup only checked whether the stream had reached PLAY.
+
+The original control reply now uses the same handshake identity and
+expected sequence check as each RTSP reply. Unauthenticated traffic
+cannot disarm cleanup. A successful OPTIONS supersedes the HTTP callback
+without rescheduling the existing PLAY deadline. After both injected
+errors the client decoded video, exercised recorded input and exchanged
+Unicode clipboard text and files in both directions. All 20 focused
+tests passed in debug and release, including repeated cleanup, reset,
+failed writes and the real deadline without PLAY.

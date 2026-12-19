@@ -230,9 +230,10 @@ final class RTSPTests: XCTestCase {
                                       connectData: endpoints.connectData)
         queue.sync {
             var failures = 0
-            listener.configure(launch: launch(), endpoints: invalid, abandon: { failures += 1 }) { _ in
+            let failure = listener.configure(launch: launch(), endpoints: invalid, abandon: { failures += 1 }) { _ in
                 XCTFail("Invalid reservation started media")
             }
+            XCTAssertNil(failure)
             XCTAssertEqual(failures, 1)
         }
     }
@@ -256,11 +257,13 @@ final class RTSPTests: XCTestCase {
         let port = try await listener.start()
         let service = try XCTUnwrap(NWEndpoint.Port(rawValue: port))
         let session = launch()
-        queue.sync {
-            listener.configure(launch: session, endpoints: endpoints, abandon: {
-                dispatchPrecondition(condition: .onQueue(queue))
-                failures.withLock { $0 += 1 }
-            }) { _ in XCTFail("Unexpected PLAY") }
+        func configure(_ launch: MediaLaunch) throws -> () -> Void {
+            try XCTUnwrap(queue.sync {
+                listener.configure(launch: launch, endpoints: endpoints, abandon: {
+                    dispatchPrecondition(condition: .onQueue(queue))
+                    failures.withLock { $0 += 1 }
+                }) { _ in XCTFail("Unexpected PLAY") }
+            })
         }
         func exchange(_ frame: Data, reply: UInt8? = nil) async {
             let client = NWConnection(host: .ipv4(.loopback), port: service, using: .tcp)
@@ -281,16 +284,23 @@ final class RTSPTests: XCTestCase {
             await fulfillment(of: [done], timeout: 3)
         }
         let target = "rtspenc://127.0.0.1:\(port)"
+        let unopened = try configure(launch())
         try await exchange(request(launch(), 1, "OPTIONS \(target)"))
         XCTAssertEqual(failures.withLock { $0 }, 0)
+        // Unauthenticated traffic must not disarm HTTP cleanup either.
+        queue.sync { unopened(); unopened() }
+        XCTAssertEqual(failures.withLock { $0 }, 1)
+        let opened = try configure(session)
+        try await exchange(request(launch(), 1, "OPTIONS \(target)"))
         try await exchange(request(session, 1, "OPTIONS \(target)"), reply: 1)
+        queue.sync { opened() }
         try await exchange(request(session, 2, "DESCRIBE \(target)", headers: ["Accept: application/sdp"]), reply: 2)
         let complete = try XCTUnwrap(delayed.withLock { $0 })
         queue.sync { complete(false) }
-        XCTAssertEqual(failures.withLock { $0 }, 0)
+        XCTAssertEqual(failures.withLock { $0 }, 1)
         // An authenticated but invalid next step consumes its sequence.
         try await exchange(request(session, 3, "PLAY /"))
-        XCTAssertEqual(failures.withLock { $0 }, 1)
+        XCTAssertEqual(failures.withLock { $0 }, 2)
     }
 
     func testHostRequestListenerResetAndPlaceholderTarget() async throws {
@@ -300,16 +310,16 @@ final class RTSPTests: XCTestCase {
         let port = try await listener.start()
         let service = try XCTUnwrap(NWEndpoint.Port(rawValue: port))
         let launch = launch()
-        queue.sync {
+        let undelivered = try XCTUnwrap(queue.sync {
             listener.configure(launch: launch, endpoints: endpoints, abandon: {
                 XCTFail("Unexpected abandonment before reset")
             }) { _ in
                 XCTFail("OPTIONS alone started a stream")
             }
-        }
+        })
 
         for active in [true, false] {
-            if !active { queue.sync { listener.reset() } }
+            if !active { queue.sync { listener.reset(); undelivered() } }
             let client = NWConnection(host: .ipv4(.loopback), port: service, using: .tcp)
             defer { client.cancel() }
             let done = expectation(description: "RTSP request completed")

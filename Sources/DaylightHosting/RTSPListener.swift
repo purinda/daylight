@@ -26,6 +26,16 @@ final class RTSPListener: @unchecked Sendable {
             self.current = nil
             current.abandon()
         }
+
+        // A subsequent authenticated request supersedes an earlier write
+        // error, including one for the original HTTP launch or resume.
+        func deliveryFailure(for handshake: RTSPHandshake) -> () -> Void {
+            let expected = handshake.nextSequence
+            return { [weak self, weak handshake] in
+                guard let handshake, handshake.nextSequence == expected else { return }
+                self?.fail(handshake)
+            }
+        }
     }
     private let queue: DispatchQueue
     private let local: DaylightIPv4
@@ -54,27 +64,27 @@ final class RTSPListener: @unchecked Sendable {
                     if run.current?.handshake === handshake { run.current = nil }
                     return .immediate(response)
                 }
-                let expected = handshake.nextSequence
-                return .immediate(response, undelivered: { [weak run, weak handshake] in
-                    // A later authenticated request proves the controller
-                    // already moved on, even if this write reports late.
-                    guard let handshake, handshake.nextSequence == expected else { return }
-                    run?.fail(handshake)
-                })
+                return .immediate(response, undelivered: run.deliveryFailure(for: handshake))
             }
         }
     }
 
     func start() async throws -> UInt16 { try await listener.start() }
 
+    /// Return the failure handler for the HTTP response advertising this
+    /// handshake. The overall PLAY deadline belongs to the runtime.
     func configure(launch: MediaLaunch, endpoints: StreamEndpoints, hevc: HEVCOffer? = nil,
-                   abandon: @escaping () -> Void, play: @escaping (RTSPMediaParameters) -> Void) {
+                   abandon: @escaping () -> Void, play: @escaping (RTSPMediaParameters) -> Void) -> (() -> Void)? {
         dispatchPrecondition(condition: .onQueue(queue))
         reset()
         guard let port = listener.port,
               let handshake = RTSPHandshake(launch: launch, endpoints: endpoints, port: port, local: local,
-                                            hevc: hevc, play: play) else { return abandon() }
+                                            hevc: hevc, play: play) else {
+            abandon()
+            return nil
+        }
         run.current = (handshake, abandon)
+        return run.deliveryFailure(for: handshake)
     }
 
     func reset() {
