@@ -1,0 +1,44 @@
+/* Paired Devices and the initial pairing sheet share the same permission table. */
+#sheet.device-access { width: 682px; gap: 18px }
+.access-grid { display: grid; grid-template-columns: 172px 1fr; gap: 22px }
+.access-grid.pairing { grid-template-columns: 204px 1fr }
+.access-grid h3 { font-size: 17px }
+.access-grid p, .access-note, #saveNote { line-height: 1.42 }
+.device-list, .requester {
+  display: flex; flex-direction: column; gap: 4px; border-right: 1px solid var(--line); padding-right: 16px
+}
+.client-entry { padding: 10px; gap: 12px; font-size: 14px; font-weight: 500; text-align: left; justify-content: start }
+.client-entry small { margin-top: 3px; font-weight: 400 }
+.client-entry:hover { background: var(--soft) }
+.client-entry[aria-current=true] { color: white; background: var(--accent) }
+.client-entry[aria-current=true] small { color: inherit }
+.device-list .forget { align-self: start; margin-top: auto; color: var(--warning); padding: 6px }
+.device-list .forget:hover { background: var(--soft) }
+.client-heading { align-items: baseline; margin-bottom: 8px }
+.device-cert { font-size: 12px; color: var(--detail); max-width: 248px }
+.device-cert summary { cursor: pointer; color: var(--link) }
+.device-cert code { font: 11px/1.6 Menlo,monospace; -webkit-user-select: text; user-select: text }
+.device-cert > code { display: block; margin-top: 5px }
+.requester { gap: 12px }
+.requester .stackrow svg { color: var(--link) }
+.requester label { margin-top: 12px; font-weight: 500 }
+.requester .device-cert summary code { display: block }
+.requester #pin { text-align: center }
+.device-options { background: var(--paper); margin: 14px 0 10px; padding: 3px 14px 9px; border-radius: 12px }
+.device-options label { min-height: 40px; font-size: 14px }
+.device-options > label { font-weight: 500 }
+.device-options fieldset { border: none; padding: 0; margin: 0; min-width: 0 }
+.device-options fieldset:disabled { color: var(--detail) }
+.device-options label, .device-grants .grant-row + .grant-row { border-bottom: 1px solid var(--line) }
+.device-grants .grant-row { grid-template-columns: 1fr 29% 29%; font-size: 14px; min-height: 36px }
+.device-grants .grant-head { font-size: 12px }
+.device-grants .grant-row:last-child { border: none }
+.device-options .label svg { color: var(--link) }
+.device-options input:enabled { cursor: pointer }
+@media (max-width: 650px) {
+  .access-grid, .access-grid.pairing { grid-template-columns: 1fr; gap: 14px }
+  .device-list,.requester { border: 0; padding-right: 0 }
+  .device-list { flex-flow: row wrap }
+  .device-access footer { flex-wrap: wrap }
+  .device-grants .grant-head { font-size: 11px }
+}

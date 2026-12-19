@@ -184,7 +184,10 @@ final class Mockups: NSObject, WKNavigationDelegate {
                       ("sharing-receive","21-receive-file"), ("sharing-progress","22-transfer"),
                       ("sharing-collision","23-file-conflict"), ("sharing-send","24-send-text"),
                       ("sharing-file","25-send-file"), ("sharing-inbox","26-incoming"),
-                      ("auto-access","27-host-sharing"), ("auto-live","28-host-live")]
+                      ("auto-access","27-host-sharing"), ("auto-live","28-host-live"),
+                      ("device-pin","29-device-pairing"), ("device-settings","30-device-settings"),
+                      ("device-upgrade","31-device-review"), ("device-ready","32-device-ready"),
+                      ("device-blocked","33-device-blocked")]
         let selected = CommandLine.arguments.dropFirst()
         if selected.isEmpty || selected.contains("check") {
             try await open("computers", capture: false)
@@ -193,6 +196,10 @@ final class Mockups: NSObject, WKNavigationDelegate {
         if selected.isEmpty || selected.contains("check") || selected.contains("hosting-check") {
             try await open("hosting", capture: false)
             try await test("Hosting")
+        }
+        if selected.isEmpty || selected.contains("check") || selected.contains("device-check") {
+            try await open("device-setup", capture: false)
+            try await test("DeviceAccess")
         }
         if selected.isEmpty || selected.contains("check") || selected.contains("file-check") {
             try await open("sharing", capture: false)

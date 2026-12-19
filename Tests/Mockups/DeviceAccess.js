@@ -1,0 +1,123 @@
+// Exercise the proposal through the same visible options as a hosting Mac.
+const scene = value => {
+  find('#scene').value = value;
+  find('#scene').dispatchEvent(new Event('change'));
+};
+const screenHas = text => find('#content').innerText.includes(text);
+const noteHas = text => find('#sheet').innerText.includes(text);
+const option = id => find('#sheet #' + id);
+const peer = (action,name) => [...document.querySelectorAll('[data-action="' + action + '"]')]
+  .find(button => button.innerText.includes(name));
+const allEnabled = () => document.querySelectorAll('.device-options input:checked:enabled').length === 7;
+const end = () => { click('endSession'); click('confirmEnd'); };
+const start = async () => { click('startHosting'); await wait(950); };
+
+check(screenHas('Hosting is off') && !find('#peer').value && !find('#advertise').checked, 'Explicit startup with optional IP');
+click('devices');
+check(noteHas('No paired devices'), 'No access granted initially');
+click('cancel');
+await start();
+check(screenHas('Ready to pair') && !control('connectDevice'), 'No automatic connection before pairing');
+click('pairDevice');
+check(allEnabled() && noteHas('without asking again') && noteHas('192.168.1.42') &&
+  noteHas('Downloads/Daylight') && control('verifyPIN').disabled, 'Disclose full access before entering a PIN');
+find('.device-cert summary').click();
+check(noteHas('81 50 12 64'), 'Full certificate fingerprint available');
+input('#pin','0000');
+click('verifyPIN');
+check(screenHas('PIN didn’t match') && !control('connectDevice'), 'Wrong PIN grants nothing');
+click('pairDevice');
+option('connections').click();
+check(option('sendFile').matches(':disabled') && noteHas('Pair Only'), 'Block all access during pairing');
+click('decline');
+check(!control('connectDevice'), 'Decline keeps list empty');
+click('pairDevice');
+option('sound').click();
+option('sendText').click();
+input('#pin','4826');
+click('verifyPIN');
+await wait(950);
+check(screenHas('Ready for connections') && !control('access') && !control('approve'), 'No one-session approval step');
+click('connectDevice');
+check(screenHas('Orchid is connected') && screenHas('Audio off') && screenHas('Automatic · Receive only') &&
+  !control('connectDevice') && !control('pairDevice'), 'Use only the saved options and allow just one active client');
+end();
+click('connectDevice');
+check(!find('#sheet').open && screenHas('Automatic · Receive only'), 'Reconnect without prompting');
+click('devices');
+option('sendText').click();
+click('cancel');
+click('devices');
+check(!option('sendText').checked, 'Discard unsaved changes');
+click('cancel');
+click('offerFile');
+click('devices');
+option('connections').click();
+check(noteHas('Save & Disconnect'), 'Warn before disconnecting an active client');
+click('saveDevices');
+check(screenHas('No devices allowed') && !find('progress'), 'Blocking immediately ends access and transfers');
+click('connectDevice');
+check(screenHas('Connection blocked'), 'Blocked certificate cannot start a session');
+click('devices');
+option('connections').click();
+check(!option('sendText').checked && !option('sound').checked, 'Preserve feature choices during a block');
+click('saveDevices');
+click('stopHosting');
+await start();
+click('connectDevice');
+check(screenHas('Orchid is connected') && screenHas('Audio off'), 'Explicit restart uses saved access');
+click('devices');
+click('forgetDevice');
+click('removeDevice');
+check(screenHas('Ready to pair') && !control('connectDevice'), 'Forgetting the active client ends access');
+
+scene('device-settings');
+check(allEnabled() && noteHas('D7 2B') && control('saveDevices').disabled, 'Settings default to all on for a new device');
+option('input').click();
+peer('editDevice','Cedar').click();
+check(noteHas('4F AA') && !option('sendText').checked && !option('receiveFile').checked, 'Cedar has separate options');
+option('sound').click();
+peer('editDevice','Orchid').click();
+check(!option('input').checked && option('sound').checked, 'Drafts stay with their own certificate');
+click('saveDevices');
+peer('connectDevice','Cedar').click();
+check(screenHas('Cedar is connected') && screenHas('Audio off') && screenHas('192.168.1.58') &&
+  screenHas('Automatic · Receive only'), 'Apply Cedar’s saved options');
+click('devices');
+peer('editDevice','Orchid').click();
+option('input').click();
+click('saveDevices');
+check(screenHas('Cedar is connected'), 'An unrelated edit leaves Cedar connected');
+end();
+peer('connectDevice','Orchid').click();
+check(screenHas('Keyboard and mouse enabled') && screenHas('Audio on') && screenHas('Automatic · Both directions'),
+  'Orchid keeps its own saved permissions');
+click('details');
+click('stopSharing');
+check(screenHas('Orchid is connected') && !control('copyOnHost'), 'Temporarily stop sharing without disconnecting');
+end();
+click('connectDevice');
+check(control('copyOnHost') && control('sendFile'), 'Stop Sharing expires on disconnect');
+click('stopHosting');
+click('confirmEnd');
+input('#peer','192.168.1.58');
+await start();
+check(!screenHas('Orchid and Cedar'), 'IP restriction limits even authorised devices');
+peer('connectDevice','Orchid').click();
+check(screenHas('192.168.1.42 is blocked'), 'A saved certificate does not override the IP filter');
+peer('connectDevice','Cedar').click();
+check(screenHas('Cedar is connected'), 'Allow the matching address with a saved certificate');
+
+scene('device-upgrade');
+check(noteHas('Review Paired Devices') && !option('connections').checked && option('input').matches(':disabled'),
+  'Legacy pairings require explicit review');
+click('cancel');
+check(screenHas('Hosting is off'), 'Cancelling review leaves hosting off');
+click('startHosting');
+click('saveDevices');
+await wait(950);
+click('connectDevice');
+check(screenHas('Connection blocked'), 'Legacy pairing stays blocked until enabled');
+click('stopHosting');
+await start();
+check(!find('#sheet').open && screenHas('No devices allowed'), 'The migration review occurs once');

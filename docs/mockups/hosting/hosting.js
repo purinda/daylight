@@ -31,9 +31,9 @@ const hosting = () => host.phase !== 'off';
 const active = () => host.phase === 'live';
 // Only the proposed host walkthrough uses session-level sharing.
 const automaticHostSharing = () => host.optionalIP;
-const device = () => host.moonlight ? 'Moonlight' : 'Orchid';
+const device = () => host.clients?.get(host.activeID)?.name || (host.moonlight ? 'Moonlight' : 'Orchid');
 // The simulated device connects from the allowed IP, or its sample address when unrestricted.
-const sampleDeviceIP = () => host.address || interfaces[host.route].example;
+const sampleDeviceIP = () => host.activeID ? clientAddress(host.activeID) : host.address || interfaces[host.route].example;
 const displayName = () => screens.find(([id]) => id === host.display)[1];
 const hostVisible = () => !shell.hidden && shell.classList.contains('hosting');
 function hostNavigation(chosen) {
@@ -49,6 +49,8 @@ function resetApproval() {
 function retire(phase) {
   resetApproval();
   clearTransfers();
+  host.activeID = null;
+  host.requestID = null;
   host.phase = phase;
   host.grants = {};
   host.issue = '';
@@ -72,7 +74,9 @@ function addressHint(valid) {
   if (host.optionalIP) {
     if (!valid) return 'Enter one IPv4 address for another device or leave blank for any IP.';
     const who = host.address ? 'Only ' + host.address : 'Any IP';
-    return who + ' can request pairing on this network.\nEnter a PIN to pair. Approve each session separately.';
+    return who + ' can request pairing on this network.\n' +
+      (host.clients ? 'Paired devices use their saved access whenever you start hosting.' :
+        'Enter a PIN to pair. Approve each session separately.');
   }
   if (!host.address) return 'Enter the other device’s IPv4 address on this network.';
   return valid ? 'Only the selected device can request pairing.' :
@@ -89,6 +93,12 @@ function statusBlock() {
     color = 'ready';
     title = 'Waiting for ' + device();
     detail = 'Open Desktop on the paired device.<br>Approval expires in <b data-countdown></b>.';
+  } else if (hosting() && host.clients && host.paired) {
+    color = 'ready';
+    const allowed = allowedDevices().length > 0;
+    title = allowed ? 'Ready for connections' : 'No devices allowed';
+    detail = allowed ? 'Choose Desktop on an allowed device. Only one device can connect at a time.' :
+      'Check Paired Devices and the allowed IP address before connecting.';
   } else if (hosting()) {
     color = 'ready';
     title = host.paired ? device() + ' is paired' : 'Ready to pair';
@@ -130,15 +140,18 @@ function discoveryHint() {
 function waitingDetails() {
   const route = interfaces[host.route];
   const approved = host.phase === 'armed';
+  const saved = host.clients && host.paired;
+  const hint = saved ? savedAccessHint() : host.paired ? 'Pairing is saved. Session permissions expire when you disconnect.' :
+    'No paired devices. You’ll be asked to enter a PIN when the device requests pairing.';
   return `<section class="options">
     ${row('display','Display',displayName())}
     ${row('network',route.name,route.ip)}
     ${row('laptop',host.paired && !host.optionalIP ? device() : 'Allowed Device IP',escapeHTML(host.address || 'Any IP address'))}
     ${row('wifi','Local discovery',host.discover ? 'On' : 'Off')}
-    <small class="${host.issue ? 'error' : ''}">${host.issue ||
-      (host.paired ? 'Pairing is saved. Session permissions expire when you disconnect.' : 'No paired devices. You’ll be asked to enter a PIN when the device requests pairing.')}</small>
+    <small class="${host.issue ? 'error' : ''}">${host.issue || hint}</small>
     </section><footer class="foot">${button('Stop Hosting','stopHosting','btn large')}
-    ${approved ? button('Cancel Approval','cancelApproval','btn large push') :
+    ${saved ? '<small class="push">Manage access in Paired Devices.</small>' :
+       approved ? button('Cancel Approval','cancelApproval','btn large push') :
        host.paired ? button('Allow Session…','access','primary large push') : '<small class="push">Waiting for a pairing request…</small>'}</footer>`;
 }
 function hostClipboardStatus() {
@@ -199,14 +212,16 @@ function showHost() {
 function simulateControls() {
   const sim = $('#simulator');
   if (!hostVisible() || !sim) return;
-  if (host.phase === 'armed') {
+  if (host.clients && host.phase === 'waiting') {
+    sim.innerHTML = savedAccessSimulator();
+  } else if (host.phase === 'armed') {
     sim.innerHTML = button('Connect as ' + device(), 'launch','primary') + button('Let Expire','expire','link');
   } else if (active() && automaticHostSharing()) {
     const {sendText, receiveText, receiveFile} = host.grants;
     sim.innerHTML = `<span class="host-simulator"><span class="stackrow">
       ${sendText ? button('Copy on Mac','copyOnHost','btn') : ''}
-      ${receiveText ? button('Copy on Orchid','copyOnOrchid','btn') : ''}
-      ${receiveFile ? button('Send from Orchid','offerFile','btn',`title="Send ${sampleFiles.incoming.name}"`) : ''}
+      ${receiveText ? button('Copy on ' + device(),'copyOnOrchid','btn') : ''}
+      ${receiveFile ? button('Send from ' + device(),'offerFile','btn',`title="Send ${sampleFiles.incoming.name}"`) : ''}
       ${button('Drop Network','dropNetwork','link')}</span>
       ${sendText || receiveText ? '<output id="hostCopyStatus">Copy sample text to try syncing.</output>' : ''}</span>`;
   } else if (active()) {
@@ -229,7 +244,7 @@ function startCountdown(seconds) {
   approvalTimer = setInterval(refreshCountdown, 500);
 }
 function expire() {
-  const paired = host.paired;
+  const paired = host.paired && host.phase !== 'pairing';
   retire('waiting');
   host.issue = paired ? 'Approval expired. Allow a new session to try again.' :
     'Pairing expired. Request a new PIN from the other device.';
@@ -258,7 +273,10 @@ function verifyPIN() {
   const correct = $('#pin').value === samplePIN;
   resetApproval();
   if (!correct) return endPairing('The PIN didn’t match. Request pairing again on the other device.');
+  const record = host.clients ? {id:host.requestID, grants:readDeviceOptions()} : null;
   pending('Verifying device…', () => {
+    if (record) rememberDevice(record.id,record.grants);
+    host.requestID = null;
     host.paired = true;
     host.phase = 'waiting';
     host.issue = '';
@@ -297,6 +315,7 @@ function launch() {
   showHost();
 }
 function devices() {
+  if (host.clients) return manageDevices();
   modal('Paired Devices', host.paired ?
     `<div class="identity">${icon('laptop',32)}<div><strong>${device()}</strong><p>${active() ? 'Connected now' : 'Paired'}</p></div>
       ${button('Forget…','forgetPeer','btn push')}</div>
@@ -314,13 +333,15 @@ function details() {
     ${row('speaker','System audio',g.sound ? 'On' : 'Off')}
     ${row('clipboard','Clipboard',hostClipboardStatus())}
     ${row('folder','Files',sharingDirection(host.grants,'File'))}
-    <small>End the session to change permissions. Stopping sharing leaves the desktop connected.</small>`,
+    <small>${host.clients ? 'Change saved access in Paired Devices. Stop Sharing pauses sharing until the next connection.' :
+      'End the session to change permissions. Stopping sharing leaves the desktop connected.'}</small>`,
     (permissionNames.slice(2).some(key => g[key]) ? button('Stop Sharing','stopSharing','btn') : '') +
     button('Done','cancel','primary'));
 }
 function confirmEnd(kind) {
   const [title, body, action] = {
-    end:['End Session?', 'Disconnect ' + device() + ' and cancel unfinished transfers. This Mac will stay available for a new session.', 'End Session'],
+    end:['End Session?', 'Disconnect ' + device() + ' and cancel unfinished transfers. ' +
+      (host.clients ? 'Allowed devices can reconnect while hosting stays on.' : 'This Mac will stay available for a new session.'), 'End Session'],
     stop:['Stop Hosting?', 'Disconnect the device, cancel transfers and stop accepting connections. Pairing will be kept.', 'Stop Hosting'],
     forget:['Forget ' + device() + '?', 'This ends any active session and removes pairing. The device will need to pair again.', 'Forget Device']
   }[kind];
@@ -341,6 +362,7 @@ Object.assign(actions, {
   }),
   startHosting() {
     if (!validPeer() || hosting()) return;
+    if (host.clients && [...host.clients.values()].some(record => !record.grants)) return manageDevices(true);
     pending('Starting hosting…', () => { retire('waiting'); showHost(); });
   },
   requestPairing: pairingPrompt, verifyPIN, access: accessPrompt, approve, launch, expire,
@@ -374,7 +396,7 @@ function clipboardRequest(incoming) {
   const key = incoming ? 'receiveText' : 'sendText';
   if (!mayShare(key)) return;
   if (automaticHostSharing()) {
-    const flow = incoming ? 'Orchid → This Mac' : 'This Mac → Orchid';
+    const flow = incoming ? device() + ' → This Mac' : 'This Mac → ' + device();
     const text = incoming ? sampleText.incoming : sampleText.outgoing;
     $('#hostCopyStatus').textContent = `${flow} · “${text}”`;
     return;
@@ -388,7 +410,7 @@ function fileRequest(incoming) {
   if (!mayShare(key)) return;
   const file = incoming ? sampleFiles.incoming : sampleFiles.outgoing;
   if (!automaticHostSharing()) return reviewFile('Orchid', incoming, file, beginTransfer);
-  if (!incoming) return chooseSharedFile('Orchid', file, beginTransfer);
+  if (!incoming) return chooseSharedFile(device(), file, beginTransfer);
   beginTransfer({...file, incoming:true, folder:sharedFolder, name:availableFileName(file.name,host.savedNames)});
 }
 function clearTransfers() {
@@ -399,7 +421,7 @@ function transferStatus([direction,t]) {
   let label = t.incoming ? 'Receiving' : 'Sending';
   let action = button('Cancel','cancelTransfer','btn');
   if (t.status === 'done') {
-    label = t.incoming ? 'Saved to ' + t.folder : 'Sent to Orchid';
+    label = t.incoming ? 'Saved to ' + t.folder : 'Sent to ' + device();
     action = tool('close','Dismiss','cancelTransfer');
   }
   if (t.status === 'failed') {
@@ -414,11 +436,14 @@ function transferStatus([direction,t]) {
 function hostSharingHint() {
   if (host.moonlight) return 'Clipboard and file sharing require Daylight on both devices.';
   if (!automaticHostSharing()) return 'Only approved directions are available. Nothing is sent automatically.';
-  const g = host.grants, hints = [];
-  if (g.sendText || g.receiveText) hints.push(textSyncNote);
-  if (g.receiveFile) hints.push(fileReceiptNote);
-  else if (g.sendFile) hints.push('Choose a file to send to Orchid.');
-  return hints.join(' ') || 'Sharing is off for this session.';
+  return sharingHint(host.grants,device()) || 'Sharing is off for this session.';
+}
+function sharingHint(grants,name) {
+  const hints = [];
+  if (grants.sendText || grants.receiveText) hints.push(textSyncNote);
+  if (grants.receiveFile) hints.push(fileReceiptNote);
+  else if (grants.sendFile) hints.push('Choose a file to send to ' + name + '.');
+  return hints.join(' ');
 }
 function refreshTransfer() {
   if (!hostVisible() || !active()) return;
@@ -464,6 +489,7 @@ Object.assign(actions, {
 function previewHost(scene) {
   retire('off');
   host = newHost();
+  if (scene.startsWith('device-')) return previewDeviceAccess(scene);
   host.optionalIP = ['any-ip','restricted-ip','any-waiting','any-pin','auto-access','auto-live'].includes(scene);
   if (scene === 'current-setup' || (host.optionalIP && scene !== 'restricted-ip')) host.address = '';
   if (scene === 'permission') host.issue = 'permission';
