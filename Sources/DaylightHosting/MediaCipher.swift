@@ -10,6 +10,7 @@ final class MediaCipher {
     private var videoSequence: UInt64 = 0
     private var lastControl: UInt32?
     private var seen: UInt64 = 0
+    private var terminationSealed = false
 
     init(_ launch: MediaLaunch) {
         key = SymmetricKey(data: launch.key)
@@ -50,6 +51,21 @@ final class MediaCipher {
         seen |= 1 << age
         lastControl = max(highest, sequence)
         return (plain.le16(0), Data(plain.dropFirst(4)))
+    }
+
+    /// The only outbound control record for this launch. Sequence one in
+    /// the host control domain is independent of client control and video.
+    func termination() throws -> Data {
+        guard !terminationSealed else { throw Failure.exhausted }
+        terminationSealed = true
+        let sequence = Data([1, 0, 0, 0])
+        let nonce = sequence + Data([0, 0, 0, 0, 0, 0, 0x48, 0x43])
+        // Control v2 uses a little-endian type and length. The extended
+        // SERVER_TERMINATED_CLOSED reason is in network byte order.
+        let message = Data([0x09, 0x01, 4, 0, 0x80, 0x03, 0x00, 0x23])
+        let box = try AES.GCM.seal(message, using: key, nonce: AES.GCM.Nonce(data: nonce))
+        let length = sequence.count + box.tag.count + box.ciphertext.count
+        return Data([1, 0, UInt8(length), 0]) + sequence + box.tag + box.ciphertext
     }
 
     /// The protocol uses CBC with a per-packet IV for stereo Opus.

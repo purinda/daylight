@@ -1,4 +1,5 @@
 import AppKit
+import CMoonlight
 import DaylightClipboard
 import DaylightStream
 import ScreenCaptureKit
@@ -72,7 +73,8 @@ extension LoopbackStreamTests {
         let started = ContinuousClock.now
         let stream = LoopbackAudio.stream()
         defer { stream.stop() }
-        try await stream.startLoopback(launch) { _, _ in
+        let termination = LoopbackTermination()
+        try await stream.startLoopback(launch, termination: termination) { _, _ in
             display.state.withLock { $0.pictures += 1 }
             return true
         }
@@ -106,6 +108,8 @@ extension LoopbackStreamTests {
             XCTAssertEqual(host.status, .available)
         }
         try await expectDisconnect(host)
+        if ending == .failure { try await termination.expect(ML_ERROR_UNEXPECTED_EARLY_TERMINATION) }
+        if ending == .disconnect { XCTAssertFalse(termination.received) }
         stream.stop()
         let stopLimit = ContinuousClock.now + .seconds(2)
         while display.state.withLock({ $0.stops == 0 }), ContinuousClock.now < stopLimit {

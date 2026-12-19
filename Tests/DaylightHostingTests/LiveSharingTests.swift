@@ -113,7 +113,8 @@ final class LiveSharingTests: LoopbackTestCase {
         let stream = StreamSession()
         let decoder = VideoDecoder()
         defer { decoder.shutdown() }
-        try await stream.startLoopback(launch, allowHEVC: codec == .hevc) {
+        let termination = LoopbackTermination()
+        try await stream.startLoopback(launch, allowHEVC: codec == .hevc, termination: termination) {
             $1 == codec.type && decoder.submit($0, codec: $1)
         }
         defer { stream.stop() }
@@ -221,6 +222,7 @@ final class LiveSharingTests: LoopbackTestCase {
             }
             XCTAssertGreaterThanOrEqual(try XCTUnwrap(decoder.latest?.number), before + 5)
             XCTAssertEqual(host.status, .inSession)
+            XCTAssertFalse(termination.received)
             workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
             XCTAssertEqual(host.status, .stopped)
         case .revocation(let stage):
@@ -248,6 +250,7 @@ final class LiveSharingTests: LoopbackTestCase {
             }
             XCTAssertEqual(host.status, .stopped)
         }
+        try await termination.expect()
         XCTAssertThrowsError(try run.authorize(der, desktop, all))
         XCTAssertEqual(recorder.releases, 1)
         XCTAssertTrue(local.permissions.isEmpty)

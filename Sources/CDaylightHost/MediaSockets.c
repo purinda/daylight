@@ -181,6 +181,20 @@ int dl_media_poll(DLMedia *media, uint8_t *control, size_t capacity) {
     return 0;
 }
 
+bool dl_media_terminate(DLMedia *media, const uint8_t *record, size_t size) {
+    if (!media || !media->peer || !record || !size || size > 1024) return false;
+    ENetPacket *packet = enet_packet_create(record, size, ENET_PACKET_FLAG_RELIABLE);
+    if (!packet) return false;
+    // ENet owns the packet only after a successful enqueue. Channel zero
+    // is the generic GameStream control channel.
+    if (enet_peer_send(media->peer, 0, packet) < 0) {
+        enet_packet_destroy(packet);
+        return false;
+    }
+    enet_host_flush(media->control);
+    return true;
+}
+
 bool dl_media_ready(const DLMedia *media, bool video) {
     return media && media->peer && (video ? media->video.target.sin_port : media->audio.target.sin_port);
 }

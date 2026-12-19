@@ -29,6 +29,8 @@ DLMedia *dl_media_create(DLMediaRoute route, const char *audio_token, const char
 void dl_media_destroy(DLMedia *media);
 // A positive return is one control message. Zero means idle, -1 closed.
 int dl_media_poll(DLMedia *media, uint8_t *control, size_t capacity);
+// Flush one sealed host termination notice without waiting for an ACK.
+bool dl_media_terminate(DLMedia *media, const uint8_t *record, size_t size);
 bool dl_media_ready(const DLMedia *media, bool video);
 bool dl_media_send(DLMedia *media, bool video, const uint8_t *bytes, size_t size);
 

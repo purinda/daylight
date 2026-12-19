@@ -982,3 +982,22 @@ The tests stub the native producer and keep the audio decoder in memory.
 No real display or pasteboard was read. Host-initiated failure took
 roughly two seconds longer than client disconnect. Next check the
 client termination callback directly when the host ends a stream.
+
+## 03:38 AEDT · Let the controller know when hosting stops
+
+Reproduced a missing termination callback on sleep, a blank display and
+failed capture startup. The host destroyed the ENet socket without telling
+the controller. Tests that immediately stopped the client masked this.
+
+The media queue now sends one authenticated closure on the established
+control channel before destroying it. The client receives its standard
+early-end reason before a picture or graceful closure after video. This
+is best effort. A missing peer, lost datagram or unavailable link cannot
+delay local shutdown. No plaintext control, extra listener or retry.
+
+All 26 focused tests passed in each configuration and strict C11 passed.
+Sleep, revocation, simulated interface loss, replacement, video stall,
+blanking and startup failure verified the actual controller callback.
+Only closing the sharing channel left video and input live. The debug
+capture failure and retry test took 1.22 seconds, down from 3.24 seconds
+before the change. Timing includes the retry and private sharing checks.

@@ -170,6 +170,15 @@ trigger a fresh keyframe request. Resume replaces the transport and its counters
 startup, inactivity or stop retire the transport. A fresh launch key is
 required each time.
 
+When the host ends an authenticated stream, it flushes a single encrypted
+GameStream termination message over the existing ENet control channel.
+The controller can distinguish a host closure after a picture from a
+failure before any picture arrived. The host never waits for an
+acknowledgement or sends a plaintext fallback. If the controller has
+already disconnected, there is no recipient. A lost datagram or physical
+link failure still relies on the controller's own timeout. Closing only
+the sharing connection leaves the desktop running.
+
 ### Video negotiation
 
 H.264 remains the default. Enabling HEVC on an explicit host start runs

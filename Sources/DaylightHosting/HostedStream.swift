@@ -87,6 +87,13 @@ final class HostedStream: @unchecked Sendable {
         videoTimer = nil
         pump?.cancel()
         pump = nil
+        // A host-initiated stop should reach the controller before its
+        // network timeout. Never wait for a peer or delay local cleanup.
+        if authenticated, let sockets, let cipher, let record = try? cipher.termination() {
+            _ = record.withUnsafeBytes {
+                dl_media_terminate(sockets, $0.bindMemory(to: UInt8.self).baseAddress, $0.count)
+            }
+        }
         encoder?.stop()
         encoder = nil
         cipher = nil

@@ -48,5 +48,7 @@ final class MediaRouteTests: XCTestCase {
         XCTAssertGreaterThan(ports.video, 0)
         XCTAssertFalse(dl_media_ready(media, true))
         XCTAssertFalse(dl_media_ready(media, false))
+        let record = [UInt8](repeating: 0, count: 32)
+        XCTAssertFalse(dl_media_terminate(media, record, record.count))
     }
 }

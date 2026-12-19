@@ -43,6 +43,7 @@ service starts as part of this milestone.
 - [ ] Verify discovery from a second device and test pairing approval with the host operator present.
 - [x] Exercise launch, resume, cancel, an occupied host, a changed certificate and listener teardown on loopback.
 - [x] Reconnect repeatedly on the same pairing. Verify media disconnect releases input and closes both sharing endpoints, and every launch requires a fresh grant.
+- [x] Notify the authenticated client on host shutdown, revocation, resume and capture failure. Check the client’s termination callback before local teardown.
 - [ ] Repeat those lifecycle and trust checks on a physical LAN with Moonlight.
 
 ## 5. Live sharing transport and Mac adapters

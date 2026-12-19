@@ -93,7 +93,9 @@ final class LoopbackStreamTests: LoopbackTestCase {
         let origin = SharingPasteboard(source), target = SharingPasteboard(destination)
         let sample = "Resume 🌅"
         var previous: ClipboardDelivery?
-        try await receivePictures(initial, from: host, allowHEVC: true, expectedCodec: .hevc) {
+        let termination = LoopbackTermination()
+        try await receivePictures(initial, from: host, allowHEVC: true, expectedCodec: .hevc,
+                                  termination: termination) {
             let invitation = try await client.sharingInvitation(id: run.id, endpoint: address)
             let remote = try await SharingSession.connect(invitation, grants: all)
             defer { remote.stop() }
@@ -119,6 +121,7 @@ final class LoopbackStreamTests: LoopbackTestCase {
                 try await Task.sleep(for: .milliseconds(10))
             }
             XCTAssertTrue(remote.permissions.isEmpty)
+            try await termination.expect()
             do {
                 _ = try await client.sharingInvitation(id: run.id, endpoint: address)
                 XCTFail("Sharing started before the replacement stream delivered a picture")
@@ -562,7 +565,8 @@ final class LoopbackStreamTests: LoopbackTestCase {
         try run.authorize(der, desktop, all)
         let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
                                                     height: 720, fps: 60, bitrateKbps: 15_000)
-        try await receivePictures(launch, from: host) {
+        let termination = LoopbackTermination()
+        try await receivePictures(launch, from: host, termination: termination) {
             let address = try XCTUnwrap(launch.daylightEndpoint)
             let invitation = try await client.sharingInvitation(id: run.id, endpoint: address)
             let remote = try await SharingSession.connect(invitation, grants: all)
@@ -581,6 +585,7 @@ final class LoopbackStreamTests: LoopbackTestCase {
             XCTAssertGreaterThanOrEqual(start.duration(to: .now), .seconds(9))
             XCTAssertGreaterThan(try XCTUnwrap(failures.withLock { $0 }), 10)
             XCTAssertEqual(host.status, .available)
+            try await termination.expect()
             XCTAssertEqual(input.releases, 1)
             XCTAssertNil(run.sharing())
             XCTAssertTrue(local.permissions.isEmpty)
@@ -603,7 +608,8 @@ final class LoopbackStreamTests: LoopbackTestCase {
         let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
                                                      height: 720, fps: 60, bitrateKbps: 15_000)
         XCTAssertNil(source.withLock { $0 })
-        try await receivePictures(launch, from: host) {
+        let termination = LoopbackTermination()
+        try await receivePictures(launch, from: host, termination: termination) {
             let active = try XCTUnwrap(source.withLock { $0 })
             XCTAssertNotNil(active.latestVideo())
             active.receive(try CaptureSamples.video(.blank), type: .screen)
@@ -613,6 +619,7 @@ final class LoopbackStreamTests: LoopbackTestCase {
             }
             XCTAssertNil(active.latestVideo())
             XCTAssertEqual(host.status, .available)
+            try await termination.expect()
             XCTAssertEqual(input.releases, 1)
             XCTAssertEqual(stops.withLock { $0 }, 1)
         }
@@ -623,10 +630,11 @@ final class LoopbackStreamTests: LoopbackTestCase {
                          from host: EmbeddedHost, stream: StreamSession = StreamSession(),
                          decoder: VideoDecoder = VideoDecoder(),
                          allowHEVC: Bool = false, expectedCodec: HostVideoCodec = .h264,
+                         termination: LoopbackTermination? = nil,
                          whileConnected: () async throws -> Void = {}) async throws {
         let received = OSAllocatedUnfairLock(initialState: Set<CMVideoCodecType>())
         defer { decoder.shutdown() }
-        try await stream.startLoopback(launch, allowHEVC: allowHEVC) { data, codec in
+        try await stream.startLoopback(launch, allowHEVC: allowHEVC, termination: termination) { data, codec in
             received.withLock { _ = $0.insert(codec) }
             observe(data, codec)
             return decoder.submit(data, codec: codec)

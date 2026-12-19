@@ -20,6 +20,20 @@ final class MediaCipherTests: XCTestCase {
         return header + box.tag + box.ciphertext
     }
 
+    func testTerminationIsOneAuthenticatedHostControlRecordPerLaunch() throws {
+        let cipher = MediaCipher(launch)
+        _ = try cipher.control(control(1))
+        let close = try cipher.termination()
+        XCTAssertEqual(close.count, 32)
+        XCTAssertEqual(close.prefix(8), Data([1, 0, 28, 0, 1, 0, 0, 0]))
+        let nonce = try AES.GCM.Nonce(data: Data([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x48, 0x43]))
+        let box = try AES.GCM.SealedBox(nonce: nonce, ciphertext: close.dropFirst(24), tag: close[8..<24])
+        let payload = try AES.GCM.open(box, using: SymmetricKey(data: launch.key))
+        XCTAssertEqual(payload, Data([9, 1, 4, 0, 0x80, 3, 0, 0x23]))
+        XCTAssertThrowsError(try cipher.control(close))
+        XCTAssertThrowsError(try cipher.termination())
+    }
+
     func testStartAndKeyframeRequestOnDifferentControlChannels() throws {
         let cipher = MediaCipher(launch)
         let startup = try control(0x12345678)
