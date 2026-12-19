@@ -297,6 +297,21 @@ The extended run stops on serious thermal pressure or a stalled stream.
 These measurements cover low-complexity motion on one Mac. Qualification
 still requires moving desktop content, separate devices and longer runs.
 
+To isolate compression from the rest of the stream, the [paced encoder
+test](../Tests/DaylightHostingTests/EncoderTiming.swift) feeds the same
+4K motion fixture to each hardware encoder at 60 Hz. It checks ordered
+timestamps against the submitted pictures. It reports median and p95
+times for drawing, the synchronous submission call, and delivery from
+the ready surface to the encoded output callback. Delivery can precede
+the return of the call. Skipped clock ticks, backpressure and missing
+outputs are counted separately. For ten seconds per codec, run
+
+```sh
+DAYLIGHT_HOST_VIDEO_LOAD_TEST=1 swift test -c release \
+  --scratch-path .build/daylight-host-swift \
+  --filter HostVideoEncoderTests/testPaced4KEncoderOutputKeepsSourceTimestamps
+```
+
 ### Video packet loss
 
 The negotiated profile requires video recovery and two or more parity

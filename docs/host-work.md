@@ -1241,3 +1241,19 @@ Across the runs, p95 recorded input was at most 5.63 ms. Clipboard p95
 was at most 2.17 ms to the client and 2.03 ms to the host. Three extra
 runs each verified pin rejection and cancellation during a stalled TLS
 handshake on the replacement socket. These are private loopback results.
+
+## 04:42 AEDT · Isolated the 4K H.264 throughput limit
+
+Paced the existing synthetic motion source and hardware encoder at
+60 Hz without any network, packetiser or decoder. The timestamp and
+ordering assertions passed in debug and release. The ten-second release
+run delivered 545 H.264 pictures and 599 HEVC pictures. Neither encoder
+rejected a submission for backpressure or lost a submitted picture.
+
+H.264 took 0.97 ms to draw and 17.34 ms inside the submission call at
+the median. Its output callback arrived at 17.27 ms. The call alone
+exceeded a 16.67 ms frame interval, accounting for the roughly 54.5 fps
+seen on loopback. HEVC returned from submission in 0.66 ms and delivered
+the encoded picture after 21.83 ms at the median. It can overlap work.
+Next measure alternatives on synthetic content and preserve the current
+quality settings until the visual trade-off is understood.

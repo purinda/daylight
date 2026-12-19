@@ -94,6 +94,7 @@ service starts as part of this milestone.
 - [x] Add Mac input and system audio adapters. Verify synthetic stereo through the client decoder, permission failures, coordinates, held input release and cancellation with isolated fixtures.
 - [ ] Exercise live audio, keyboard and mouse events with user consent. Verify all stop paths, key repeat and target-specific Command shortcuts.
 - [x] Measure H.264 latency, submission gaps and thermal state at 1440p and 4K with moving synthetic pictures on loopback.
+- [x] Isolate 4K hardware submission and callback timings from transport and decoding. Check presentation timestamps against paced inputs for both codecs.
 - [x] Drain cold decoder startup within a shared 16 ms budget. Verify the three-picture limit, failure paths and both resolution orders with H.264 and HEVC.
 - [x] Preserve video presentation time over missed timer intervals while keeping the transmitted picture numbers consecutive. Check the real client after a 250 ms stall.
 - [x] Keep audio, recorded input and revocation responsive during a blocked video read. Check both resumption and late completion after revocation on loopback.
