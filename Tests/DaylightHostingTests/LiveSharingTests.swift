@@ -52,7 +52,15 @@ final class LiveSharingTests: XCTestCase {
         try await exchange(ending: .sleep, exercise: .replaceCancelled)
     }
 
-    private enum Ending { case sleep, interfaceLoss, revocation(StoragePause.Stage?) }
+    func testClientSharingLossDiscardsBothFilesAndKeepsDesktopAlive() async throws {
+        try await exchange(ending: .sharingLoss(hostStops: false))
+    }
+
+    func testHostCanEndSharingWithoutEndingDesktopOrReusingConsent() async throws {
+        try await exchange(ending: .sharingLoss(hostStops: true))
+    }
+
+    private enum Ending { case sleep, interfaceLoss, sharingLoss(hostStops: Bool), revocation(StoragePause.Stage?) }
     private enum Exercise { case ordinary, expiry, fileConflicts, slowStorage, replaceCancelled }
 
     private func exchange(ending: Ending, codec: HostVideoCodec = .h264, exercise: Exercise = .ordinary) async throws {
@@ -187,7 +195,40 @@ final class LiveSharingTests: XCTestCase {
             XCTAssertEqual(host.status, .inSession)
             try await recorder.exercise()
         }
+        func checkSharingClosed() async throws {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while !local.permissions.isEmpty || !remote.permissions.isEmpty, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            for (peer, delivery) in [(a, toHost), (b, toClient)] {
+                XCTAssertTrue(peer.session.permissions.isEmpty)
+                let before = peer.board.changeCount
+                XCTAssertThrowsError(try peer.session.sendClipboard(from: peer.board))
+                XCTAssertThrowsError(try peer.session.applyClipboard(delivery, to: peer.board, ifUnchanged: before))
+                XCTAssertEqual(peer.board.changeCount, before)
+            }
+        }
         switch ending {
+        case .sharingLoss(let hostStops):
+            try await concurrentTransfers(a, b, recorder, decoder) {
+                if hostStops { local.stop() }
+                else { remote.pipe.stop() }
+            }
+            try await checkSharingClosed()
+            XCTAssertNil(run.sharing())
+            try await expectDenied(client, run, verified)
+            XCTAssertEqual(run.pairedCertificates(), [der])
+            XCTAssertEqual(recorder.releases, 0)
+            let before = try XCTUnwrap(decoder.latest?.number)
+            try await recorder.exercise()
+            let deadline = ContinuousClock.now + .seconds(3)
+            while (decoder.latest?.number ?? 0) < before + 5, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(decoder.latest?.number), before + 5)
+            XCTAssertEqual(host.status, .inSession)
+            workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
+            XCTAssertEqual(host.status, .stopped)
         case .revocation(let stage):
             if let stage {
                 try await checkRevocation(a, b, recorder, during: stage) { try run.revoke(der) }
@@ -216,17 +257,7 @@ final class LiveSharingTests: XCTestCase {
         XCTAssertThrowsError(try run.authorize(der, desktop, all))
         XCTAssertEqual(recorder.releases, 1)
         XCTAssertTrue(local.permissions.isEmpty)
-        let timeout = ContinuousClock.now.advanced(by: .seconds(3))
-        while !remote.permissions.isEmpty, ContinuousClock.now < timeout {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertTrue(remote.permissions.isEmpty)
-        for (peer, delivery) in [(a, toHost), (b, toClient)] {
-            let before = peer.board.changeCount
-            XCTAssertThrowsError(try peer.session.sendClipboard(from: peer.board))
-            XCTAssertThrowsError(try peer.session.applyClipboard(delivery, to: peer.board, ifUnchanged: before))
-            XCTAssertEqual(peer.board.changeCount, before)
-        }
+        try await checkSharingClosed()
     }
 
     private func checkFileConflict(sender: SharingPeer, receiver: SharingPeer, changeSource: Bool) async throws {
@@ -359,7 +390,7 @@ final class LiveSharingTests: XCTestCase {
                               _ endpoint: HostEndpoint) async throws {
         do {
             _ = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
-            XCTFail("Issued a ticket without a live stream owned by the caller")
+            XCTFail("Issued a ticket without an unused sharing grant for this controller")
         } catch { XCTAssertEqual(error as? SessionError, .unauthorized) }
     }
 
@@ -478,12 +509,12 @@ final class LiveSharingTests: XCTestCase {
 
     private func concurrentTransfers(_ host: SharingPeer, _ client: SharingPeer,
                                      _ recorder: RecordingInput, _ decoder: VideoDecoder,
-                                     revoke: (() throws -> Void)? = nil) async throws {
+                                     interrupt: (() throws -> Void)? = nil) async throws {
         let manager = FileManager.default
         let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try manager.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? manager.removeItem(at: directory) }
-        let bytes = (revoke == nil ? 64 : 16) * 1024 * 1024
+        let bytes = (interrupt == nil ? 64 : 16) * 1024 * 1024
         let a = directory.appendingPathComponent("a.bin"), b = directory.appendingPathComponent("b.bin")
         let download = directory.appendingPathComponent("download.bin")
         let upload = directory.appendingPathComponent("upload.bin")
@@ -511,9 +542,9 @@ final class LiveSharingTests: XCTestCase {
               !manager.fileExists(atPath: upload.path), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(1))
         }
-        if let revoke {
+        if let interrupt {
             guard try bothWriting() else { return XCTFail("Never observed two partial files") }
-            try revoke()
+            try interrupt()
             let sources = Set([a.lastPathComponent, b.lastPathComponent])
             let until = ContinuousClock.now + .seconds(3)
             while try Set(manager.contentsOfDirectory(atPath: directory.path)) != sources,

@@ -64,6 +64,7 @@ service starts as part of this milestone.
 - [x] Cancel a blocked reservation, write or flush and offer a replacement to the same destination. Check both clipboard directions and the opposite file transfer while the original worker waits.
 - [x] Check clipboard, simultaneous file transfers and recorded input while the real client decodes moving 4K HEVC on loopback.
 - [x] Revoke a controller while both peers write files. Verify cleanup, input release, removal of trust and rejection of stale clipboard actions.
+- [x] Drop the sharing connection or stop sharing locally during simultaneous transfers. Retire the handle, reject another ticket and verify video, input and trust continue.
 - [x] Resume a live stream with a new codec and narrower permissions. Verify that only the freshly negotiated clipboard direction works.
 - [ ] Repeat the measurements across a real network.
 

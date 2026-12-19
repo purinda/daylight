@@ -40,6 +40,7 @@ final class SharingSession: @unchecked Sendable {
     private let reads = DispatchQueue(label: "app.daylight.sharing.reads", qos: .utility)
     private let writes = DispatchQueue(label: "app.daylight.sharing.writes", qos: .utility)
     private let engine: SharingProtocol
+    private let didClose: (SharingSession) -> Void
     private let sessionID = UUID()
     private var active = true
     // The consumer owns the text. Keep only the latest delivery identity.
@@ -82,10 +83,11 @@ final class SharingSession: @unchecked Sendable {
     private var watchdog: DispatchSourceTimer?
 
     init(queue: DispatchQueue, pipe: SharingPipe, engine: SharingProtocol,
-         now: @escaping HostRuntime.Clock = { .now }) {
+         now: @escaping HostRuntime.Clock = { .now }, didClose: @escaping (SharingSession) -> Void = { _ in }) {
         self.queue = queue
         self.pipe = pipe
         self.engine = engine
+        self.didClose = didClose
         self.now = now
         let start = now()
         sendProgress = start
@@ -116,6 +118,7 @@ final class SharingSession: @unchecked Sendable {
         sending = nil
         discardIncoming()
         sink.finish()
+        didClose(self)
     }
 
     private func discardIncoming(reportCancellation: Bool = false) {

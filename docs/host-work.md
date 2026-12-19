@@ -815,3 +815,20 @@ whether a disconnected session can still be mistaken for a live one.
 Keep the single-use binding rule even if the handle is withdrawn early.
 Physical network, actual capture, signed Keychain, stock Moonlight and UI
 checks remain separate gates.
+
+## 02:59 AEDT · Sharing loss with a healthy desktop
+
+The real client dropped its TLS connection in one test. The host stopped
+sharing in the other. Both reproduced a stale host session handle even
+though the Rust grants were disabled and both 16 MiB transfers stopped.
+The ticket issuer now consumes the unused approval on a successful Rust
+binding and releases that session on close. A late close cannot clear a
+replacement session. The host requires a new authorized launch or resume
+before issuing another sharing ticket.
+
+Both tests confirmed removal of incomplete files, preservation of the two
+sources, rejection of pending clipboard writes and refusal of another
+ticket. The paired certificate remained trusted. Video and recorded input
+continued until simulated sleep. All 20 focused tests passed in debug
+and release plus four additional release runs. Next verify an in-flight
+file can still send its receipt during a full clipboard send queue.

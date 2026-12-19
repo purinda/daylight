@@ -369,6 +369,13 @@ effect. Separate control and bulk queues so a file cannot stall input,
 video or paste. Bound frame lengths before allocating. Close the extension
 on malformed framing without taking down the desktop.
 
+Once Rust accepts the binding, the ticket issuer clears the stream's
+unused authorization. If the client drops the channel or the host ends
+sharing, both endpoints discard unfinished files and block outstanding
+clipboard decisions. The host removes the closed session handle. The
+paired identity, media and input remain active. Getting another ticket
+requires a fresh authorized launch or resume.
+
 ### Reconnecting on the same pairing
 
 The loopback test keeps the host and certificate pair alive. Each cycle

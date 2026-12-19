@@ -121,11 +121,19 @@ final class SharingGate {
                   }) else { return pipe.stop() }
             self.retire(current, keeping: pipe)
             do {
+                let grants = self.grants
                 let engine = try SharingProtocol(host: self.host, fingerprint: Array(SHA256.hash(data: der)),
-                                                 local: self.grants, remote: remote)
-                let session = SharingSession(queue: self.queue, pipe: pipe, engine: engine, now: self.now)
+                                                 local: grants, remote: remote)
+                // A successful Rust binding spends the stream's approval.
+                // Dropping a closed channel must never reopen ticket issuance.
+                self.owner = nil
+                self.grants = []
+                let session = SharingSession(queue: self.queue, pipe: pipe, engine: engine, now: self.now) {
+                    [weak self] closed in
+                    if self?.session === closed { self?.session = nil }
+                }
                 self.session = session
-                pipe.send(Data([1, self.grants.rawValue])) { [weak session] ok in
+                pipe.send(Data([1, grants.rawValue])) { [weak session] ok in
                     if ok { session?.listen() } else { session?.close() }
                 }
             } catch { pipe.stop() }
