@@ -117,6 +117,21 @@ final class Mockups: NSObject, WKNavigationDelegate {
         }
     }
 
+    func renderSharingDemo() async throws {
+        try await open("sharing-copy", capture: false)
+        // Offscreen WebKit can suspend the bar's reveal transition.
+        _ = try await view.evaluateJavaScript("bar.style.transition = 'none'")
+        try await check("""
+            !sheet.open && !pop.hidden && getComputedStyle(bar).opacity === '1' &&
+            $('#hostSample').textContent === $('#macSample').textContent &&
+            $('#simulator').getBoundingClientRect().bottom <= innerHeight &&
+            document.documentElement.scrollWidth <= innerWidth
+            """)
+        let config = WKSnapshotConfiguration()
+        config.snapshotWidth = NSNumber(value: view.frame.width * 0.625)
+        try await save(config, as: "sharing/demo")
+    }
+
     func test(_ name: String) async throws {
         let tests = root.deletingLastPathComponent().appendingPathComponent("Tests/Mockups")
         let script = try ["Browser", name].map { file in
@@ -167,7 +182,8 @@ final class Mockups: NSObject, WKNavigationDelegate {
                       ("sharing-live","19-sharing-live"), ("sharing-copy","20-copy-text"),
                       ("sharing-receive","21-receive-file"), ("sharing-progress","22-transfer"),
                       ("sharing-collision","23-file-conflict"), ("sharing-send","24-send-text"),
-                      ("sharing-file","25-send-file"), ("sharing-inbox","26-incoming")]
+                      ("sharing-file","25-send-file"), ("sharing-inbox","26-incoming"),
+                      ("auto-access","27-host-sharing"), ("auto-live","28-host-live")]
         let selected = CommandLine.arguments.dropFirst()
         if selected.isEmpty || selected.contains("check") {
             try await open("computers", capture: false)
@@ -193,6 +209,9 @@ final class Mockups: NSObject, WKNavigationDelegate {
         }
         if selected.isEmpty || selected.contains("sharing-review") {
             try await renderSharingReview()
+        }
+        if selected.isEmpty || selected.contains("sharing-demo") {
+            try await renderSharingDemo()
         }
     }
 }

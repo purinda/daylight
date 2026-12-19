@@ -6,11 +6,14 @@ check(panel.getBoundingClientRect().bottom <= sessionRect().bottom, 'Sharing fit
 const select = find('#scene');
 select.value = 'sharing-inbox';
 select.dispatchEvent(new Event('change'));
-check(panel.scrollWidth === panel.clientWidth && panel.getBoundingClientRect().bottom <= sessionRect().bottom, 'Offers fit');
+check(panel.scrollWidth === panel.clientWidth && panel.getBoundingClientRect().bottom <= sessionRect().bottom, 'Automatic receipt fits');
 check(find('#simulator').getBoundingClientRect().bottom <= innerHeight, 'Peer simulator stays reachable');
+click('sampleHostCopy');
+check(find('#macSample').textContent === find('#hostSample').textContent && !find('#sheet').open, 'Compact copy syncs without interruption');
 click('dismiss');
 click('overflow');
 find('#popover [data-action=full]').click();
 find('#handle').click();
 click('clipboard');
-check(panel.innerText.includes('Review') && find('#session').classList.contains('full'), 'Review in full screen');
+check(panel.innerText.includes('Automatic') && panel.innerText.includes('Harbor → This Mac') &&
+  find('#session').classList.contains('full'), 'Automatic sync in full screen');

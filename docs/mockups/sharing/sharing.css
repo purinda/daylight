@@ -1,4 +1,4 @@
-/* The client shares the host's grant rows and review sheets in the existing session bar. */
+/* Reuse the host grant rows in the session bar. */
 #popover.client-sharing { width: 362px; font-size: 13px; gap: 12px }
 .client-sharing h3 { font-size: 15px; margin-right: auto }
 .client-sharing .peer, .client-sharing footer small { display: flex; align-items: center; gap: 6px }
@@ -22,16 +22,10 @@
 .share-row progress::-webkit-progress-bar { background: var(--line) }
 .share-row progress::-webkit-progress-value { background: var(--accent); border-radius: 4px }
 .share-row.transfer { font-size: 12px }
-.share-row.collision > svg, .client-sharing .share-error { color: var(--warning) }
+.client-sharing .share-error { color: var(--warning) }
 .share-row.done > svg { color: var(--positive) }
-.share-items.inbox { background: color-mix(in srgb, var(--accent) 10%, var(--panel)) }
-.has-offer #clip { position: relative }
-.has-offer #clip:after, .has-offer:not(.revealed) #handle:after {
-  content: ""; position: absolute; right: 1px; top: 1px; width: 7px; height: 7px;
-  background: #ffaf36; box-shadow: 0 0 0 1px #222; border-radius: 50%;
-}
-.has-offer:not(.revealed) #handle:after { right: 8px }
-#sheet .text-sample { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 38dvh; overflow: auto }
+.share-row .automatic { color: var(--positive); font-weight: 500; display: inline-flex; align-items: center; gap: 4px; font-size: 12px }
+.share-row #lastCopy { color: var(--link) }
 #review:has([data-view=sharing][aria-current=true]) #scene { max-width: 174px }
 @media (max-width: 1000px) {
   body:has(#simulator:not(:empty)) #stage { height: calc(100dvh - 94px) }
@@ -41,4 +35,32 @@
   #review strong { display: none }
   #review nav button { padding-inline: 8px }
   #review #simulator { gap: 6px }
+}
+
+/* The two fictional clipboards are only visible in the prototype controls. */
+body:has(#review [data-view=sharing][aria-current=true]) { min-height: 100dvh }
+body:not(.capture):has(#review [data-view=sharing][aria-current=true]):not(:has(#session.full)) #stage {
+  height: calc(100dvh - var(--sample-height, 112px))
+}
+#review:has([data-view=sharing][aria-current=true]) { height: auto; gap: 8px 12px }
+#review:has([data-view=sharing][aria-current=true]) #simulator {
+  order: 1; flex-basis: 100%; justify-content: center; gap: 10px; padding-inline: 10px
+}
+.sample-board {
+  display: flex; align-items: center; gap: 8px; background: var(--panel); border-radius: 12px;
+  padding: 6px 8px 6px 12px; width: min(356px, 38vw); min-width: 0
+}
+.sample-board output { flex: 1; white-space: pre; overflow: hidden; text-overflow: ellipsis }
+#review .sample-board b { letter-spacing: normal }
+#review .sample-board .btn { font-size: 12px; padding-inline: 10px; background: var(--field) }
+@media (max-width: 760px) {
+  body { --sample-height: 170px }
+  #review:has([data-view=sharing][aria-current=true]) #simulator { flex-wrap: wrap; gap: 6px }
+  .sample-board { width: calc(50% - 4px); display: grid; grid-template-columns: 1fr auto; gap: 3px 5px }
+  .sample-board output { grid-row: 2; grid-column: 1 / 3 }
+  #review:has([data-view=sharing][aria-current=true]) { gap: 5px }
+}
+@media (max-width: 500px) {
+  body { --sample-height: 198px }
+  #review .sample-board .btn { padding-inline: 5px }
 }

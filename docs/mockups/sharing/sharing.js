@@ -3,28 +3,26 @@
 // A verified Daylight desktop. The other Mac and all transfers are simulated.
 const sharingScenes = [
   ['sharing','Choose permissions'], ['sharing-loading','Connecting…'], ['sharing-live','Two-way sharing'],
-  ['sharing-partial','Limited permissions'], ['sharing-send','Send clipboard text'], ['sharing-inbox','Incoming offers'],
-  ['sharing-copy','Copy text from Harbor'], ['sharing-file','Send a file'], ['sharing-receive','Receive a file'],
-  ['sharing-progress','Transferring both ways'], ['sharing-saved','Files delivered'], ['sharing-collision','File already exists'],
-  ['sharing-empty','No shareable text'], ['sharing-retry','Connection failed'], ['sharing-denied','Host declined'],
+  ['sharing-partial','Limited permissions'], ['sharing-send','Copied on this Mac'], ['sharing-copy','Copied on Harbor'],
+  ['sharing-file','Choose a file'], ['sharing-inbox','Incoming file'], ['sharing-receive','File saved'],
+  ['sharing-progress','Transferring both ways'], ['sharing-saved','Files delivered'], ['sharing-collision','Both copies saved'],
+  ['sharing-empty','Empty clipboard'], ['sharing-protected','Protected text'], ['sharing-retry','Connection failed'], ['sharing-denied','Host declined'],
   ['sharing-stop','Stop sharing'], ['sharing-ended','Sharing ended']
 ];
 const shareKeys = ['sendText','receiveText','sendFile','receiveFile'];
 let clientShare;
 function startSharingClient() {
-  clientShare = {previous:selected, phase:'choose', requested:{}, grants:{}, offers:new Set(), files:{},
-    localText:sampleText.incoming, remoteText:sampleText.outgoing, message:''};
+  clientShare = {previous:selected, phase:'choose', requested:{}, grants:{}, files:{}, savedNames:new Set(),
+    localText:sampleText.incoming, remoteText:sampleText.outgoing, lastCopy:'', message:''};
   selected = computer('Harbor', 'harbor.local', true, 'qhd');
 }
 function clearClientActivity() {
   clearTimeout(clientShare.join);
   for (const file of Object.values(clientShare.files)) clearInterval(file.timer);
   clientShare.files = {};
-  clientShare.offers.clear();
   clientShare.grants = {};
+  clientShare.lastCopy = '';
   clientShare.message = '';
-  session.classList.remove('has-offer');
-  handle.setAttribute('aria-label','Show session controls');
 }
 function resetSharingClient() {
   if (!clientShare) return;
@@ -36,47 +34,79 @@ function clientCan(direction) {
   return clientShare.grants[direction + 'Text'] || clientShare.grants[direction + 'File'];
 }
 function sharingTitle() {
-  const state = clientShare.offers.size ? 'Review incoming items' : clientShare.phase === 'live' ?
+  const state = clientShare.phase === 'live' ?
     ['Text','File'].map(key => (key === 'Text' ? 'Clipboard' : 'Files') + ' · ' + sharingDirection(clientShare.grants,key)).join('\n') :
     clientShare.phase === 'joining' ? 'Connecting…' : 'Sharing off';
   return 'Clipboard & Files · Harbor\n' + state;
 }
-// ⌘C and ⌘V in the sample editor stay on the remote Mac. Only a confirmed offer crosses Macs.
+// Only a new user copy enters this path. Applying a synced change never triggers another copy.
+function copyInSample(remote, text, protectedItem = false) {
+  const from = remote ? 'remoteText' : 'localText';
+  const to = remote ? 'localText' : 'remoteText';
+  const granted = clientShare.grants[remote ? 'receiveText' : 'sendText'];
+  const eligible = !protectedItem && text && new TextEncoder().encode(text).length <= 32768;
+  clientShare[from] = protectedItem ? '' : text;
+  if (granted && eligible) clientShare[to] = text;
+  if (granted) {
+    clientShare.lastCopy = eligible ? (remote ? 'Last copy · Harbor → This Mac' : 'Last copy · This Mac → Harbor') :
+      protectedItem ? 'Protected text skipped' : text ? 'Text over 32 KiB skipped' : 'Empty clipboard skipped';
+    const status = $('#lastCopy',pop);
+    if (status) {
+      status.textContent = clientShare.lastCopy;
+      status.hidden = false;
+    }
+  }
+  displaySampleClipboards();
+}
 function remoteShortcut(source, paste) {
   if (paste) {
     source.textContent = clientShare.remoteText;
     selectLine(selectedLine);
-  } else clientShare.remoteText = source.textContent;
-  notice(paste ? 'Pasted on Harbor' : 'Copied on Harbor');
+  } else copyInSample(true,source.textContent);
+}
+
+// These two readouts live below the mock window. They only ever contain sample data.
+function displaySampleClipboards() {
+  $('#macSample').textContent = clientShare.localText || 'Empty';
+  $('#hostSample').textContent = clientShare.remoteText || 'Empty';
+}
+function simulateSharing() {
+  const {grants,files} = clientShare;
+  const board = (name,id,action) => `<div class="sample-board"><b>${name}</b>
+    <output aria-label="${name} sample clipboard" id="${id}"></output>
+    ${button('Copy sample',action,'btn',`aria-label="Copy sample on ${name}"`)}</div>`;
+  $('#simulator').innerHTML = board('This Mac','macSample','sampleMacCopy') + board('Harbor','hostSample','sampleHostCopy') +
+    (grants.receiveFile ? button('File from Harbor','sampleHostFile','btn',fileBusy(files.incoming) ? 'disabled' : '') : '');
+  displaySampleClipboards();
 }
 
 function permissionPanel() {
   const {requested, phase} = clientShare;
   return `<p>Choose what this Mac can share with Harbor.</p>
     <div class="client-grants">${sharingPermissions('Harbor', requested)}</div>
-    ${phase === 'retry' ? '<p class="share-error" role="alert">Couldn’t reach sharing on Harbor. Check the connection and try again. Your desktop is still connected.</p>' :
-      '<p>Both Macs must allow each direction. You’ll review each item before sending or receiving it.</p>'}
+    <p>${automaticSharingNote}</p>
+    ${phase === 'retry' ? '<p class="share-error" role="alert">Couldn’t reach sharing on Harbor. Check the connection and try again. Your desktop is still connected.</p>' : ''}
     <footer>${button(phase === 'retry' ? 'Try Again' : 'Allow for This Session','joinSharing','primary',
       Object.values(requested).some(Boolean) ? '' : 'disabled')}</footer>`;
 }
 function liveRow(key, label, symbol) {
-  const {grants,files} = clientShare;
+  const {grants,files,lastCopy} = clientShare;
   const status = sharingDirection(grants,key);
-  const sending = key === 'File' && fileBusy(files.outgoing);
-  return `<div class="share-row">${icon(symbol,20)}<div><b>${label}</b><small>${status}</small></div>
-    ${grants['send' + key] ? button('Send ' + key + '…','clientSend','btn',
-      `data-kind="${key}" ${sending ? 'disabled' : ''}`) : ''}</div>`;
+  const clipboard = key === 'Text';
+  const detail = clipboard ? `<small id="lastCopy" role="status" ${lastCopy ? '' : 'hidden'}>${lastCopy}</small>` :
+    grants.receiveFile ? `<small>Save to ${sharedFolder}</small>` : '';
+  const action = clipboard ? (clientCanSync() ? `<span class="automatic">${icon('circle',14)} Automatic</span>` : '') :
+    grants.sendFile ? button('Send File…','clientSendFile','btn',fileBusy(files.outgoing) ? 'disabled' : '') : '';
+  return `<div class="share-row">${icon(symbol,20)}<div><b>${label}</b><small>${status}</small>${detail}</div>${action}</div>`;
+}
+function clientCanSync() {
+  return clientShare.grants.sendText || clientShare.grants.receiveText;
 }
 function livePanel() {
-  const {requested, grants, offers, files, message} = clientShare;
+  const {requested, grants, files, message} = clientShare;
   const limited = shareKeys.some(key => requested[key] && !grants[key]);
-  const pending = [...offers].map(key =>
-    `<div class="share-row">${icon(key === 'Text' ? 'clipboard' : 'file',18)}
-      <div><b>${key === 'Text' ? 'Clipboard text' : sampleFiles.outgoing.name}</b><small>From Harbor</small></div>
-      ${button('Review…','clientReview','primary',`data-kind="${key}" aria-label="Review ${key.toLowerCase()} from Harbor"`)}</div>`).join('');
   const transfers = Object.entries(files).map(fileProgress).join('');
-  return `${pending ? `<div class="share-items inbox">${pending}</div>` : ''}
-    <div class="share-items">${liveRow('Text','Clipboard','clipboard')}${liveRow('File','Files','folder')}</div>
+  return `<div class="share-items">${liveRow('Text','Clipboard','clipboard')}${liveRow('File','Files','folder')}</div>
     ${transfers ? `<div class="share-items">${transfers}</div>` : ''}
     ${message ? `<p role="status">${message}</p>` : ''}
     ${limited ? '<p>Harbor allowed only some directions. Reconnect to change permissions.</p>' : ''}
@@ -106,13 +136,8 @@ function showSharing() {
   };
 }
 function refreshClient() {
-  const {offers, grants, files} = clientShare;
-  session.classList.toggle('has-offer', offers.size > 0);
-  handle.setAttribute('aria-label', offers.size ? 'Show session controls. Incoming sharing request' : 'Show session controls');
   updateTools();
-  const simulate = key => grants['receive' + key] ? button('Offer ' + key,'simulateOffer','btn',
-    `data-kind="${key}" ${offers.has(key) || (key === 'File' && files.incoming && files.incoming.status !== 'done') ? 'disabled' : ''}`) : '';
-  $('#simulator').innerHTML = clientCan('receive') ? 'Harbor ' + simulate('Text') + simulate('File') : '';
+  simulateSharing();
   if (panel === 'clipboard') showSharing();
 }
 function applyClientGrants(hostGrants) {
@@ -162,103 +187,74 @@ sheet.addEventListener('close', () => {
   command('clipboard').focus({preventScroll:true});
 });
 
-function offerToClient(kind) {
-  if (!clientShare.grants['receive' + kind]) return;
-  if (kind === 'Text') clientShare.offeredText = clientShare.remoteText;
-  clientShare.offers.add(kind);
-  refreshClient();
-  if (!panel) notice('Harbor offered ' + (kind === 'Text' ? 'text' : 'a file') + '. Open Clipboard & Files to review.');
-}
-function clientText(incoming) {
-  const text = incoming ? clientShare.offeredText : clientShare.localText;
-  if (!text) {
-    clientShare.message = 'No shareable text. Copy plain text up to 32 KiB and try again.';
-    refreshClient();
-    return;
-  }
-  openClientSheet();
-  reviewText('Harbor', incoming, text, () => {
-    if (incoming) clientShare.localText = text;
-    else clientShare.remoteText = text; // The simulated host accepts this offer.
-    clientShare.message = incoming ? 'Copied text from Harbor.' : 'Text sent to Harbor.';
-  });
-}
-function clientFile(incoming) {
-  const file = incoming ? {...sampleFiles.outgoing, folder:'Downloads'} : sampleFiles.incoming;
-  const conflict = incoming && clientShare.files.incoming?.status === 'collision' ? clientShare.files.incoming : null;
-  if (conflict) delete clientShare.files.incoming;
-  openClientSheet();
-  reviewFile('Harbor', incoming, file, transfer => {
-    if (conflict && conflict.folder === transfer.folder) clientShare.files.incoming = conflict;
-    else beginClientFile(transfer);
-  });
-}
 function fileBusy(file) {
-  return file?.status === 'moving' || file?.status === 'waiting';
+  return file?.status === 'moving';
 }
 function fileProgress([flow,file]) {
   const {name,size,folder,incoming,status,percent} = file;
-  const detail = {
-    waiting:'Waiting for Harbor to accept…',
-    moving:(incoming ? 'Receiving' : 'Sending') + ' · ' + size,
-    collision:'Already in ' + folder,
-    done:incoming ? 'Saved to ' + folder : 'Sent to Harbor'
-  }[status];
-  const progress = status === 'moving' ? `<progress aria-label="${detail}" max="100" value="${percent}"></progress>` : '';
-  const action = status === 'collision' ? button('Choose Folder…','clientFolder','btn') : '';
+  const detail = fileBusy(file) ? (incoming ? 'Receiving' : 'Sending') + ' · ' + size :
+    incoming ? 'Saved to ' + folder : 'Sent to Harbor';
+  const progress = fileBusy(file) ? `<progress aria-label="${detail}" max="100" value="${percent}"></progress>` : '';
   const cancel = status === 'done' ? tool('close','Dismiss','clientCancelFile') :
     button('Cancel','clientCancelFile','link',`aria-label="Cancel transfer of ${name}"`);
   return `<div class="share-row transfer ${status}" data-flow="${flow}" role="status">
-    ${icon(status === 'collision' ? 'alert' : status === 'done' ? 'circle' : 'file',18)}
-    <div><b>${name}</b><small>${detail}</small>${progress}</div>${action}${cancel}</div>`;
+    ${icon(status === 'done' ? 'circle' : 'file',18)}
+    <div><b>${name}</b><small>${detail}</small>${progress}</div>${cancel}</div>`;
 }
-function beginClientFile(transfer, percent = 0, status = transfer.incoming ? 'moving' : 'waiting') {
+function completeClientFile(file) {
+  file.status = 'done';
+  if (!file.incoming) return;
+  const saved = availableFileName(file.name, clientShare.savedNames);
+  if (saved !== file.name) clientShare.message = 'Both copies kept. The original file is unchanged.';
+  clientShare.savedNames.add(saved);
+  file.name = saved;
+}
+function beginClientFile(transfer, percent = 0) {
   const flow = transfer.incoming ? 'incoming' : 'outgoing';
-  if (fileBusy(clientShare.files[flow])) return;
-  const file = {...transfer, percent, status};
+  if (!clientShare.grants[transfer.incoming ? 'receiveFile' : 'sendFile'] || fileBusy(clientShare.files[flow])) return;
+  const file = {...transfer, percent, status:'moving'};
   clientShare.files[flow] = file;
+  clientShare.message = '';
+  if (percent >= 100) completeClientFile(file);
   refreshClient();
   if (params.has('capture') || !fileBusy(file)) return;
-  const start = performance.now() + (status === 'waiting' ? 900 : 0);
+  const start = performance.now();
   file.timer = setInterval(() => {
-    const elapsed = performance.now() - start;
-    if (elapsed < 0) return;
-    file.percent = Math.min(100, percent + Math.floor(elapsed / 50));
+    file.percent = Math.min(100, percent + Math.floor((performance.now() - start) / 50));
     if (file.percent >= 100) {
       clearInterval(file.timer);
-      file.status = 'done';
+      completeClientFile(file);
       refreshClient();
       if (!panel) notice(file.incoming ? 'Saved to ' + file.folder : 'File sent to Harbor');
       return;
-    }
-    if (file.status === 'waiting') {
-      file.status = 'moving';
-      refreshClient();
     }
     const meter = $(`[data-flow="${flow}"] progress`,pop);
     if (meter) meter.value = file.percent;
   }, 150);
 }
+function incomingSample() {
+  return {...sampleFiles.outgoing, folder:sharedFolder, incoming:true};
+}
 Object.assign(actions, {
-  simulateOffer: b => offerToClient(b.dataset.kind),
-  clientSend(b) {
-    const kind = b.dataset.kind;
-    if (!clientShare.grants['send' + kind]) return;
-    if (kind === 'Text') clientText(false);
-    else clientFile(false);
+  sampleMacCopy() {
+    const next = clientShare.localText === sampleText.incoming ? 'North ridge · 09:30' : sampleText.incoming;
+    copyInSample(false,next);
   },
-  clientReview(b) {
-    const kind = b.dataset.kind;
-    if (!clientShare.offers.delete(kind)) return;
-    if (kind === 'Text') clientText(true);
-    else clientFile(true);
+  sampleHostCopy() {
+    const next = clientShare.remoteText === sampleText.outgoing ? 'Summit trail · 6 km' : sampleText.outgoing;
+    copyInSample(true,next);
   },
-  clientFolder: () => clientFile(true),
+  sampleHostFile: () => beginClientFile(incomingSample()),
+  clientSendFile() {
+    if (!clientShare.grants.sendFile || fileBusy(clientShare.files.outgoing)) return;
+    openClientSheet();
+    chooseSharedFile('Harbor',sampleFiles.incoming,file => beginClientFile(file));
+  },
   clientCancelFile(b) {
     const flow = b.closest('[data-flow]').dataset.flow;
     const file = clientShare.files[flow];
     clearInterval(file.timer);
-    if (file.status !== 'done') clientShare.message = 'Transfer cancelled. No file was saved.';
+    clientShare.message = fileBusy(file) ? 'Transfer cancelled. No file was saved.' : '';
     delete clientShare.files[flow];
     refreshClient();
   }
@@ -279,24 +275,23 @@ function previewSharing(scene) {
   }
   refreshClient();
   showSharing();
-  const incoming = {...sampleFiles.outgoing, folder:'Downloads', incoming:true};
-  const outgoing = {...sampleFiles.incoming, incoming:false};
   switch (scene) {
-  case 'sharing-inbox':
-    offerToClient('Text');
-    offerToClient('File');
-    break;
-  case 'sharing-send': clientText(false); break;
-  case 'sharing-copy': clientShare.offeredText = clientShare.remoteText; clientText(true); break;
-  case 'sharing-file': clientFile(false); break;
-  case 'sharing-receive': clientFile(true); break;
+  case 'sharing-send': actions.sampleMacCopy(); break;
+  case 'sharing-copy': actions.sampleHostCopy(); break;
+  case 'sharing-file': actions.clientSendFile(); break;
+  case 'sharing-inbox': beginClientFile(incomingSample(),42); break;
+  case 'sharing-receive': beginClientFile(incomingSample(),100); break;
   case 'sharing-stop': actions.clientStop(); break;
-  case 'sharing-collision': beginClientFile(incoming,0,'collision'); break;
-  case 'sharing-empty': clientShare.localText = ''; clientText(false); break;
+  case 'sharing-collision':
+    clientShare.savedNames.add(sampleFiles.outgoing.name);
+    beginClientFile(incomingSample(),100);
+    break;
+  case 'sharing-empty': copyInSample(false,''); break;
+  case 'sharing-protected': copyInSample(false,'',true); break;
   case 'sharing-progress': case 'sharing-saved': {
-    const status = scene === 'sharing-saved' ? 'done' : 'moving';
-    beginClientFile(incoming,62,status);
-    beginClientFile(outgoing,31,status);
+    const done = scene === 'sharing-saved';
+    beginClientFile(incomingSample(),done ? 100 : 62);
+    beginClientFile({...sampleFiles.incoming, incoming:false},done ? 100 : 31);
     break;
   }
   }
