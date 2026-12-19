@@ -61,6 +61,7 @@ service starts as part of this milestone.
 - [x] Bound file data awaiting receiver confirmation and repeat the clipboard latency checks under load on loopback.
 - [x] Pause real staging writes and final flush during a live transfer. Verify clipboard, input, video and the opposite transfer continue before releasing the disk worker.
 - [x] Revoke the active controller during a blocked reservation and a final flush. Verify input is released before storage resumes and no late file is published.
+- [x] Cancel a blocked reservation, write or flush and offer a replacement to the same destination. Check both clipboard directions and the opposite file transfer while the original worker waits.
 - [x] Check clipboard, simultaneous file transfers and recorded input while the real client decodes moving 4K HEVC on loopback.
 - [x] Revoke a controller while both peers write files. Verify cleanup, input release, removal of trust and rejection of stale clipboard actions.
 - [x] Resume a live stream with a new codec and narrower permissions. Verify that only the freshly negotiated clipboard direction works.

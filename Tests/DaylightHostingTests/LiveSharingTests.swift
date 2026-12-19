@@ -48,8 +48,12 @@ final class LiveSharingTests: XCTestCase {
         try await exchange(ending: .sleep, exercise: .slowStorage)
     }
 
+    func testCancelledStorageCannotPublishOverANewOffer() async throws {
+        try await exchange(ending: .sleep, exercise: .replaceCancelled)
+    }
+
     private enum Ending { case sleep, interfaceLoss, revocation(StoragePause.Stage?) }
-    private enum Exercise { case ordinary, expiry, fileConflicts, slowStorage }
+    private enum Exercise { case ordinary, expiry, fileConflicts, slowStorage, replaceCancelled }
 
     private func exchange(ending: Ending, codec: HostVideoCodec = .h264, exercise: Exercise = .ordinary) async throws {
         try await withLoopbackDiagnostics {
@@ -174,6 +178,10 @@ final class LiveSharingTests: XCTestCase {
             XCTAssertGreaterThan(try XCTUnwrap(decoder.latest?.number), before)
         case .slowStorage:
             try await checkSlowStorage(a, b, recorder, decoder)
+        case .replaceCancelled:
+            try await checkReplacement(a, b, during: .reservation)
+            try await checkReplacement(b, a, during: .append)
+            try await checkReplacement(a, b, during: .flush)
         }
         if exercise != .ordinary {
             XCTAssertEqual(host.status, .inSession)

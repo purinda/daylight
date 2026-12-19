@@ -779,3 +779,18 @@ in each configuration (22.37 and 22.42 seconds). The earlier transient
 connection failure did not recur. These tests cannot establish its
 cause. Next cancel and replace an incoming offer on a live channel
 while the old storage operation is still suspended.
+
+## 02:48 AEDT · Replace a cancelled file on the same live channel
+
+The receiving peer cancelled at reservation and during the first write.
+The sending peer cancelled during the final flush. Each time a distinct
+offer of equal length arrived for the same destination before the old
+worker resumed. Clipboard went both ways and a third file arrived in the
+opposite direction during the pause. The destination stayed absent until
+release. Only the replacement contents were published. The original
+source was intact and no staging entry remained.
+
+The test passed in both configurations and three more release runs.
+Three 4K HEVC load runs with 64 MiB each way took 348–355 ms. Recorded
+input p95 was at most 6.1 ms and clipboard p95 at most 2.1 ms. These
+loopback timings do not measure display-to-display latency.

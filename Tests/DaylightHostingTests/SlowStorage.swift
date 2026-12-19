@@ -57,6 +57,57 @@ private final class SlowStorage: SharedFileSink {
 }
 
 extension LiveSharingTests {
+    func checkReplacement(_ sender: SharingPeer, _ receiver: SharingPeer, during stage: StoragePause.Stage) async throws {
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: folder) }
+        let source = folder.appendingPathComponent("original.bin")
+        let replacement = folder.appendingPathComponent("replacement.bin")
+        let target = folder.appendingPathComponent("target.bin")
+        let old = Data(repeating: 0x11, count: 1024 * 1024 + 17)
+        let new = Data(repeating: 0x22, count: old.count)
+        try old.write(to: source)
+        try new.write(to: replacement)
+        let sent = try await sender.session.offer(source)
+        let incoming = try await receiver.inbox.takeOffer(for: sent, source: source, size: old.count)
+        let pause = StoragePause()
+        defer { pause.release() }
+        let first = Task {
+            try await receiver.session.accept(incoming) { size in
+                try SlowStorage(url: target, size: size, stage: stage, pause: pause)
+            }
+        }
+        try await pause.waitUntilBlocked()
+        if stage == .flush { try sender.session.cancel(sent) }
+        else { try receiver.session.cancel(incoming) }
+        try await sender.inbox.take(.cancelled(sent))
+        // The same destination can be selected again while its previous
+        // staging file is busy. The new offer must keep its own identity.
+        let fresh = try await sender.session.offer(replacement)
+        let next = try await receiver.inbox.takeOffer(for: fresh, source: replacement, size: new.count)
+        XCTAssertNotEqual(incoming, next)
+        let second = Task { try await receiver.session.accept(next, at: target) }
+        _ = try await sender.copy(to: receiver, sequence: 1)
+        _ = try await receiver.copy(to: sender, sequence: 2)
+        try await receiver.transfer(Data([3, 4, 5]), to: sender)
+        XCTAssertFalse(manager.fileExists(atPath: target.path))
+        pause.release()
+        if stage == .reservation {
+            do {
+                try await first.value
+                XCTFail("Accepted a cancelled reservation")
+            } catch { XCTAssertEqual(error as? SharingFailure, .inactive) }
+        } else { try await first.value }
+        try await receiver.inbox.take(.cancelled(incoming))
+        try await second.value
+        try await receiver.inbox.take(.received(next))
+        try await sender.inbox.take(.sent(fresh))
+        XCTAssertTrue(try Data(contentsOf: target) == new)
+        XCTAssertTrue(try Data(contentsOf: source) == old)
+        XCTAssertEqual(try manager.contentsOfDirectory(atPath: folder.path).count, 3)
+    }
+
     func checkRevocation(_ host: SharingPeer, _ client: SharingPeer, _ input: RecordingInput,
                          during stage: StoragePause.Stage, revoke: @escaping @Sendable () throws -> Void) async throws {
         let manager = FileManager.default
