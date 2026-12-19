@@ -701,3 +701,19 @@ Next exercise source changes between offer and acceptance and a late
 destination collision in the live file exchange. The file adapter tests
 cover these failures individually. Confirm the other direction, clipboard
 and streaming survive and a new offer can complete on the same channel.
+
+## 02:29 AEDT · Live file conflicts
+
+The live test changes an offered host file before the client accepts
+it. In the opposite direction the test creates a competing local entry
+after observing a nonempty staging file during a 16 MiB transfer. Each
+side received cancellation. Local edits survived, the staging file was
+removed, clipboard worked both ways and the opposite offer completed.
+A new offer then published the correct bytes on the same connection.
+Video and recorded input continued. These tests use private fixtures.
+
+The existing implementation handled both cases. All 18 focused tests
+passed in debug and release with four additional release repetitions.
+Next exercise clipboard delivery during a deliberately delayed disk
+write. The current receiver stops reading every frame on its TLS channel
+until each file write completes.

@@ -29,12 +29,17 @@ final class LiveSharingTests: XCTestCase {
     }
 
     func testIdleFileOfferExpiresWithoutClosingClipboardOrOppositeTransfer() async throws {
-        try await exchange(ending: .sleep, expireOffers: true)
+        try await exchange(ending: .sleep, exercise: .expiry)
+    }
+
+    func testChangedSourceAndLateDestinationCollisionAllowFreshOffers() async throws {
+        try await exchange(ending: .sleep, exercise: .fileConflicts)
     }
 
     private enum Ending { case sleep, interfaceLoss, revocation }
+    private enum Exercise { case ordinary, expiry, fileConflicts }
 
-    private func exchange(ending: Ending, codec: HostVideoCodec = .h264, expireOffers: Bool = false) async throws {
+    private func exchange(ending: Ending, codec: HostVideoCodec = .h264, exercise: Exercise = .ordinary) async throws {
         let workspace = NotificationCenter()
         let clock = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
         let host = try XCTUnwrap(EmbeddedHost(workspace: workspace, now: { clock.withLock { $0 } }))
@@ -138,10 +143,19 @@ final class LiveSharingTests: XCTestCase {
         XCTAssertGreaterThan(try XCTUnwrap(decoder.latest?.number), first)
         let a = LoadPeer(session: local, inbox: localInbox, board: isolated)
         let b = LoadPeer(session: remote, inbox: remoteInbox, board: second)
-        if expireOffers {
+        switch exercise {
+        case .ordinary: break
+        case .expiry:
             try await checkUnansweredOffers(a, b) { elapsed in
                 clock.withLock { $0 = $0.advanced(by: elapsed) }
             }
+        case .fileConflicts:
+            let before = try XCTUnwrap(decoder.latest?.number)
+            try await checkFileConflict(sender: a, receiver: b, changeSource: true)
+            try await checkFileConflict(sender: b, receiver: a, changeSource: false)
+            XCTAssertGreaterThan(try XCTUnwrap(decoder.latest?.number), before)
+        }
+        if exercise != .ordinary {
             XCTAssertEqual(host.status, .inSession)
             try await recorder.exercise()
         }
@@ -181,6 +195,67 @@ final class LiveSharingTests: XCTestCase {
             XCTAssertThrowsError(try peer.session.applyClipboard(delivery, to: peer.board, ifUnchanged: before))
             XCTAssertEqual(peer.board.changeCount, before)
         }
+    }
+
+    private func checkFileConflict(sender: LoadPeer, receiver: LoadPeer, changeSource: Bool) async throws {
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: folder) }
+        let source = folder.appendingPathComponent("source.bin")
+        let destination = folder.appendingPathComponent("destination.bin")
+        let opposite = folder.appendingPathComponent("opposite.bin")
+        let oppositeTarget = folder.appendingPathComponent("returned.bin")
+        let bytes = changeSource ? 256 * 1024 : 16 * 1024 * 1024
+        let other = Data(repeating: 0x53, count: 256 * 1024 + 1)
+        let edit = Data("local edit".utf8)
+        try Data(repeating: 0x42, count: bytes).write(to: source)
+        try other.write(to: opposite)
+        let out = try await sender.session.offer(source)
+        let incoming = try await receiver.inbox.takeOffer(for: out, source: source, size: bytes)
+        let back = try await receiver.session.offer(opposite)
+        let returning = try await sender.inbox.takeOffer(for: back, source: opposite, size: other.count)
+
+        if changeSource { try edit.write(to: source) }
+        try await receiver.session.accept(incoming, at: destination)
+        if !changeSource {
+            // Wait for a real write in the private staging file, then create
+            // the competing entry without replacing anything at that path.
+            let limit = ContinuousClock.now + .seconds(3)
+            func writing() throws -> Bool {
+                let files = try manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])
+                return try files.contains {
+                    guard $0.pathExtension == "partial" else { return false }
+                    let size = try $0.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                    return size > 0 && size < bytes
+                }
+            }
+            while try !writing(), ContinuousClock.now < limit {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            guard try writing() else { return XCTFail("Did not observe the staged transfer") }
+            try edit.write(to: destination, options: .withoutOverwriting)
+        }
+        try await sender.inbox.take(.cancelled(out))
+        try await receiver.inbox.take(.cancelled(incoming))
+        XCTAssertTrue(try Data(contentsOf: changeSource ? source : destination) == edit)
+        let expected = changeSource ? [source, opposite] : [source, opposite, destination]
+        XCTAssertEqual(try Set(manager.contentsOfDirectory(atPath: folder.path)), Set(expected.map(\.lastPathComponent)))
+
+        _ = try await sender.copy(to: receiver, sequence: 1)
+        _ = try await receiver.copy(to: sender, sequence: 2)
+        try await sender.session.accept(returning, at: oppositeTarget)
+        try await sender.inbox.take(.received(returning))
+        try await receiver.inbox.take(.sent(back))
+        XCTAssertTrue(try Data(contentsOf: oppositeTarget) == other)
+
+        let retry = try await sender.session.offer(source)
+        let next = try await receiver.inbox.takeOffer(for: retry, source: source, size: changeSource ? edit.count : bytes)
+        let fresh = folder.appendingPathComponent("fresh.bin")
+        try await receiver.session.accept(next, at: fresh)
+        try await receiver.inbox.take(.received(next))
+        try await sender.inbox.take(.sent(retry))
+        XCTAssertTrue(manager.contentsEqual(atPath: source.path, andPath: fresh.path))
     }
 
     private func checkUnansweredOffers(_ host: LoadPeer, _ client: LoadPeer, advance: (Duration) -> Void) async throws {
