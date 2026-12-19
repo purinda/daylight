@@ -1,3 +1,4 @@
+import DaylightHosts
 import CryptoKit
 import Foundation
 import Network
@@ -79,6 +80,26 @@ final class RTSPTests: XCTestCase {
         let sdp = mutate("v=0\r\no=client\r\ns=Desktop\r\n" + attributes + "t=0 0\r\nm=video 49161  \r\n")
         let headers = [session, "Content-type: application/sdp", "Content-length: \(sdp.utf8.count)"]
         return try request(launch, 6, "ANNOUNCE streamid=control/13/0", headers: headers, body: sdp)
+    }
+
+    func testOnlyBoundAddressCanBeAdvertisedByTheHandshake() throws {
+        let local = try XCTUnwrap(DaylightIPv4("192.168.31.7"))
+        for target in ["rtspenc://192.168.31.7:49159", "rtsp://0.0.0.0:49159", "rtspenc://127.0.0.1:49159"] {
+            let launch = launch()
+            let host = try XCTUnwrap(RTSPHandshake(launch: launch, endpoints: endpoints, port: 49159,
+                                                    local: local) { _, _, _ in XCTFail("Unexpected PLAY") })
+            let initial = try request(launch, 1, "OPTIONS \(target)")
+            if target.contains("127.0.0.1") {
+                XCTAssertThrowsError(try host.respond(to: initial))
+                continue
+            }
+            _ = try Self.decrypt(host.respond(to: initial), 1, launch)
+            // The Host header still names loopback. It cannot change the SDP.
+            let describe = try request(launch, 2, "DESCRIBE \(target)", headers: ["Accept: application/sdp"])
+            let reply = try Self.decrypt(host.respond(to: describe), 2, launch)
+            XCTAssertTrue(reply.contains("o=Daylight 0 1 IN IP4 192.168.31.7\r\n"))
+            XCTAssertFalse(reply.contains("127.0.0.1"))
+        }
     }
 
     func testEncryptedNegotiationStartsMediaExactlyOnceAfterPlay() throws {

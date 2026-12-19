@@ -46,7 +46,7 @@ final class HostRuntime: @unchecked Sendable {
         let rtsp: RTSPListener?
         var authorization: Authorization?
         let sharing: SharingGate?
-        var streamPort: UInt16?
+        let network: HostNetwork
         var transport: HostedStream?
         var waitingForPlay = false
 
@@ -54,6 +54,7 @@ final class HostRuntime: @unchecked Sendable {
              streaming: Bool, host: OpaquePointer, sharingEnabled: Bool,
              handle: @escaping ControlListener.Handler) throws {
             self.generation = generation
+            self.network = network
             self.pairing = pairing
             sharing = sharingEnabled ? try SharingGate(queue: queue, network: network, host: host,
                                                         pairing: pairing, now: now) : nil
@@ -150,10 +151,10 @@ final class HostRuntime: @unchecked Sendable {
             try Task.checkCancellation()
             return try queue.sync {
                 guard service === run, daylight_host_start(handle) else { throw CancellationError() }
-                run.streamPort = streamPort
                 let id = run.pairing.id
                 let configured = withUnsafeBytes(of: id.uuid) { bytes in
-                    daylight_host_configure(handle, bytes.bindMemory(to: UInt8.self).baseAddress, name, securePort)
+                    daylight_host_configure(handle, bytes.bindMemory(to: UInt8.self).baseAddress,
+                                            name, run.network.local.number, securePort, streamPort ?? 0)
                 }
                 guard configured else { throw Failure.invalidConfiguration }
                 return LoopbackHost(id: id, port: port, securePort: securePort, streamPort: streamPort, approve: { [weak self] pin in
@@ -263,7 +264,7 @@ final class HostRuntime: @unchecked Sendable {
         let xml: String = try fingerprint.withUnsafeBufferPointer { bytes in
             guard let response = DLHostRespond(handle, peer == nil ? nil : bytes.baseAddress, path,
                 fields["appid"] ?? "", fields["mode"] ?? "", fields["rikey"] ?? "",
-                fields["rikeyid"] ?? "", service.streamPort ?? 0, &activation) else { throw Failure.unavailable }
+                fields["rikeyid"] ?? "", &activation) else { throw Failure.unavailable }
             defer { daylight_host_free_response(response) }
             return String(cString: response)
         }

@@ -1,3 +1,4 @@
+import DaylightHosts
 import CryptoKit
 import Foundation
 
@@ -21,11 +22,13 @@ final class RTSPListener: @unchecked Sendable {
         var handshake: RTSPHandshake?
     }
     private let queue: DispatchQueue
+    private let local: DaylightIPv4
     private let listener: LoopbackListener
     private let run = Run()
 
     init(queue: DispatchQueue, network: HostNetwork = .init()) throws {
         self.queue = queue
+        local = network.local
         listener = try LoopbackListener(queue: queue, network: network, channel: .rtsp,
                                         maximumBytes: RTSPRecord.limit) { [weak run] in
             guard let handshake = run?.handshake else { return nil }
@@ -50,7 +53,7 @@ final class RTSPListener: @unchecked Sendable {
         guard let port = listener.port else { return }
         // HostRuntime's launch deadline expires the handshake and its media
         // resources together if the client never reaches PLAY.
-        run.handshake = RTSPHandshake(launch: launch, endpoints: endpoints, port: port, play: play)
+        run.handshake = RTSPHandshake(launch: launch, endpoints: endpoints, port: port, local: local, play: play)
     }
 
     func reset() {

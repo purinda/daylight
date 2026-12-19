@@ -23,7 +23,9 @@ void daylight_host_stop(DLHost *host);
 void daylight_host_destroy(DLHost *host);
 
 // All arguments are borrowed for the call. ID is 16 UUID bytes in network order.
-bool daylight_host_configure(DLHost *host, const uint8_t *id, const char *name, uint16_t https_port);
+// IPv4 is a host-order integer (127.0.0.1 = 0x7f000001). RTSP port 0 disables launch.
+bool daylight_host_configure(DLHost *host, const uint8_t *id, const char *name,
+                             uint32_t local_ipv4, uint16_t https_port, uint16_t rtsp_port);
 
 // Only pass a SHA-256 fingerprint after the TLS adapter authenticated the
 // paired certificate. A null peer always represents an anonymous request.
@@ -34,7 +36,6 @@ typedef struct {
     const char *mode;
     const char *key;
     const char *key_id;
-    uint16_t loopback_rtsp_port;
 } DLControlRequest;
 
 // Only a successful launch or resume fills these fields. Keep in memory only.
@@ -51,9 +52,8 @@ bool daylight_host_revoke(DLHost *host, const uint8_t *peer);
 // Swift lends these strings for one call. Keep each pointer inside that scope.
 static inline char *DLHostRespond(DLHost *host, const uint8_t *peer, const char *path,
                                   const char *app_id, const char *mode, const char *key,
-                                  const char *key_id, uint16_t loopback_rtsp_port,
-                                  DLStreamLaunch *launch) {
-    DLControlRequest request = {peer, path, app_id, mode, key, key_id, loopback_rtsp_port};
+                                  const char *key_id, DLStreamLaunch *launch) {
+    DLControlRequest request = {peer, path, app_id, mode, key, key_id};
     return daylight_host_control(host, &request, launch);
 }
 

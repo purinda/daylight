@@ -1,3 +1,4 @@
+import DaylightHosts
 import Network
 
 /// A host run owns its listeners as a group. State callbacks and admission
@@ -7,6 +8,7 @@ struct HostNetwork: Sendable {
     typealias Bind = @Sendable (Channel, NWParameters) throws -> NWListener
 
     static let bind: Bind = { _, parameters in try NWListener(using: parameters) }
+    let local = DaylightIPv4.loopback
     private let make: Bind
     private let failed: @Sendable () -> Void
 
@@ -17,7 +19,7 @@ struct HostNetwork: Sendable {
 
     func listener(_ channel: Channel, tls: NWProtocolTLS.Options?) throws -> NWListener {
         let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
-        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(local.address), port: .any)
         return try make(channel, parameters)
     }
 

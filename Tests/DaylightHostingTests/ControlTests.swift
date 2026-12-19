@@ -1,3 +1,4 @@
+import CDaylightHost
 import Foundation
 import XCTest
 @testable import DaylightHosts
@@ -11,6 +12,29 @@ final class ControlTests: XCTestCase {
         let url = try XCTUnwrap(Bundle.module.url(forResource: name, withExtension: "xml",
                                                    subdirectory: "Fixtures"))
         return try Data(contentsOf: url)
+    }
+
+    func testAddressAndPortsCrossTheHostInterfaceInTheCorrectByteOrder() throws {
+        let handle = try XCTUnwrap(daylight_host_create())
+        defer { daylight_host_destroy(handle) }
+        XCTAssertTrue(daylight_host_start(handle))
+        let bytes = [UInt8](repeating: 1, count: 16)
+        let address = try XCTUnwrap(DaylightIPv4("192.168.31.7"))
+        XCTAssertFalse(daylight_host_configure(handle, bytes, "Studio", 0, 48001, 48002))
+        XCTAssertTrue(daylight_host_configure(handle, bytes, "Studio", address.number, 48001, 48002))
+        XCTAssertFalse(daylight_host_configure(handle, bytes, "Changed", 0x7f00_0001, 48003, 48004))
+        let fingerprint = [UInt8](repeating: 2, count: 32)
+        func fields(_ path: String) throws -> [String: String] {
+            var launch = DLStreamLaunch()
+            let result = try XCTUnwrap(DLHostRespond(handle, fingerprint, path, "1", "1280x720x60",
+                                                     String(repeating: "42", count: 16), "7", &launch))
+            defer { daylight_host_free_response(result) }
+            return try SunshineResponse(Data(String(cString: result).utf8)).fields
+        }
+        let info = try fields("/serverinfo")
+        XCTAssertEqual(info["LocalIP"], "192.168.31.7")
+        XCTAssertEqual(info["HttpsPort"], "48001")
+        XCTAssertEqual(try fields("/launch")["sessionUrl0"], "rtspenc://192.168.31.7:48002")
     }
 
     func testDiscoveryAndAnonymousPairingProbe() throws {

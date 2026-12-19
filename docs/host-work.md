@@ -257,3 +257,16 @@ listeners in turn and checks that the old authorization is unusable.
 Each restart uses the same isolated memory store. The focused release
 run passed all 25 tests, including actual encrypted video playback and
 two-way sharing. No system network settings changed.
+
+## 00:33 AEDT · Bound addresses in GameStream
+
+Rust now records the host address, HTTPS port and optional RTSP port once
+per start. Discovery, launch, resume, encrypted RTSP target checks and
+the SDP origin use that address. An incoming Host header cannot select
+a destination. The first address policy accepts canonical private IPv4
+literals and 127.0.0.1. Existing outbound Sunshine connections are unchanged.
+Private addresses in these tests are data only. All listeners still bind
+to loopback. The checks covered the numeric byte order from Swift through
+C to Rust, disabled RTSP and the client's encrypted placeholder target.
+Both builds passed 64 Rust and 21 focused Swift tests each. Formatting,
+Clippy and strict C checks passed.

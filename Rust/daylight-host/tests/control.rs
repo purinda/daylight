@@ -84,3 +84,32 @@ fn reject_unusable_identity_or_name_before_serving_xml() {
     }
     assert!(Metadata::new(HOST_ID, &"é".repeat(128), 47984).is_ok());
 }
+
+#[test]
+fn discovery_and_launch_use_only_the_configured_ipv4_address() {
+    let mut host = Host::default();
+    host.start().unwrap();
+    assert_eq!(metadata().rtsp_endpoint(), None);
+    for ip in ["10.1.2.3", "172.31.240.30", "192.168.30.44"] {
+        let info = Metadata::bound(HOST_ID, "Studio", ip.parse().unwrap(), 45323, 52000).unwrap();
+        let xml = info.server_info(&host, None).unwrap();
+        assert!(xml.contains(&format!("<LocalIP>{ip}</LocalIP>")));
+        assert_eq!(
+            info.rtsp_endpoint(),
+            Some(format!("{ip}:52000").parse().unwrap())
+        );
+    }
+    for ip in [
+        "0.0.0.0",
+        "127.0.0.2",
+        "169.254.4.1",
+        "172.32.1.1",
+        "224.0.0.1",
+        "255.255.255.255",
+    ] {
+        assert!(matches!(
+            Metadata::bound(HOST_ID, "Studio", ip.parse().unwrap(), 45323, 52000),
+            Err(ControlError::InvalidAddress)
+        ));
+    }
+}

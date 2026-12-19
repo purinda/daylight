@@ -3,6 +3,17 @@ import XCTest
 @testable import DaylightHosts
 
 final class HostEndpointTests: XCTestCase {
+    func testEmbeddedHostAcceptsOnlyCanonicalLoopbackAndPrivateIPv4Literals() throws {
+        for text in ["127.0.0.1", "10.1.2.3", "172.16.5.6", "172.31.8.9", "192.168.0.2"] {
+            XCTAssertEqual(try XCTUnwrap(DaylightIPv4(text)).literal, text)
+        }
+        for text in ["0.0.0.0", "127.1", "127.0.0.2", "10.03.0.1", "10.1.1.1%en0", "172.15.0.1",
+                     "172.32.0.1", "169.254.1.1", "192.169.0.1", "224.0.0.1", "255.255.255.255",
+                     "desktop.local", "::1", "::ffff:10.1.1.1", "10.1.0.1:47989"] {
+            XCTAssertNil(DaylightIPv4(text), text)
+        }
+    }
+
     func testManualAndBonjourAddressesNormalizeAndRoundTrip() throws {
         let cases = [
             (" Desktop.LOCAL.\n", "desktop.local", 47989, "desktop.local"),

@@ -6,7 +6,7 @@ use crate::{
     launch::{LaunchConfig, LaunchError},
 };
 use std::ffi::{CStr, CString, c_char};
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::Ipv4Addr;
 use std::ptr;
 
 #[derive(Default)]
@@ -69,7 +69,9 @@ pub unsafe extern "C" fn daylight_host_configure(
     host: *mut NativeHost,
     id: *const [u8; 16],
     name: *const c_char,
+    local_ipv4: u32,
     https_port: u16,
+    rtsp_port: u16,
 ) -> bool {
     // SAFETY: The caller supplies this handle and UUID for the call.
     let (Some(host), Some(id)) = (unsafe { host.as_mut() }, unsafe { id.as_ref() }) else {
@@ -82,7 +84,8 @@ pub unsafe extern "C" fn daylight_host_configure(
     let Ok(name) = unsafe { CStr::from_ptr(name) }.to_str() else {
         return false;
     };
-    host.metadata = Metadata::new(*id, name, https_port).ok();
+    host.metadata =
+        Metadata::bound(*id, name, Ipv4Addr::from(local_ipv4), https_port, rtsp_port).ok();
     host.metadata.is_some()
 }
 
@@ -94,7 +97,6 @@ pub struct ControlRequest {
     mode: *const c_char,
     key: *const c_char,
     key_id: *const c_char,
-    loopback_rtsp_port: u16,
 }
 
 fn error(code: u16) -> String {
@@ -124,10 +126,7 @@ impl NativeHost {
             "/applist" => return info.app_list(&self.core, Some(peer)).map_err(|_| 401u16),
             "/cancel" => self.core.cancel(peer),
             "/launch" | "/resume" => {
-                if request.loopback_rtsp_port == 0 {
-                    return Err(503);
-                }
-                let endpoint = SocketAddr::from((Ipv4Addr::LOCALHOST, request.loopback_rtsp_port));
+                let endpoint = info.rtsp_endpoint().ok_or(503u16)?;
                 let config = LaunchConfig::parse(
                     field(request.app_id)?,
                     field(request.mode)?,

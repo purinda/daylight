@@ -2,6 +2,8 @@
 //! a paired peer. The request's uniqueid parameter is never proof of pairing.
 
 use crate::{Host, PeerId, Status};
+use std::net::{Ipv4Addr, SocketAddr};
+use std::num::NonZeroU16;
 
 pub(crate) const DESKTOP_ID: u32 = 1;
 
@@ -10,6 +12,7 @@ pub enum ControlError {
     InvalidId,
     InvalidName,
     InvalidPort,
+    InvalidAddress,
     Stopped,
     Unauthorized,
 }
@@ -18,11 +21,28 @@ pub enum ControlError {
 pub struct Metadata {
     id: String,
     name_xml: String,
+    local_ip: Ipv4Addr,
     https_port: u16,
+    rtsp_port: Option<NonZeroU16>,
 }
 
 impl Metadata {
     pub fn new(id: [u8; 16], name: &str, https_port: u16) -> Result<Self, ControlError> {
+        Self::bound(id, name, Ipv4Addr::LOCALHOST, https_port, 0)
+    }
+
+    /// Snapshot the actual bound address and ports once at startup. Zero
+    /// disables RTSP. No request field can change where the client connects.
+    pub fn bound(
+        id: [u8; 16],
+        name: &str,
+        local_ip: Ipv4Addr,
+        https_port: u16,
+        rtsp_port: u16,
+    ) -> Result<Self, ControlError> {
+        if local_ip != Ipv4Addr::LOCALHOST && !local_ip.is_private() {
+            return Err(ControlError::InvalidAddress);
+        }
         if id == [0; 16] {
             return Err(ControlError::InvalidId);
         }
@@ -53,8 +73,15 @@ impl Metadata {
         Ok(Self {
             id,
             name_xml,
+            local_ip,
             https_port,
+            rtsp_port: NonZeroU16::new(rtsp_port),
         })
+    }
+
+    pub fn rtsp_endpoint(&self) -> Option<SocketAddr> {
+        self.rtsp_port
+            .map(|port| SocketAddr::from((self.local_ip, port.get())))
     }
 
     pub fn server_info(&self, host: &Host, peer: Option<PeerId>) -> Result<String, ControlError> {
@@ -69,6 +96,7 @@ impl Metadata {
             r#"<root status_code="200">
   <hostname>{}</hostname>
   <uniqueid>{}</uniqueid>
+  <LocalIP>{}</LocalIP>
   <HttpsPort>{}</HttpsPort>
   <PairStatus>{paired}</PairStatus>
   <appversion>7.1.431.-1</appversion>
@@ -77,7 +105,7 @@ impl Metadata {
   <state>{state}</state>
 </root>
 "#,
-            self.name_xml, self.id, self.https_port
+            self.name_xml, self.id, self.local_ip, self.https_port
         ))
     }
 

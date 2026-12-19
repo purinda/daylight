@@ -1,3 +1,4 @@
+import DaylightHosts
 import CryptoKit
 import Foundation
 
@@ -12,6 +13,7 @@ final class RTSPHandshake {
     private let launch: MediaLaunch
     private let endpoints: StreamEndpoints
     private let port: UInt16
+    private let local: DaylightIPv4
     private let play: (Int, Int, Int) -> Void
     private let token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
     private var step = Step.options
@@ -20,13 +22,14 @@ final class RTSPHandshake {
 
     var finished: Bool { step == .closed }
 
-    init?(launch: MediaLaunch, endpoints: StreamEndpoints, port: UInt16,
+    init?(launch: MediaLaunch, endpoints: StreamEndpoints, port: UInt16, local: DaylightIPv4 = .loopback,
           play: @escaping (Int, Int, Int) -> Void) {
         guard launch.key.count == 16, endpoints.valid, port != 0 else { return nil }
         self.key = SymmetricKey(data: launch.key)
         self.launch = launch
         self.endpoints = endpoints
         self.port = port
+        self.local = local
         self.play = play
     }
 
@@ -50,7 +53,7 @@ final class RTSPHandshake {
             // The client sets a placeholder target at lower audio bitrates.
             // Even that request arrives inside an authenticated RTSP record.
             guard request.method == "OPTIONS",
-                  ["rtspenc://127.0.0.1:\(port)", "rtsp://0.0.0.0:\(port)"].contains(request.target)
+                  ["rtspenc://\(local.literal):\(port)", "rtsp://0.0.0.0:\(port)"].contains(request.target)
             else { throw RTSPFailure.request }
             target = request.target
             headers.append("Public: OPTIONS, DESCRIBE, SETUP, ANNOUNCE, PLAY")
@@ -59,7 +62,7 @@ final class RTSPHandshake {
             guard request.method == "DESCRIBE", request.target == target,
                   request.headers["accept"] == "application/sdp" else { throw RTSPFailure.request }
             body = [
-                "v=0", "o=Daylight 0 1 IN IP4 127.0.0.1", "s=Desktop", "t=0 0",
+                "v=0", "o=Daylight 0 1 IN IP4 \(local.literal)", "s=Desktop", "t=0 0",
                 "a=x-ss-general.featureFlags:0",
                 "a=x-ss-general.encryptionSupported:7", "a=x-ss-general.encryptionRequested:7",
                 "m=video \(endpoints.video) RTP/AVP 96", "a=rtpmap:96 H264/90000",
