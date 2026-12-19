@@ -27,6 +27,10 @@ struct HostDesktop: Sendable {
 
     // The datagram boundary sees sealed packets only. Exercising loss here
     // leaves encoding, sequencing, parity and the client's decoder intact.
+    var pollControl: @Sendable (OpaquePointer, UnsafeMutableBufferPointer<UInt8>) -> Int32 = { sockets, buffer in
+        dl_media_poll(sockets, buffer.baseAddress, buffer.count)
+    }
+
     var sendVideo: @Sendable (OpaquePointer, Data, UInt32) -> Bool = { sockets, bytes, _ in
         bytes.withUnsafeBytes {
             dl_media_send(sockets, true, $0.bindMemory(to: UInt8.self).baseAddress, $0.count)

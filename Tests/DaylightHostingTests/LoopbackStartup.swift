@@ -47,6 +47,90 @@ private struct PendingDisplay: Sendable {
 }
 
 extension LoopbackStreamTests {
+    func testControlSilenceExpiresFromTheLastRecordDuringSlowCaptureStartup() async throws {
+        struct Control {
+            var last: ContinuousClock.Instant?
+            var withholding = false
+            var dropped = 0
+        }
+        let control = OSAllocatedUnfairLock(initialState: Control())
+        let display = PendingDisplay()
+        var desktop = display.desktop
+        let poll = desktop.pollControl
+        desktop.pollControl = { sockets, buffer in
+            // Keep servicing ENet and UDP probes. Withhold only the sealed
+            // records after the controller's last known application traffic.
+            let count = poll(sockets, buffer)
+            guard count > 0 else { return count }
+            return control.withLock {
+                if $0.withholding {
+                    $0.dropped += 1
+                    return 0
+                }
+                $0.last = .now
+                return count
+            }
+        }
+        let (host, run, endpoint, client, der) = try await pairedHost(sharing: true)
+        defer { host.stop() }
+        let all: SharingPermissions = [.sendText, .receiveText, .sendFiles, .receiveFiles]
+        try run.authorize(der, desktop, all)
+        let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                                    height: 720, fps: 60, bitrateKbps: 15_000)
+        let stream = LoopbackAudio.stream()
+        let termination = LoopbackTermination()
+        let decoder = VideoDecoder()
+        defer { stream.stop(); decoder.shutdown() }
+        try await stream.startLoopback(launch, termination: termination) { decoder.submit($0, codec: $1) }
+        let limit = ContinuousClock.now + .seconds(3)
+        while display.state.withLock({ $0.completion == nil }), ContinuousClock.now < limit {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let capture = try XCTUnwrap(display.state.withLock { $0.source })
+        let complete = try XCTUnwrap(display.state.withLock { $0.completion })
+        capture.receive(try CaptureSamples.video(.complete, width: launch.width, height: launch.height), type: .screen)
+
+        // Separate the authenticated start, last control record and first
+        // picture so we can identify which one set the ten-second deadline.
+        try await Task.sleep(for: .seconds(3))
+        let sent = ContinuousClock.now
+        XCTAssertTrue(RemoteEvent.key(RemoteKey(0x41), down: true, modifiers: 0).send())
+        while control.withLock({ ($0.last ?? sent) <= sent }), ContinuousClock.now < sent + .seconds(1) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let last = try XCTUnwrap(control.withLock { $0.withholding = true; return $0.last })
+        XCTAssertGreaterThan(last, sent)
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertEqual(display.state.withLock { $0.inputDevices }, 0)
+        complete(nil)
+        let first = ContinuousClock.now + .seconds(2)
+        while decoder.latest == nil, ContinuousClock.now < first {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let picture = try XCTUnwrap(decoder.latest?.number)
+        let ticket = try await client.sharingInvitation(for: XCTUnwrap(launch.sharingRequest))
+        let remote = try await SharingSession.connect(ticket, grants: all)
+        defer { remote.stop() }
+        let local = try XCTUnwrap(run.sharing())
+        try await SharingPeer.exchangeTextAndFiles(local, remote)
+        XCTAssertTrue(RemoteEvent.key(RemoteKey(0x42), down: true, modifiers: 0).send())
+        while host.status == .inSession, ContinuousClock.now < last + .seconds(13) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let elapsed = last.duration(to: .now)
+        XCTAssertGreaterThanOrEqual(elapsed, .seconds(9.5))
+        XCTAssertLessThan(elapsed, .seconds(11))
+        XCTAssertEqual(host.status, .available)
+        try await termination.expect()
+        XCTAssertGreaterThan(control.withLock { $0.dropped }, 0)
+        XCTAssertGreaterThan(try XCTUnwrap(decoder.latest?.number), picture + 10)
+        XCTAssertEqual(display.input.count, 0)
+        XCTAssertEqual(display.input.releases, 1)
+        XCTAssertTrue(local.permissions.isEmpty)
+        XCTAssertNil(run.sharing())
+        XCTAssertEqual(run.pairedCertificates(), [der])
+    }
+
     func testClientDisconnectDuringCaptureStartRejectsLateSuccessOnNextStream() async throws {
         try await checkInterruptedStart(.disconnect)
     }

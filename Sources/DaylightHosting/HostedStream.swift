@@ -27,10 +27,12 @@ final class HostedStream: @unchecked Sendable {
     private var controlBuffer = [UInt8](repeating: 0, count: 16 * 1024)
     private static let timeout = DispatchTimeInterval.seconds(10)
     private var controlDeadline = DispatchTime.now()
-    /// Starts with the first complete keyframe. Control traffic cannot
-    /// keep a stalled video sender, input device or sharing session alive.
-    private var pictureDeadline: DispatchTime?
+    // The authenticated start arms the first-picture deadline. Valid
+    // control records and complete pictures then renew separate clocks.
+    private var pictureDeadline = DispatchTime.distantFuture
+    private var expiry: DispatchTime { min(controlDeadline, pictureDeadline) }
     private var authenticated = false
+    private var hasSentKeyframe = false
     private var forceIDR = true
     private var lastVideoTick: UInt64?
     private var preparingVideo = false
@@ -177,8 +179,7 @@ final class HostedStream: @unchecked Sendable {
     private func poll(width: Int, height: Int, fps: Int) {
         guard let sockets, let cipher else { return }
         let now = DispatchTime.now()
-        guard now < controlDeadline else { return finish() }
-        if let pictureDeadline, now >= pictureDeadline { return finish() }
+        guard now < expiry else { return finish() }
         // Held keys and drags can outlive the last input packet. Use the
         // existing media clock to withdraw a lost grant even while idle.
         if let input, now >= nextInputCheck {
@@ -189,21 +190,20 @@ final class HostedStream: @unchecked Sendable {
             }
         }
         for _ in 0..<32 {
-            let count = dl_media_poll(sockets, &controlBuffer, controlBuffer.count)
-            if count < 0 { return finish() }
+            let count = controlBuffer.withUnsafeMutableBufferPointer { desktop.pollControl(sockets, $0) }
+            guard count >= 0, count <= controlBuffer.count else { return finish() }
             if count == 0 { break }
             guard let message = try? cipher.control(Data(controlBuffer.prefix(Int(count)))) else { continue }
             if message.type == 0x0302 { forceIDR = true }
             if message.type == 0x0307, message.payload == Data([0]), !authenticated {
                 authenticated = true
-                controlDeadline = now + Self.timeout
+                pictureDeadline = now + Self.timeout
             }
-            // The controller must have a picture before it can interact.
-            if pictureDeadline != nil {
-                if message.type == 0x0206, source?.hasVideo == true {
-                    input?.receive(message.payload)
-                }
-                controlDeadline = now + Self.timeout
+            guard authenticated else { continue }
+            controlDeadline = now + Self.timeout
+            // Control during capture startup proves liveness only.
+            if hasSentKeyframe, message.type == 0x0206, source?.hasVideo == true {
+                input?.receive(message.payload)
             }
         }
         guard authenticated, dl_media_ready(sockets, false), dl_media_ready(sockets, true) else { return }
@@ -271,6 +271,7 @@ final class HostedStream: @unchecked Sendable {
 
     private func sendFrame(_ bytes: Data, keyframe: Bool, timestamp: UInt32, width: Int, height: Int) {
         guard let packetizer, source?.hasVideo == true else { return }
+        guard DispatchTime.now() < expiry else { return finish() }
         let context = Unmanaged.passUnretained(self).toOpaque()
         let sent = bytes.withUnsafeBytes { raw in
             dl_video_packetize(packetizer, raw.bindMemory(to: UInt8.self).baseAddress,
@@ -281,14 +282,19 @@ final class HostedStream: @unchecked Sendable {
             }
         }
         guard sent else { forceIDR = true; return }
-        if pictureDeadline == nil {
+        // A queued callback or slow send cannot revive an expired run
+        // before the next media poll checks the clocks.
+        let now = DispatchTime.now()
+        guard now < expiry else { return finish() }
+        if !hasSentKeyframe {
             guard keyframe else { return }
+            hasSentKeyframe = true
             // The encoder checks every submitted surface against this mode.
             input = desktop.input?(width, height)
             connected?()
             connected = nil
         }
-        pictureDeadline = .now() + Self.timeout
+        pictureDeadline = now + Self.timeout
     }
 
     private func sendPacket(_ packet: UnsafeRawBufferPointer, frame: UInt32) -> Bool {

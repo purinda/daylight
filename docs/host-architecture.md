@@ -424,13 +424,23 @@ and the ten-second deadline each stop the capture once and clear both
 queues. The tests deliver old callbacks while the next authorized stream
 is sharing text and files in both directions.
 
-After the first keyframe the host checks two independent ten-second
-deadlines. Authenticated control messages renew one. Sending every
-datagram of a picture successfully renews the other. Either expiry ends
+The authenticated start arms two independent ten-second deadlines.
+Valid controller messages renew control liveness during capture startup
+and playback. They cannot extend startup or submit input before
+the first complete keyframe. Sending every datagram of a picture
+successfully renews the video deadline only. The first keyframe never
+resets the age of the last controller message. Either expiry ends
 capture, releases input and closes both sharing directions. Pairing
 survives, but another launch requires fresh local authorization. This
 bounds stalls with no local video output. It cannot distinguish a repeated
 surface from an idle desktop or confirm presentation on the receiver.
+
+The [control silence test](../Tests/DaylightHostingTests/LoopbackStartup.swift)
+holds capture, then stops forwarding encrypted controller records while
+still servicing ENet and UDP. It releases capture two seconds later.
+Video, clipboard and file transfers cannot keep the session alive after
+ten seconds of silence. The recording device sees no key pressed during
+setup or through the interruption.
 
 Audio is an independent grant. ScreenCaptureKit excludes Daylight’s audio
 and never requests the microphone. The adapter bounds stereo PCM buffering

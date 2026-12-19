@@ -98,6 +98,7 @@ service starts as part of this milestone.
 - [ ] Measure audio and video recovery on a physical LAN and verify against a separately installed Moonlight client.
 - [x] Implement the ScreenCaptureKit source, feed generated Core Media samples through the adapter and hardware H.264 stream, and stop on a blank screen.
 - [x] Interrupt capture startup by disconnecting, failing or missing the first picture deadline. Reject late callbacks and verify fresh input and sharing grants are required.
+- [x] Track the last authenticated control record through slow capture startup. Expire control silence independently of video and sharing, with no input before the first picture.
 - [ ] Verify actual display capture and permissions on an unlocked Mac with the operator present.
 - [x] Decode keyboard, pointer and scrolling control messages from the real Daylight client into a recording device. Exercise release on sleep.
 - [x] Route synthetic AppKit input through encrypted control to the Mac adapter. Record key positions, scrolling and drag coordinates and verify held input release after disconnect and revocation.

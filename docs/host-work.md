@@ -1599,3 +1599,32 @@ sources, no published destination and no late clipboard write. All 30
 related tests passed in debug and release. A blocked drive can delay
 normal quit. Forced termination or a failed unlink can still leave a
 private file behind. Tests used generated files and isolated pasteboards.
+
+## 06:49 AEDT · Separate control silence from a slow first picture
+
+With 14c9c79 both builds passed 470 Swift tests including 203 hosting
+tests and 68 Rust tests each. Formatting, Clippy, strict C11, 18 Linux
+helper tests and the local arm64 bundle checks passed. The 28 repeated
+shutdown, ticket and cancellation tests also passed. In four 30-second
+synthetic runs, H.264 reached 60.00 fps at 1440p and 54.84 at 4K. HEVC
+reached 59.97 and 59.98 respectively. No frame number gaps or invalid
+timestamps were observed. These rates cover only this Mac on loopback.
+
+Holding the capture callback for five seconds exposed a timeout error.
+The client sent authenticated control three seconds into startup.
+Withholding subsequent control records ended the stream after just
+7.01 seconds of silence. The host had ignored those first three seconds
+of traffic while waiting for video.
+
+The first authenticated start now sets separate ten-second deadlines.
+Valid control renews its own deadline during startup without extending
+the wait for a first picture. Video can only renew its own deadline.
+The first complete keyframe still gates input and sharing. The new
+loopback fixture keeps ENet and UDP probes active, decodes generated
+video, exchanges clipboard and files both ways and checks input release,
+closure of sharing, graceful termination and preserved pairing.
+
+All 16 related tests passed in debug and release, including the original
+first-picture and video stall deadlines. Three more release runs of the
+new case passed. Next check interruption during storage work when the
+Mac sleeps, the display sleeps or the active session changes.
