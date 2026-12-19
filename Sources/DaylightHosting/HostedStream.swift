@@ -32,7 +32,7 @@ final class HostedStream: @unchecked Sendable {
     private var pictureDeadline: DispatchTime?
     private var authenticated = false
     private var forceIDR = true
-    private var frame: UInt64 = 0
+    private var lastVideoTick: UInt64?
     private var audioSequence: UInt16 = 0
     private var audioTimestamp: UInt32 = 0
     private var connected: (@Sendable () -> Void)?
@@ -220,11 +220,20 @@ final class HostedStream: @unchecked Sendable {
     }
 
     private func submit() {
-        guard sourceReady, let buffer = source?.latestVideo(), let encoder else { return }
+        guard sourceReady, let videoTimer, let encoder else { return }
+        // Dispatch coalesces timer firings while the queue is busy. Advance
+        // presentation time through every missed tick, including encoder
+        // backpressure, but submit only the newest surface. The packetizer
+        // numbers the pictures that actually reach it independently.
+        let tick = lastVideoTick.map { $0 + UInt64(max(1, videoTimer.data)) } ?? 0
+        guard let buffer = source?.latestVideo() else {
+            if lastVideoTick != nil { lastVideoTick = tick }
+            return
+        }
+        lastVideoTick = tick
         do {
-            try encoder.encode(buffer, frame: frame, forceKeyframe: forceIDR)
+            try encoder.encode(buffer, frame: tick, forceKeyframe: forceIDR)
             forceIDR = false
-            frame &+= 1
         } catch HostVideoEncoder.Failure.backpressure {
             // Keep the queue bounded and let the next timer tick retry.
         } catch { finish() }

@@ -1001,3 +1001,32 @@ blanking and startup failure verified the actual controller callback.
 Only closing the sharing channel left video and input live. The debug
 capture failure and retry test took 1.22 seconds, down from 3.24 seconds
 before the change. Timing includes the retry and private sharing checks.
+
+## 03:45 AEDT · Preserve video time across missed submissions
+
+A real controller saw only normal 1,500-tick spacing after a 250 ms
+blocked sender. Its 90 kHz clock fell 221 ms behind elapsed time. The host
+was counting successful submissions even when Dispatch had combined many
+timer events. The encoder now uses the elapsed timer intervals, including
+backpressure. It still takes one current surface. The Rust packetiser
+continues to assign independent picture numbers.
+
+The regression passed on the real decoder with contiguous picture numbers
+and a timestamp gap of at least 200 ms. Nine focused tests passed in each
+configuration. Four additional release repetitions of the stall passed.
+Two longer release runs sampled 30 seconds per codec and resolution.
+The second run separated missing frame numbers from timestamp errors.
+
+| Codec | Size | FPS | p95 ready to observed | RTP elapsed minus observed interval |
+| --- | --- | --- | --- | --- |
+| H.264 | 1440p | 60.00 | 13.23 ms | 35.55 ms |
+| H.264 | 4K | 53.72 | 22.31 ms | 9.46 ms |
+| HEVC | 1440p | 59.97 | 26.49 ms | 3.57 ms |
+| HEVC | 4K | 59.98 | 26.51 ms | 6.23 ms |
+
+No duplicate or backward timestamp was seen. The motion interval showed
+no missing submissions. In both 1440p runs the client callback spanning
+warmup recorded one discontinuity before the measured interval. The
+second run placed a frame number gap at picture six for both codecs.
+Neither 4K run showed that gap. Investigate cold decoder startup and the
+audio clock under load separately. H.264 still misses 60 fps at 4K.

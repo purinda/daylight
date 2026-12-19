@@ -207,6 +207,22 @@ in the first data packet before emitting anything. Both formats use the
 same parity and packet boundaries. Tests check the codec delivered to
 Daylight’s decoder, including when either peer requires H.264.
 
+### Video presentation timing
+
+The host starts the video clock at the first ready surface. It counts
+all elapsed frame intervals when Dispatch combines timer events or the
+encoder is full. The next submission uses the newest surface once.
+RTP timestamps follow elapsed intervals at 90 kHz. Rust assigns
+consecutive picture numbers independently so a missed encoding
+opportunity does not tell the receiver that a transmitted frame was lost.
+
+The [timing test](../Tests/DaylightHostingTests/LoopbackTiming.swift)
+pauses the media sender for 250 ms. It checks the timestamp gap and
+picture numbers in the real client decoder callback. The motion tests
+compare the elapsed RTP time with the interval between the first and last
+client submissions. Variable encode, delivery and decode delays affect
+the endpoints of this measurement.
+
 ### Measuring moving pictures
 
 The [motion fixture](../Tests/DaylightHostingTests/MotionFixture.swift)

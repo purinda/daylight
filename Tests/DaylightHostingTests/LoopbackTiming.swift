@@ -1,0 +1,114 @@
+import CMoonlight
+import XCTest
+import os
+@testable import DaylightDesktop
+@testable import DaylightHosting
+@testable import DaylightStream
+
+/// Observe the original 90 kHz RTP clock at the real decoder callback.
+/// The C core has one stream per process and supplies no callback context.
+/// Keep just two samples and running counts. Always forward the same unit.
+enum LoopbackVideoClock {
+    struct Sample {
+        let frame: Int32
+        let ticks: UInt32
+        let observed: ContinuousClock.Instant
+    }
+
+    struct Timing {
+        var first: Sample?
+        var last: Sample?
+        var longestInterval: UInt32 = 0
+        var frameGaps = 0
+        var invalidTimestamps = 0
+        var firstDiscontinuity: Int32?
+
+        mutating func record(_ sample: Sample) {
+            if let last {
+                let delta = sample.ticks &- last.ticks
+                let gap = sample.frame != last.frame &+ 1
+                let invalid = delta == 0 || delta > UInt32.max / 2
+                if gap || invalid {
+                    if gap { frameGaps += 1 }
+                    if invalid { invalidTimestamps += 1 }
+                    if firstDiscontinuity == nil { firstDiscontinuity = sample.frame }
+                } else {
+                    longestInterval = max(longestInterval, delta)
+                }
+            } else { first = sample }
+            last = sample
+        }
+
+        var elapsedDifferenceMS: Double? {
+            guard let first, let last else { return nil }
+            let elapsed = last.observed - first.observed
+            return Double(last.ticks &- first.ticks) / 90 - elapsed / .milliseconds(1)
+        }
+    }
+
+    private struct State {
+        let submit: DecoderRendererSubmitDecodeUnit?
+        var timing = Timing()
+    }
+
+    private static let state = OSAllocatedUnfairLock(initialState: State(submit: nil))
+    static var timing: Timing { state.withLock { $0.timing } }
+
+    static func stream() -> StreamSession {
+        var driver = StreamDriver()
+        driver.start = { server, config, listener, video, audio, context, flags, audioContext, audioFlags in
+            guard let video, let submit = video.pointee.submitDecodeUnit else { return -1 }
+            state.withLock { $0 = State(submit: submit) }
+            video.pointee.submitDecodeUnit = { unit in
+                let sample = unit.map {
+                    Sample(frame: $0.pointee.frameNumber, ticks: $0.pointee.rtpTimestamp, observed: .now)
+                }
+                let original = LoopbackVideoClock.state.withLock { current in
+                    if let sample { current.timing.record(sample) }
+                    return current.submit
+                }
+                return original?(unit) ?? DR_NEED_IDR
+            }
+            return LiStartConnection(server, config, listener, video, audio, context, flags, audioContext, audioFlags)
+        }
+        return StreamSession(driver: driver)
+    }
+}
+
+extension LoopbackStreamTests {
+    func testVideoClockIncludesMissedTimerTicksWithoutBurstingOrSkippingFrameNumbers() async throws {
+        let (host, run, endpoint, client, der) = try await pairedHost()
+        defer { host.stop() }
+        let delayed = OSAllocatedUnfairLock(initialState: false)
+        var desktop = HostDesktop.synthetic
+        let send = desktop.sendVideo
+        desktop.sendVideo = { sockets, packet, number in
+            if number == 12, delayed.withLock({ old in
+                defer { old = true }
+                return !old
+            }) {
+                // Simulate a blocked media queue for fifteen nominal frames.
+                Thread.sleep(forTimeInterval: 0.25)
+            }
+            return send(sockets, packet, number)
+        }
+        try run.authorize(der, desktop, [])
+        let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                                    height: 720, fps: 60, bitrateKbps: 15_000)
+        let decoder = VideoDecoder()
+        try await receivePictures(launch, from: host, stream: LoopbackVideoClock.stream(), decoder: decoder) {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while (decoder.latest?.number ?? 0) < 30, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(decoder.latest?.number), 30)
+            XCTAssertTrue(delayed.withLock { $0 })
+            let timing = LoopbackVideoClock.timing
+            XCTAssertEqual(timing.frameGaps, 0)
+            XCTAssertEqual(timing.invalidTimestamps, 0)
+            XCTAssertGreaterThanOrEqual(timing.longestInterval, 12 * 1500)
+            XCTAssertLessThan(abs(try XCTUnwrap(timing.elapsedDifferenceMS)), 100)
+        }
+        try await expectDisconnect(host)
+    }
+}

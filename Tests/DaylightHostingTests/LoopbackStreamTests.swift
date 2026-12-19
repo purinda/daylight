@@ -301,9 +301,15 @@ final class LoopbackStreamTests: LoopbackTestCase {
             let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: width,
                                                        height: height, fps: 60, bitrateKbps: bitrate)
             let decoder = VideoDecoder()
-            try await receivePictures(launch, from: host, decoder: decoder, allowHEVC: codec == .hevc,
-                                      expectedCodec: codec) {
+            try await receivePictures(launch, from: host, stream: LoopbackVideoClock.stream(),
+                                      decoder: decoder, allowHEVC: codec == .hevc, expectedCodec: codec) {
                 try await source.measure(decoder, duration: extended ? .seconds(30) : .milliseconds(600))
+                let clock = LoopbackVideoClock.timing
+                let difference = try XCTUnwrap(clock.elapsedDifferenceMS)
+                print("Video clock \(width)x\(height) elapsedDifferenceMS=\(String(format: "%.2f", difference)) " +
+                      "longestIntervalTicks=\(clock.longestInterval) frameGaps=\(clock.frameGaps) " +
+                      "invalidTimestamps=\(clock.invalidTimestamps) firstDiscontinuity=\(clock.firstDiscontinuity ?? 0)")
+                XCTAssertEqual(clock.invalidTimestamps, 0)
                 XCTAssertEqual(host.status, .inSession)
             }
             try await expectDisconnect(host)
