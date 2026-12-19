@@ -53,7 +53,8 @@ final class ControlListenerTests: LoopbackTestCase {
             dispatchPrecondition(condition: .onQueue(queue))
             XCTAssertEqual(path, "/serverinfo")
             XCTAssertEqual(query, [:])
-            XCTAssertNil(peer)
+            XCTAssertNil(peer.certificate)
+            XCTAssertEqual(peer.source, .loopback)
             return .init("<root status_code=\"200\"><uniqueid>Studio</uniqueid><hostname>Büro</hostname></root>")
         }
         defer { listener.stop() }
@@ -82,12 +83,13 @@ final class ControlListenerTests: LoopbackTestCase {
         let listener = try ControlListener(queue: queue, identity: server.identity(), verify: {
             dispatchPrecondition(condition: .onQueue(queue))
             return approved.contains($0)
-        }, pendingPIN: { _ in
+        }, pendingPIN: { _, _ in
             XCTFail("TLS requests must not open a PIN prompt")
             return nil
         }) { _, _, peer in
             dispatchPrecondition(condition: .onQueue(queue))
-            guard let peer, let index = approved.firstIndex(of: peer) else {
+            XCTAssertEqual(peer.source, .loopback)
+            guard let der = peer.certificate, let index = approved.firstIndex(of: der) else {
                 XCTFail("Handler ran without a permitted peer")
                 return .init("denied")
             }
@@ -183,7 +185,7 @@ final class ControlListenerTests: LoopbackTestCase {
             writing.fulfill()
         })
         let listener = try ControlListener(queue: queue, network: network, identity: nil, verify: { _ in false },
-                                           pendingPIN: { _ in
+                                           pendingPIN: { _, _ in
             .init(start: { _ in waiting.fulfill() }, cancel: {
                 dispatchPrecondition(condition: .onQueue(queue))
                 cancelled.withLock { $0.append("pin") }
@@ -236,8 +238,9 @@ final class ControlListenerTests: LoopbackTestCase {
         let waiting = expectation(description: "Waiting for operator")
         var reply: ((String) -> Void)?
         let listener = try ControlListener(queue: queue, identity: nil, verify: { _ in false },
-                                           requestTimeout: .milliseconds(250), pendingPIN: { fields in
+                                           requestTimeout: .milliseconds(250), pendingPIN: { fields, source in
             dispatchPrecondition(condition: .onQueue(queue))
+            XCTAssertEqual(source, .loopback)
             XCTAssertEqual(fields["phrase"], "getservercert")
             guard fields["uniqueid"] == "one" else { return nil }
             return .init(start: {
@@ -308,7 +311,7 @@ final class ControlListenerTests: LoopbackTestCase {
             let cancelled = expectation(description: "Pending request cancelled exactly once")
             var reply: ((String) -> Void)?
             let listener = try ControlListener(queue: queue, identity: nil, verify: { _ in false },
-                                               pendingPIN: { _ in
+                                               pendingPIN: { _, _ in
                 .init(start: {
                     reply = $0
                     waiting.fulfill()

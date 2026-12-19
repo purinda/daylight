@@ -257,9 +257,9 @@ final class RTSPTests: XCTestCase {
         let port = try await listener.start()
         let service = try XCTUnwrap(NWEndpoint.Port(rawValue: port))
         let session = launch()
-        func configure(_ launch: MediaLaunch) throws -> () -> Void {
+        func configure(_ launch: MediaLaunch, source: HostSource = .loopback) throws -> () -> Void {
             try XCTUnwrap(queue.sync {
-                listener.configure(launch: launch, endpoints: endpoints, failed: {
+                listener.configure(launch: launch, endpoints: endpoints, source: source, failed: {
                     dispatchPrecondition(condition: .onQueue(queue))
                     failures.withLock { $0 += 1 }
                 }) { _ in XCTFail("Unexpected PLAY") }
@@ -283,6 +283,11 @@ final class RTSPTests: XCTestCase {
             await fulfillment(of: [done], timeout: 3)
         }
         let target = "rtspenc://127.0.0.1:\(port)"
+        // Simulate an authenticated launch from a different address. Even a
+        // correctly formed record on loopback cannot claim that handshake.
+        _ = try configure(session, source: XCTUnwrap(HostSource("10.0.0.42")))
+        try await exchange(request(session, 1, "OPTIONS \(target)"))
+        XCTAssertEqual(failures.withLock { $0 }, 0)
         let unopened = try configure(launch())
         try await exchange(request(launch(), 1, "OPTIONS \(target)"))
         XCTAssertEqual(failures.withLock { $0 }, 0)

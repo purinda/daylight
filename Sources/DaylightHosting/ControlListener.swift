@@ -5,7 +5,11 @@ import Security
 /// One selected port for GameStream control. Create a new listener
 /// for each start. TLS verification and request handling share a serial queue.
 final class ControlListener: @unchecked Sendable {
-    typealias Handler = (String, [String: String], Data?) throws -> Response
+    struct Peer {
+        let source: HostSource
+        let certificate: Data?
+    }
+    typealias Handler = (String, [String: String], Peer) throws -> Response
     struct Response {
         let body: String
         let undelivered: (() -> Void)?
@@ -25,8 +29,8 @@ final class ControlListener: @unchecked Sendable {
 
     init(queue: DispatchQueue, network: HostNetwork = .init(), identity: SecIdentity?, verify: @escaping (Data) -> Bool,
          requestTimeout: DispatchTimeInterval = .seconds(5),
-         pendingPIN: (([String: String]) -> Pending?)? = nil,
-         pendingShare: ((Data, [String: String]) -> Pending?)? = nil, handle: @escaping Handler) throws {
+         pendingPIN: (([String: String], HostSource) -> Pending?)? = nil,
+         pendingShare: ((Data, [String: String], HostSource) -> Pending?)? = nil, handle: @escaping Handler) throws {
         let secure = identity != nil
         var tls: NWProtocolTLS.Options?
         if let identity {
@@ -50,13 +54,13 @@ final class ControlListener: @unchecked Sendable {
 
         listener = try HostRequestListener(queue: queue, network: network, channel: secure ? .https : .http,
                                         tls: tls, maximumBytes: ControlRequestBuffer.limit,
-                                        requestTimeout: requestTimeout) {
+                                        requestTimeout: requestTimeout) { source in
             let buffer = ControlRequestBuffer()
             return { data, connection in
                 do {
                     guard let request = try buffer.append(data) else { return nil }
                     if !secure, request.path == "/pair", request.query["phrase"] == "getservercert",
-                       let pending = pendingPIN?(request.query) {
+                       let pending = pendingPIN?(request.query, source) {
                         return Self.deferred(pending)
                     }
                     var peer: Data?
@@ -66,11 +70,11 @@ final class ControlListener: @unchecked Sendable {
                         }
                         peer = der
                         if request.path == "/daylight-share",
-                           let pending = pendingShare?(der, request.query) {
+                           let pending = pendingShare?(der, request.query, source) {
                             return Self.deferred(pending)
                         }
                     }
-                    let response = try handle(request.path, request.query, peer)
+                    let response = try handle(request.path, request.query, Peer(source: source, certificate: peer))
                     do {
                         return .immediate(try Self.reply(response.body), undelivered: response.undelivered)
                     } catch {

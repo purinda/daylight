@@ -77,7 +77,8 @@ final class SharingListener: @unchecked Sendable {
     private var phase = Phase.idle
     private var pipes: [ObjectIdentifier: SharingPipe] = [:]
 
-    init(queue: DispatchQueue, network: HostNetwork = .init(), identity: SecIdentity, verify: @escaping (Data) -> Bool,
+    init(queue: DispatchQueue, network: HostNetwork = .init(), source: HostSource = .loopback,
+         identity: SecIdentity, verify: @escaping (Data) -> Bool,
          accept: @escaping (Data, SharingPipe) -> Void) throws {
         self.queue = queue
         self.verify = verify
@@ -88,8 +89,8 @@ final class SharingListener: @unchecked Sendable {
         listener = try network.listener(.sharing, tls: tls)
         network.configure(listener, retired: { [weak self] in self?.retired ?? true }, ready: { [weak self] in
             self?.ready()
-        }, ended: { [weak self] _ in self?.stop() }, accept: { [weak self] connection in
-            guard let self else { return connection.cancel() }
+        }, ended: { [weak self] _ in self?.stop() }, accept: { [weak self] connection, remote in
+            guard let self, source == remote else { return connection.cancel() }
             self.admit(connection)
         })
     }

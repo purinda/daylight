@@ -52,9 +52,9 @@ final class SharingTransportTests: LoopbackTestCase {
         queue.sync { accepted = nil }
     }
 
-    private func listen(onAccept: XCTestExpectation) async throws -> UInt16 {
+    private func listen(onAccept: XCTestExpectation, source: HostSource = .loopback) async throws -> UInt16 {
         let queue = queue, expected = clientDER
-        let listener = try SharingListener(queue: queue, identity: server.identity(), verify: { der in
+        let listener = try SharingListener(queue: queue, source: source, identity: server.identity(), verify: { der in
             dispatchPrecondition(condition: .onQueue(queue))
             return der == expected
         }, accept: { [weak self] der, pipe in
@@ -364,6 +364,19 @@ final class SharingTransportTests: LoopbackTestCase {
             unexpected.stop()
             XCTFail("Sharing proceeded without negotiating the extension protocol")
         } catch {}
+    }
+
+    func testKnownClientFromDifferentStreamAddressCannotConnect() async throws {
+        let denied = expectation(description: "The authenticated source must match the media launch")
+        denied.isInverted = true
+        let port = try await listen(onAccept: denied, source: XCTUnwrap(HostSource("10.0.0.42")))
+        do {
+            let pipe = try await SharingPipe.connect(queue: queue, address: .loopback, port: port,
+                                                     identity: client.identity(), serverDER: serverDER)
+            pipe.stop()
+            XCTFail("Sharing admitted another source")
+        } catch {}
+        await fulfillment(of: [denied], timeout: 0.1)
     }
 
     func testUnknownClientCannotBeAdmitted() async throws {

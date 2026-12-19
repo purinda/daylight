@@ -11,6 +11,7 @@ extension LoopbackStreamTests {
         let first = await run.activity()
         let old = try XCTUnwrap(first?.session)
         guard case .approved = old.phase else { return XCTFail("Expected approval") }
+        XCTAssertNil(old.address)
         run.endSession(old.id)
         let cancelled = await run.activity()
         XCTAssertNil(cancelled?.session)
@@ -25,6 +26,7 @@ extension LoopbackStreamTests {
         XCTAssertNotEqual(current.id, old.id)
         XCTAssertEqual(current.phase, .starting)
         XCTAssertEqual(current.peer, peer)
+        XCTAssertEqual(current.address, "127.0.0.1")
         let termination = LoopbackTermination()
         try await receivePictures(launch, from: host, termination: termination) {
             let invitation = try await client.sharingInvitation(for: XCTUnwrap(launch.sharingRequest))

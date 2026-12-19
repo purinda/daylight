@@ -19,7 +19,7 @@ final class HostRequestListener: @unchecked Sendable {
     private let listener: NWListener
     private let write: HostNetwork.Write
     private let maximumBytes: Int
-    private let makeReader: () -> Read?
+    private let makeReader: (HostSource) -> Read?
     private let requestTimeout: DispatchTimeInterval
 
     // Stop can arrive from app termination or task cancellation. Never wait
@@ -42,7 +42,7 @@ final class HostRequestListener: @unchecked Sendable {
 
     init(queue: DispatchQueue, network: HostNetwork, channel: HostNetwork.Channel,
          tls: NWProtocolTLS.Options? = nil, maximumBytes: Int,
-         requestTimeout: DispatchTimeInterval = .seconds(5), makeReader: @escaping () -> Read?) throws {
+         requestTimeout: DispatchTimeInterval = .seconds(5), makeReader: @escaping (HostSource) -> Read?) throws {
         self.queue = queue
         self.write = network.writeReply
         self.maximumBytes = maximumBytes
@@ -51,9 +51,9 @@ final class HostRequestListener: @unchecked Sendable {
         listener = try network.listener(channel, tls: tls)
         network.configure(listener, ready: { [weak self] in
             self?.ready()
-        }, ended: { [weak self] error in self?.close(error) }, accept: { [weak self] connection in
+        }, ended: { [weak self] error in self?.close(error) }, accept: { [weak self] connection, source in
             guard let self else { return connection.cancel() }
-            self.accept(connection)
+            self.accept(connection, source: source)
         })
     }
 
@@ -102,7 +102,7 @@ final class HostRequestListener: @unchecked Sendable {
         if case .starting(let pending) = closing.0 { pending.resume(throwing: error) }
     }
 
-    private func accept(_ connection: NWConnection) {
+    private func accept(_ connection: NWConnection, source: HostSource) {
         let accepted = lock.withLock {
             guard case .ready = phase, active.count < 16 else { return false }
             active[ObjectIdentifier(connection)] = Exchange(connection)
@@ -116,7 +116,7 @@ final class HostRequestListener: @unchecked Sendable {
                   !self.lock.withLock({ self.pending?.connection === connection }) else { return }
             self.finish(connection)
         }
-        guard let reader = makeReader() else { return finish(connection) }
+        guard let reader = makeReader(source) else { return finish(connection) }
         read(connection, remaining: maximumBytes, reader: reader)
     }
 

@@ -45,10 +45,14 @@ struct HostRoute: Sendable {
     var available: Bool { dl_media_route_valid(media) && current() }
 
     func permits(_ endpoint: NWEndpoint) -> Bool {
+        source(of: endpoint) != nil
+    }
+
+    func source(of endpoint: NWEndpoint) -> HostSource? {
         guard case .hostPort(.ipv4(let ip), let port) = endpoint, port != .any,
-              ip.rawValue == peer.address.rawValue else { return false }
-        if let scope = ip.interface { return scope.index == media.interface_index }
-        return true
+              ip.rawValue == peer.address.rawValue else { return nil }
+        if let scope = ip.interface, scope.index != media.interface_index { return nil }
+        return HostSource(ip)
     }
 
     private static func netmask(_ interface: NWInterface, _ local: DaylightIPv4) -> UInt32? {

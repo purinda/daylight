@@ -54,6 +54,29 @@ final class HostPairingTests: XCTestCase {
         XCTAssertNil(host.pending)
     }
 
+    func testPairingFollowsSourceAcrossRequestsEvenWhenClientIDsMatch() throws {
+        let host = try HostPairing()
+        let query = request(try ClientCredentials.generate())
+        let first = try XCTUnwrap(HostSource("10.2.3.4"))
+        let other = try XCTUnwrap(HostSource("10.2.3.5"))
+        let pending = try XCTUnwrap(host.waitForPIN(query, queue: .main, source: first))
+        pending.start { XCTAssertTrue($0.contains("<plaincert>")) }
+        let initial = try XCTUnwrap(host.pending)
+        XCTAssertEqual(initial.address, "10.2.3.4")
+        host.cancelPending(clientID: clientID, source: other)
+        XCTAssertEqual(host.pending, initial)
+        try host.decide(initial.id, pin: "1234")
+        let challenge = ["uniqueid": clientID, "clientchallenge": block]
+        assertFailure(.busy, try host.handle(challenge, peerDER: nil, source: other))
+        host.cancelPending(clientID: clientID, source: other)
+        XCTAssertTrue(try host.handle(challenge, peerDER: nil, source: first).contains("<challengeresponse>"))
+        host.cancelPending(clientID: clientID, source: first)
+        let next = try XCTUnwrap(host.waitForPIN(query, queue: .main, source: other))
+        next.start { _ in }
+        XCTAssertEqual(host.pending?.address, "10.2.3.5")
+        next.cancel()
+    }
+
     func testFailedCertificateReplyReleasesOnlyItsOwnAttempt() throws {
         let host = try HostPairing()
         let query = request(try ClientCredentials.generate())

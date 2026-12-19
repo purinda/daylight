@@ -15,6 +15,9 @@ struct HostActivity: Sendable {
         let id: UUID
         let peer: Data
         var phase: Phase
+        var source: HostSource?
+
+        var address: String? { source?.literal }
     }
 
     let request: HostPairingRequest?
@@ -100,11 +103,11 @@ final class HostRuntime: @unchecked Sendable {
             sharing = gate
             rtsp = streaming ? try RTSPListener(queue: queue, network: network) : nil
             https = try ControlListener(queue: queue, network: network, identity: pairing.identity,
-                                        verify: pairing.permitsTLS, pendingShare: { [weak gate] der, fields in
-                gate?.request(for: der, version: fields["version"], launchID: fields["launch"])
+                                        verify: pairing.permitsTLS, pendingShare: { [weak gate] der, fields, source in
+                gate?.request(for: der, source: source, version: fields["version"], launchID: fields["launch"])
             }, handle: handle)
             http = try ControlListener(queue: queue, network: network, identity: nil, verify: { _ in false }, pendingPIN: {
-                [weak pairing] fields in pairing?.waitForPIN(fields, queue: queue)
+                [weak pairing] fields, source in pairing?.waitForPIN(fields, queue: queue, source: source)
             }, handle: handle)
             monitor = network.watch(on: queue)
         }
@@ -365,21 +368,27 @@ final class HostRuntime: @unchecked Sendable {
         }
     }
 
-    private func respond(path: String, fields: [String: String], peer: Data?) throws -> ControlListener.Response {
+    private func respond(path: String, fields: [String: String],
+                         peer controller: ControlListener.Peer) throws -> ControlListener.Response {
         dispatchPrecondition(condition: .onQueue(queue))
         guard let service, daylight_host_status(handle) != DL_HOST_STOPPED else { throw CancellationError() }
         let pairing = service.pairing
+        let peer = controller.certificate
+        let source = controller.source
         if path == "/pair" {
-            do { return .init(try pairing.handle(fields, peerDER: peer)) }
+            do { return .init(try pairing.handle(fields, peerDER: peer, source: source)) }
             catch HostPairing.Failure.expired { return .init(#"<root status_code="408"/>"#) }
             catch HostPairing.Failure.busy, HostPairing.Failure.rateLimited { return .init(#"<root status_code="409"/>"#) }
             catch { return .init(#"<root status_code="200"><paired>0</paired></root>"#) }
         }
         if path == "/unpair", peer == nil, let id = fields["uniqueid"] {
-            pairing.cancelPending(clientID: id)
+            pairing.cancelPending(clientID: id, source: source)
             return .init(#"<root status_code="200"><paired>0</paired></root>"#)
         }
         if let peer, !pairing.isTrusted(peer) { return .init(#"<root status_code="401"/>"#) }
+        if path == "/cancel", let current = service.current, current.source != source {
+            return .init(#"<root status_code="403"/>"#)
+        }
         // Only the verified HTTPS handler can start a ticket request.
         if path == "/daylight-share" { return .init(#"<root status_code="401"/>"#) }
         // The control listener rejects NUL and duplicate fields before dispatch.
@@ -414,7 +423,7 @@ final class HostRuntime: @unchecked Sendable {
         }
         if let launch = MediaLaunch(activation), let next, let peer, let rtsp = service.rtsp, let approvalID {
             service.endStream()
-            service.current = HostActivity.Session(id: approvalID, peer: peer, phase: .starting)
+            service.current = HostActivity.Session(id: approvalID, peer: peer, phase: .starting, source: source)
             service.transport = next
             service.waitingForPlay = true
             let retire: @Sendable () -> Void = { [weak self, weak next] in
@@ -431,7 +440,7 @@ final class HostRuntime: @unchecked Sendable {
                 self?.queue.async { [weak self, weak next] in
                     guard let next, let active = self?.service, active.transport === next else { return }
                     active.current?.phase = streaming
-                    active.sharing?.activate(owner: peer, launchID: launchID, grants: grants)
+                    active.sharing?.activate(owner: peer, source: source, launchID: launchID, grants: grants)
                 }
             }
             // Before PLAY the control queue owns setup. After PLAY only
@@ -441,7 +450,7 @@ final class HostRuntime: @unchecked Sendable {
                 if active.waitingForPlay { retire() }
                 else { next.playReplyFailed() }
             }
-            let undelivered = rtsp.configure(launch: launch, endpoints: next.endpoints,
+            let undelivered = rtsp.configure(launch: launch, endpoints: next.endpoints, source: source,
                                              hevc: service.hevc, failed: failed) {
                 [weak next, weak service] media in
                 guard let next, let service, service.transport === next else { return }

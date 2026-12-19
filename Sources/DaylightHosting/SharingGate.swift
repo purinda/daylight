@@ -10,6 +10,7 @@ final class SharingGate {
 
     private struct Approval: Equatable {
         let owner: Data
+        let source: HostSource
         let launchID: String
         let grants: SharingPermissions
     }
@@ -58,20 +59,20 @@ final class SharingGate {
         self.pairing = pairing
     }
 
-    func activate(owner: Data, launchID: String?, grants: SharingPermissions) {
+    func activate(owner: Data, source: HostSource, launchID: String?, grants: SharingPermissions) {
         dispatchPrecondition(condition: .onQueue(queue))
         // An ordinary Moonlight controller may omit the request UUID.
         // It can still stream, but cannot request the Daylight extension.
         guard !grants.isEmpty, let launchID, launchID.utf8.count == 32,
               launchID.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return }
-        approval = Approval(owner: owner, launchID: launchID, grants: grants)
+        approval = Approval(owner: owner, source: source, launchID: launchID, grants: grants)
     }
 
     /// Wait for an ephemeral listener without blocking other control requests.
     /// No socket is opened until a verified owner asks for sharing.
-    func request(for der: Data, version: String?, launchID: String?) -> ControlListener.Pending? {
+    func request(for der: Data, source: HostSource, version: String?, launchID: String?) -> ControlListener.Pending? {
         dispatchPrecondition(condition: .onQueue(queue))
-        guard version == "1", let approval, approval.owner == der, approval.launchID == launchID,
+        guard version == "1", let approval, approval.owner == der, approval.source == source, approval.launchID == launchID,
               pairing.isTrusted(der), binding == nil, ticket?.reply == nil else { return nil }
         let next = Ticket()
         return ControlListener.Pending(start: { [weak self] complete in
@@ -79,13 +80,13 @@ final class SharingGate {
             if let old = self.ticket { self.retire(old) }
             self.ticket = next
             next.reply = complete
-            self.open(next)
+            self.open(next, source: source)
         }, cancel: { [weak self] in self?.retire(next) })
     }
 
-    private func open(_ current: Ticket) {
+    private func open(_ current: Ticket, source: HostSource) {
         do {
-            let listener = try SharingListener(queue: queue, network: network, identity: pairing.identity,
+            let listener = try SharingListener(queue: queue, network: network, source: source, identity: pairing.identity,
                                              verify: { [weak self, weak current] der in
                 guard let self, let current else { return false }
                 return self.permits(der, for: current)
@@ -180,7 +181,7 @@ final class SharingGate {
 extension SharingSession {
     /// Complete the authenticated extension handshake before any user data.
     static func connect(_ invitation: SharingInvitation, grants: SharingPermissions,
-                        connector: TCPConnector = .system) async throws -> SharingSession {
+                        connector: TCPConnector = .system, cleanup: DispatchGroup? = nil) async throws -> SharingSession {
         guard !grants.isEmpty else { throw SharingFailure.denied }
         let queue = DispatchQueue(label: "app.daylight.sharing.client", qos: .userInitiated)
         let pipe = try await SharingPipe.connect(queue: queue, address: invitation.address, port: invitation.port,
@@ -201,7 +202,7 @@ extension SharingSession {
                                 guard let frame, frame.count == 2, frame.first == 1, let remote = frame.last
                                 else { throw SharingFailure.denied }
                                 let engine = try SharingProtocol(local: grants, remote: remote)
-                                let session = SharingSession(queue: queue, pipe: pipe, engine: engine)
+                                let session = SharingSession(queue: queue, pipe: pipe, engine: engine, hostCleanup: cleanup)
                                 // End setup on the pipe queue, even if the
                                 // caller takes longer to resume its task.
                                 timeout.cancel()

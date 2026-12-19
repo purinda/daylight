@@ -10,6 +10,9 @@ struct HostPairingRequest: Sendable, Equatable {
     let id: UUID
     let fingerprint: Data
     let expires: ContinuousClock.Instant
+    var source: HostSource = .loopback
+
+    var address: String { source.literal }
 }
 
 /// One locally approved pairing at a time, confined to the control queue.
@@ -58,6 +61,7 @@ final class HostPairing {
     // Retain the local ID through the exchange so failure of the initial
     // HTTP reply can withdraw the challenge even after a valid PIN.
     private var decisionID: UUID?
+    private var source: HostSource?
     private(set) var lastPairedRequest: UUID?
 
     var verifying: UUID? {
@@ -130,7 +134,8 @@ final class HostPairing {
 
     /// A complete, validated initial request can wait for the local operator.
     /// Bind its certificate and salt before exposing anything to the operator.
-    func waitForPIN(_ query: [String: String], queue: DispatchQueue) -> ControlListener.Pending? {
+    func waitForPIN(_ query: [String: String], queue: DispatchQueue,
+                    source: HostSource = .loopback) -> ControlListener.Pending? {
         let instant = now()
         expire(at: instant)
         guard step == nil, waiting == nil,
@@ -138,10 +143,11 @@ final class HostPairing {
               let (client, salt) = try? Self.initial(query, id: id) else { return nil }
         do { try reserveAttempt(at: instant) } catch { return nil }
         let request = HostPairingRequest(id: UUID(), fingerprint: Data(SHA256.hash(data: client.der)),
-                                         expires: instant.advanced(by: .seconds(90)))
+                                         expires: instant.advanced(by: .seconds(90)), source: source)
         return ControlListener.Pending(start: { [weak self] reply in
             guard let self else { return }
             self.decisionID = request.id
+            self.source = source
             self.waiting = Waiting(request: request, client: client, salt: salt, reply: reply)
             self.deadline = request.expires
             queue.asyncAfter(deadline: .now() + 90) { [weak self] in
@@ -173,12 +179,16 @@ final class HostPairing {
         return "<plaincert>\(Self.hex(certificatePEM))</plaincert>"
     }
 
-    func handle(_ query: [String: String], peerDER: Data?) throws -> String {
+    func handle(_ query: [String: String], peerDER: Data?, source: HostSource = .loopback) throws -> String {
         if expire(at: now()) { throw Failure.expired }
         guard waiting == nil else { throw Failure.busy }
         guard let step else { throw Failure.denied }
+        // Do not let an unrelated connection advance or cancel this exchange,
+        // even if the two clients use the same GameStream identifier.
+        guard self.source == nil || self.source == source else { throw Failure.busy }
         let id = try Self.identifier(query)
         if let client = step.client, id != client.id { throw Failure.busy }
+        self.source = source
 
         // One local approval permits only one exchange. A failed proof,
         // malformed step or unexpected channel consumes that approval.
@@ -266,7 +276,8 @@ final class HostPairing {
         try store?.save(record)
     }
 
-    func cancelPending(clientID: String) {
+    func cancelPending(clientID: String, source: HostSource = .loopback) {
+        guard source == self.source else { return }
         if step?.client?.id == clientID || waiting?.client.id == clientID { clearPending() }
     }
 
@@ -286,6 +297,7 @@ final class HostPairing {
         let held = waiting
         waiting = nil
         decisionID = nil
+        source = nil
         step = nil
         deadline = nil
         held?.reply(#"<root status_code="200"><paired>0</paired></root>"#)

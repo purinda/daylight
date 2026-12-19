@@ -19,7 +19,7 @@ struct StreamEndpoints: Sendable {
 /// launch. Empty TCP probes and obsolete connections cannot advance it.
 final class RTSPListener: @unchecked Sendable {
     private final class Run {
-        var current: (handshake: RTSPHandshake, failed: () -> Void)?
+        var current: (handshake: RTSPHandshake, source: HostSource, failed: () -> Void)?
 
         func fail(_ handshake: RTSPHandshake) {
             guard let current, current.handshake === handshake else { return }
@@ -46,8 +46,9 @@ final class RTSPListener: @unchecked Sendable {
         self.queue = queue
         local = network.route.local
         listener = try HostRequestListener(queue: queue, network: network, channel: .rtsp,
-                                        maximumBytes: RTSPRecord.limit) { [weak run] in
-            guard let handshake = run?.current?.handshake else { return nil }
+                                        maximumBytes: RTSPRecord.limit) { [weak run] source in
+            guard let current = run?.current, current.source == source else { return nil }
+            let handshake = current.handshake
             let record = RTSPRecord()
             return { [weak run, weak handshake] bytes, _ in
                 guard let run, let handshake, run.current?.handshake === handshake else { throw CancellationError() }
@@ -74,7 +75,8 @@ final class RTSPListener: @unchecked Sendable {
 
     /// Return the failure handler for the HTTP response advertising this
     /// handshake. The overall PLAY deadline belongs to the runtime.
-    func configure(launch: MediaLaunch, endpoints: StreamEndpoints, hevc: HEVCOffer? = nil,
+    func configure(launch: MediaLaunch, endpoints: StreamEndpoints, source: HostSource = .loopback,
+                   hevc: HEVCOffer? = nil,
                    failed: @escaping () -> Void, play: @escaping (RTSPMediaParameters) -> Void) -> (() -> Void)? {
         dispatchPrecondition(condition: .onQueue(queue))
         reset()
@@ -84,7 +86,7 @@ final class RTSPListener: @unchecked Sendable {
             failed()
             return nil
         }
-        run.current = (handshake, failed)
+        run.current = (handshake, source, failed)
         return run.deliveryFailure(for: handshake)
     }
 
