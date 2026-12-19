@@ -2,20 +2,30 @@
 
 [Architecture](host-architecture.md) · [Tasks](host-milestones.md)
 
-## Morning handover · 20 December 2026
+## Native hosting controls · 20 December 2026
 
-The Apple silicon host works inside the [app session tests](../README.md#embedded-mac-host).
-These use the real Daylight client, generated desktop frames, in-memory audio
-and a recording input device. Test code approves the PIN, grants access and
-connects the native sharing channel. The installed app is unchanged. Hosting
-still has no controls and remains off when Daylight opens.
+The approved [hosting walkthrough](mockups/README.md#hosting-walkthrough)
+is implemented in the local Apple silicon build. Follow the
+[two-Mac test](../README.md#test-from-another-mac). The host starts off
+and discovery stays off unless selected. The first test should use the
+host’s numeric Wi-Fi or Ethernet address and view-only access. Use the same
+local build on both Macs to match the client and host tested together.
 
-The next product step is to review host controls and the pairing, permissions
-and recovery walkthrough. Then verify signed Keychain persistence, capture,
-sound, input, the general pasteboard and file selection with the operator
-present. A second device is needed for real discovery, LAN performance,
-disconnects and compatibility with stock Moonlight. Review distribution
-requirements before shipping. See the [open items](host-milestones.md).
+The signed app detected the local displays and network, rejected this
+Mac’s own address and accepted an example peer on the same subnet. That
+check stopped before requesting permissions or opening listeners. Native
+tests exercised navigation, real PIN exchange, streaming and negotiated
+transfer controls with generated media, isolated Keychain substitutes,
+private pasteboards and temporary files on loopback. To render the SwiftUI
+views in light and dark mode, set `DAYLIGHT_HOST_RENDERS` to an absolute
+output directory and run the hosting tests.
+
+Verify Keychain access across launches, screen exclusions, input, audio,
+Bonjour and stock Moonlight using actual devices. The client-side
+consent and transfer controls still need design and implementation. Today
+the [session tests](../Tests/DaylightHostingTests/ApplicationSessionTests.swift)
+perform that opt-in explicitly. The native host keeps those actions off
+until a client joins the sharing channel. See the [open items](host-milestones.md).
 
 ## Overnight assumptions, 19–20 December 2026, Sydney
 

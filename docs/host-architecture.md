@@ -2,10 +2,11 @@
 
 [Delivery checklist](host-milestones.md) · [Existing client](architecture.md) · [Linux clipboard](clipboard.md)
 
-Daylight will host **one Mac desktop for one paired controller** on the LAN.
+Daylight hosts **one Mac desktop for one paired controller** on the LAN.
 The host runs inside the open Daylight app on Apple silicon and macOS 14 or
 later. The [checklist](host-milestones.md) distinguishes implemented code from
-the design below. The app opens with hosting off. Only the integration tests start local listeners.
+the remaining device checks. The app opens with hosting off.
+[Two-Mac test instructions](../README.md#test-from-another-mac)
 
 ## Boundaries and lifetime
 
@@ -19,9 +20,9 @@ the design below. The app opens with hosting off. Only the integration tests sta
   The existing outbound client retains its own Moonlight connection and
   saved computers. Its pairing material grants no incoming access.
 - The host has no executable target, helper, agent, subprocess or login item.
-  Starting the app leaves hosting off. A future explicit start can make the
-  host available. Switching focus to another app keeps hosting alive.
-  Stop, sleep, session switch and quit invalidate the session, withdraw
+  Only **Start Hosting** makes the host available. Switching focus to another
+  app or selecting a saved computer keeps hosting alive.
+  Stop, main window close, sleep, session switch and quit invalidate the session, withdraw
   discovery, close sockets, cancel transfers, stop capture, release pressed
   input and drain workers. Wake requires another explicit start.
 
@@ -41,7 +42,7 @@ access to the display, input, clipboard and files.
 ## Network selection
 
 The internal host API takes a [route](../Sources/DaylightHosting/HostRoute.swift)
-for one run. Loopback uses 127.0.0.1 and ephemeral ports. The dormant LAN
+for one run. Loopback uses 127.0.0.1 and ephemeral ports. The LAN
 path requires a host identity store, an explicitly selected Ethernet or
 Wi-Fi interface, its private IPv4 address and one distinct controller
 address on the same subnet. It excludes network and broadcast addresses.
@@ -100,7 +101,7 @@ a fresh decision even on the same pairing.
 The internal LAN start API takes an explicit advertising choice. It
 defaults off. The system [Bonjour adapter](../Sources/DaylightHosting/HostDiscovery.swift)
 requires a selected LAN interface. It registers `_nvstream._tcp` in
-`local.` on that interface only, with the operator's name and the
+`local.` on that interface only, with the Mac’s computer name and the
 bound HTTP port. The name must fit in 63 UTF-8 bytes. Name conflicts
 fail startup. The system provides the local hostname. No custom TXT
 data, client IDs, ticket or key material is published.
@@ -111,8 +112,7 @@ startup listeners must be ready and Rust must have its metadata before the
 registration starts. The call waits up to five seconds for confirmation.
 A refusal, timeout, cancellation or later loss ends the host run.
 Stopping withdraws the record before closing the ports. Tests inject an
-in-memory registrar and keep system advertising off. Before exposing
-hosting, review the local-network permission wording for both roles.
+in-memory registrar and keep system advertising off.
 
 Discovery supplies a name, never proof of identity. Only the paired
 `/serverinfo` reply carries `DaylightHostVersion=1`. After verifying the
@@ -156,7 +156,34 @@ cannot take its place. Disconnect, decline, expiry, stop or a failed
 certificate reply clear the pending state. The client must still complete
 the normal PIN challenge and prove certificate possession over TLS. The
 host exposes its own paired certificate list for selecting a controller.
-The protocol tests simulate both decisions without displaying any UI.
+The protocol tests simulate both decisions. A separate native test renders
+the actual sheets while the client performs this exchange on loopback.
+
+### Host controls
+
+The app delegate owns a single [host model](../Sources/DaylightHosting/HostPanelModel.swift).
+The [panel](../Sources/DaylightHosting/HostPanel.swift) enumerates displays
+and active private LANs while visible. Editing the allowed IP or opening
+the panel never starts a listener. Starting requests screen access,
+opens the Keychain identity and binds the chosen route. Startup can be
+cancelled while the Keychain is waiting. Discovery is opt-in for the run.
+
+The control queue returns an activity update every 250 ms while hosting.
+Each operator action invalidates older pending reads. The local pairing ID
+links the PIN decision to the final TLS proof and saved certificate. The UI
+shows the first eight hexadecimal digits of its SHA-256 fingerprint as a
+device label. Only the full certificate can authorise a stream. With multiple
+stored devices the operator must choose one or finish a new pairing.
+
+**Allow Once** grants one launch or resume within 60 seconds. A local UUID
+follows that grant through connection setup and streaming so that an old
+button action cannot cancel another session. Every grant starts with screen
+only. Keyboard and mouse access triggers a separate permission check when
+requested. Clipboard and file controls reflect the permissions negotiated
+with the connected peer. The host shows each transfer for review. The
+outgoing app still needs its own opt-in controls to open this channel.
+**Stop Sharing** invalidates the ticket and channel. **End Session** also
+stops the media and input. Both keep pairing and the listener intact.
 
 ## Moonlight compatibility
 
@@ -426,6 +453,11 @@ write callbacks.
 
 After the encrypted control start and both UDP probes, the Mac adapter
 preflights Screen Recording and looks up only the selected display ID.
+The capture filter excludes Daylight’s process, including new approval
+windows. A remote input source tags its events so the local AppKit monitor
+can discard remote actions aimed at Daylight. While a sheet is open the
+media queue pauses input and releases held keys and drags. These controls
+do not isolate other apps on the Mac. Only grant input to a trusted device.
 A missing display, denied permission, blanked screen, capture failure or
 ten seconds without the first picture ends the session. Another monitor
 can never substitute for the selected one. ScreenCaptureKit retains the

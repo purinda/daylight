@@ -3,7 +3,8 @@
 [Architecture](host-architecture.md) · [Work notes](host-work.md) · [Client roadmap](roadmap.md)
 
 A checked item has implementation and verification in this checkout. The
-host stays disabled in the app until the network, permission and UX gates pass.
+host starts off. The [local test build](../README.md#test-from-another-mac)
+exposes the approved controls on Apple silicon.
 
 ## 1. Library and session ownership
 
@@ -124,6 +125,11 @@ service starts as part of this milestone.
 ## 7. Product and release gates
 
 - [x] Prepare [side-by-side renders](mockups/compare.html) and an [offline walkthrough](mockups/hosting/index.html) for hosting, pairing, session approval, sharing and recovery.
-- [ ] Review and approve the [proposed journey](mockups/README.md#hosting-walkthrough) before implementing host controls, pairing, visible session state, consent or recovery in the Mac app.
+- [x] Approve the [hosting journey](mockups/README.md#hosting-walkthrough) and add the native sidebar, display, network, allowed IP and opt-in discovery controls.
+- [x] Exercise host PIN decisions, permission denial, single-use approval, cancellation, expiry, disconnect, sleep and device removal with the real Daylight client on loopback.
+- [x] Render native hosting and transfer sheets in light and dark appearances, including compact layouts and recovery. Verify address validation in the signed local build.
+- [x] Exclude the operator app from display capture, filter tagged input to Daylight and test held key release during sheet presentation with a recording sink.
+- [ ] Confirm screen exclusions, sheet isolation and input resumption on a live Mac, including native file panels and multiple displays.
+- [ ] Review and implement outbound client consent and transfer controls for the Daylight sharing channel. Verify them against this host on a second Mac.
 - [ ] Test real devices, stock Moonlight compatibility, native sharing, reconnects, sleep, quit and client regressions. Confirm no background process or open listener after exit.
 - [ ] Review licensing, corresponding source, dependency notices, codec terms, privacy declarations and signing before distribution.

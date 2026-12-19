@@ -259,9 +259,45 @@ through Add, server lookup, saving, reopening and forgetting.
 
 ## Embedded Mac host
 
-The [Rust host library](Rust/daylight-host) is under development for Apple
-silicon. Daylight opens as a client. It does not listen for incoming connections,
-capture your screen or share files. Hosting controls are still pending.
+The Apple silicon source build includes **Host This Mac**. Hosting starts off
+and runs inside Daylight. The published 1.2.1 download predates these controls.
+Run `./Scripts/build-app.sh release --local` and open
+`.build/daylight-host-app/release/Daylight.app`. The build uses the same settings
+and saved computers as the installed app. It leaves the installed copy in place.
+
+### Test from another Mac
+
+1. Use the current source build on both Macs. Connect them to the same trusted
+   private IPv4 subnet. On the host, choose **Host This Mac**, select the
+   display and network, and enter the **other Mac’s** IPv4 address in
+   **Allowed Device IP**. Keep **Show on Local Network** off for a direct test.
+2. Click **Start Hosting**. Allow Screen Recording and local network access
+   if prompted. If macOS requires a restart, reopen the same build and repeat
+   the setup. Check that the firewall allows incoming connections to Daylight.
+3. On the other Mac, choose **Add Computer**, enter the **host’s** IPv4 address
+   shown next to the network, add it and choose **Pair**. Enter its four-digit
+   PIN in **Pair a Device** on the host within 90 seconds. The client may
+   mention Sunshine’s PIN page. Use the host’s Daylight window for this step.
+4. On the host, check the paired device and choose **Allow Session…**.
+   Start with view-only access. Keyboard and mouse, system audio and the four
+   clipboard and file directions all start off. Click **Allow Once**, then
+   **Connect** on the other Mac within 60 seconds. Start at 1080p, 60 fps, SDR.
+5. **End Session** disconnects the device and keeps hosting available.
+   **Stop Hosting**, closing the main window, quitting, sleep or switching
+   users ends hosting. Pairings stay in the Mac Keychain. Use **Paired
+   Devices…** to check a fingerprint, choose between devices or forget one.
+
+If the session expires or fails, grant a fresh session before reconnecting.
+If the selected network or display disappears, review the selection and start
+hosting again. If port 47989 is busy, stop the conflicting host first.
+Keep sensitive windows and notifications off the shared display. Keyboard
+and mouse access lets a trusted peer operate apps on this Mac.
+
+**Sharing currently needs a test client.** The host can confirm transfers,
+cancel them or stop sharing without ending the desktop. The outgoing Mac
+client has no control yet to join the Daylight sharing channel. Its existing
+Sunshine clipboard uses a separate mechanism. Stock Moonlight compatibility
+and a physical two-device session still need verification.
 
 To exercise the host on one Apple silicon Mac, use the Xcode environment
 above and run
@@ -269,7 +305,7 @@ above and run
 ```sh
 ./Scripts/prepare-dependencies.sh
 swift test -c release --scratch-path .build/daylight-host-swift \
-  --filter ApplicationSessionTests
+  --filter 'ApplicationSessionTests|HostPanelModelTests|HostNavigationTests|LoopbackStreamTests/testHostPanel'
 ```
 
 These tests drive the app's session model through PIN pairing, an encrypted
@@ -281,11 +317,6 @@ audio, recorded input, private pasteboards and temporary files.
 See the [architecture](docs/host-architecture.md) and
 [delivery checklist](docs/host-milestones.md).
 
-Run `./Scripts/build-app.sh release --local` to build
-`.build/daylight-host-app/release/Daylight.app` without replacing the installed
-app or release artifacts. This isolates the build output only. Launching it
-uses the same settings and saved computers as the installed app.
-
 ## Mockups and plans
 
 Open the [interactive mockups](docs/mockups/index.html) locally in a browser.
@@ -293,10 +324,10 @@ The [computer picker](docs/mockups/01-hosts.png), [desktop controls](docs/mockup
 and [statistics](docs/mockups/03-statistics.png) use one set of components
 modelled on the Mac app.
 
-[Compare the current client and proposed host](docs/mockups/compare.html)
+[Compare the client and host designs](docs/mockups/compare.html)
 or try [Host This Mac](docs/mockups/hosting/index.html) with fictional devices.
 The [walkthrough](docs/mockups/README.md) covers pairing, consent and recovery.
-All actions are simulated. The hosting screens are pending design approval.
+All actions in the walkthrough are simulated.
 
 Validate [both clipboard directions](docs/clipboard.md#first-experiment)
 on each target desktop. The [desktop guide](docs/desktop.md), [architecture](docs/architecture.md),

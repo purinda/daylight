@@ -10,16 +10,18 @@ network or device permissions are used.
 | [Computers](index.html) | Discover or add a sample computer. Pair with Orchid, or edit Studio’s picture and connect. |
 | [Desktop](session-controls/index.html) | [Control guide](session-controls/README.md) for the pull-down bar, example clipboard and keyboard profiles. |
 | [Host This Mac](hosting/index.html) | Start the host, approve a device and share sample text and files. |
-| [Design comparison](compare.html) | Seven side-by-side views of the current Mac client and proposed Apple silicon hosting journey. Click any image to try that screen. |
+| [Design comparison](compare.html) | Seven side-by-side views of the original client and approved Apple silicon hosting journey. Click any image to try that screen. |
 | [Debug](debug.html) | Example timing trace and simulated benchmark. The ordinary prototype never loads debug.js. |
 
 ## Hosting walkthrough
 
-This proposal adds **Host This Mac** below the saved computers on Apple
-silicon. The current Mac app has no hosting controls. Outgoing connections
+The [native build](../../README.md#test-from-another-mac) adds **Host This Mac**
+below the saved computers on Apple silicon. Outgoing connections
 to Sunshine keep their current picture settings, keyboard controls and
 SSH clipboard. The controls below the window simulate another device or
-load a sample state. They are outside the proposed interface.
+load a sample state. They appear only in the walkthrough. The native host
+identifies paired devices by a short certificate fingerprint. The simulated
+client also demonstrates transfers while the outgoing Mac UI is pending.
 
 1. Open [Hosting](hosting/index.html) or use **Open walkthrough** in the
    comparison and select **Host This Mac**. Choose a display, interface
