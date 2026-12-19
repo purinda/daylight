@@ -49,7 +49,8 @@ service starts as part of this milestone.
 - [x] Exercise stereo Opus with synthetic silence and the encrypted RTP packet format.
 - [ ] Implement parity-based recovery, measure loss and verify against a separately installed Moonlight client.
 - [ ] Capture a selected display with ScreenCaptureKit and verify hardware H.264 SDR encoding on Apple silicon.
-- [ ] Add stereo Opus, keyboard and pointer. Verify permissions and release held input on every exit.
+- [x] Decode keyboard, pointer and scrolling control messages from the real Daylight client into a recording device. Exercise release on sleep.
+- [ ] Add system audio and native keyboard and pointer adapters. Verify permissions and release held input on every exit.
 - [ ] Measure latency, frame loss and thermal behaviour, then qualify HEVC and 4K.
 
 ## 7. Product and release gates

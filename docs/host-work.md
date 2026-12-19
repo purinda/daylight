@@ -85,3 +85,14 @@ Ten isolated release reruns passed. No timeout or assertion was relaxed.
 
 The full debug and release suites each passed 304 Swift and 46 Rust tests.
 All 18 Linux helper tests passed.
+
+## 23:55 AEDT · First 30-minute review
+
+Reviewed the control, stream and sharing commits and checked the 30-minute
+schedule. The client now sends a key pair, an absolute position, mouse
+press and release, and horizontal and vertical scrolling over encrypted
+ENet during the live test. Rust decoded each event into a recording device.
+Simulating sleep caused one release. No real events were posted. Next
+are native input mapping, selected-display capture and system audio.
+Remote input and system audio each require an independent local grant.
+Host display selection must never fall back to another screen.

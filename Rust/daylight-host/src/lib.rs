@@ -11,6 +11,7 @@ pub mod clipboard;
 pub mod control;
 mod ffi;
 pub mod files;
+pub mod input;
 pub mod launch;
 mod share_ffi;
 mod sharing;

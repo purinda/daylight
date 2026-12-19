@@ -48,9 +48,9 @@ public final class EmbeddedHost {
     }
 
     /// No user-facing entry point until the consent and capture gates pass.
-    func startLoopback(name: String, syntheticVideo: Bool = false,
+    func startLoopback(name: String, desktop: HostDesktop? = nil,
                        sharing: SharingPermissions = []) async throws -> LoopbackHost {
-        try await runtime.listen(name: name, syntheticVideo: syntheticVideo, grants: sharing)
+        try await runtime.listen(name: name, desktop: desktop, grants: sharing)
     }
 
     public func stop() {

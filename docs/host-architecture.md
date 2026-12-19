@@ -83,6 +83,17 @@ request. Resume replaces the transport and its counters. Disconnect, failed
 startup, inactivity or stop retire the transport. A fresh launch key is
 required each time.
 
+### Host input
+
+A control message must first pass authentication and the replay window.
+Only after the encrypted stream startup does the host pass input payloads
+to the [Rust parser](../Rust/daylight-host/src/input.rs). It accepts key
+transitions, absolute and relative motion, five mouse buttons and both
+scroll axes. Unsupported controllers and malformed messages cannot create
+events. Input is off by default. The media queue owns the device and
+releases held input on every teardown, including resume and sleep.
+The client integration test uses a recording device with no OS event sink.
+
 ## Two independent sharing features
 
 Daylight peers negotiate a versioned extension after authentication. Use a

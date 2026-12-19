@@ -28,18 +28,20 @@ final class HostRuntime: @unchecked Sendable {
         let http: ControlListener
         let https: ControlListener
         let rtsp: RTSPListener?
+        let desktop: HostDesktop?
         let sharing: SharingGate?
         var streamPort: UInt16?
         var transport: HostedStream?
         var waitingForPlay = false
 
-        init(queue: DispatchQueue, generation: UUID, syntheticVideo: Bool,
+        init(queue: DispatchQueue, generation: UUID, desktop: HostDesktop?,
              host: OpaquePointer, grants: SharingPermissions, handle: @escaping ControlListener.Handler) throws {
             let pairing = try HostPairing()
             self.generation = generation
             self.pairing = pairing
             sharing = grants.isEmpty ? nil : try SharingGate(queue: queue, host: host, pairing: pairing, grants: grants)
-            rtsp = syntheticVideo ? try RTSPListener(queue: queue) : nil
+            self.desktop = desktop
+            rtsp = desktop != nil ? try RTSPListener(queue: queue) : nil
             https = try ControlListener(queue: queue, identity: pairing.identity,
                                         verify: pairing.permitsTLS, handle: handle)
             http = try ControlListener(queue: queue, identity: nil, verify: { _ in false }, handle: handle)
@@ -90,15 +92,15 @@ final class HostRuntime: @unchecked Sendable {
 
     /// The optional stream endpoint belongs to the in-process media adapter.
     /// Without a bound endpoint all launch and resume requests fail closed.
-    func listen(name: String, syntheticVideo: Bool, grants: SharingPermissions) async throws -> LoopbackHost {
+    func listen(name: String, desktop: HostDesktop?, grants: SharingPermissions) async throws -> LoopbackHost {
         try Task.checkCancellation()
-        guard !name.utf8.contains(0), grants.isEmpty || syntheticVideo else { throw Failure.invalidConfiguration }
+        guard !name.utf8.contains(0), grants.isEmpty || desktop != nil else { throw Failure.invalidConfiguration }
         let generation = UUID()
         let run: Service = try queue.sync {
             guard service == nil, daylight_host_status(handle) == DL_HOST_STOPPED else {
                 throw Failure.unavailable
             }
-            let service = try Service(queue: queue, generation: generation, syntheticVideo: syntheticVideo,
+            let service = try Service(queue: queue, generation: generation, desktop: desktop,
                                       host: handle, grants: grants) { [weak self] path, fields, peer in
                 guard let self, self.service?.generation == generation else { throw CancellationError() }
                 return try self.respond(path: path, fields: fields, peer: peer)
@@ -172,7 +174,7 @@ final class HostRuntime: @unchecked Sendable {
         // The control listener rejects NUL and duplicate fields before dispatch.
         let fingerprint = peer.map { Array(SHA256.hash(data: $0)) } ?? []
         let launching = path == "/launch" || path == "/resume"
-        let next = launching && peer != nil && service.rtsp != nil ? try HostedStream() : nil
+        let next = launching && peer != nil ? try service.desktop.map { try HostedStream(desktop: $0) } : nil
         var activation = DLStreamLaunch()
         let xml: String = try fingerprint.withUnsafeBufferPointer { bytes in
             guard let response = DLHostRespond(handle, peer == nil ? nil : bytes.baseAddress, path,

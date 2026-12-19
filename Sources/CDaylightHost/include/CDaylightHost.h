@@ -1,5 +1,6 @@
 #ifndef DAYLIGHT_HOST_H
 #define DAYLIGHT_HOST_H
+#include "DLInput.h"
 #include "DLMedia.h"
 #include "DLVideo.h"
 #include "DLSharing.h"

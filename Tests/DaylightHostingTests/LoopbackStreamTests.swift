@@ -9,7 +9,7 @@ import XCTest
 final class LoopbackStreamTests: XCTestCase {
     func testDaylightDecodesEncryptedSyntheticDesktop() async throws {
         let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter()))
-        let run = try await host.startLoopback(name: "Test Mac", syntheticVideo: true)
+        let run = try await host.startLoopback(name: "Test Mac", desktop: .synthetic)
         defer { host.stop() }
         let endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))
         let client = SunshineSessionClient(store: IsolatedPairings())

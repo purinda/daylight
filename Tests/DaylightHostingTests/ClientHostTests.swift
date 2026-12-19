@@ -11,7 +11,7 @@ import XCTest
 final class ClientHostTests: XCTestCase {
     func testDiscoveryPairLaunchResumeCancelAndRevocation() async throws {
         let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter()))
-        let run = try await host.startLoopback(name: "Studio & Lab", syntheticVideo: true)
+        let run = try await host.startLoopback(name: "Studio & Lab", desktop: .synthetic)
         let streamPort = try XCTUnwrap(run.streamPort)
         defer { host.stop() }
         let endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))

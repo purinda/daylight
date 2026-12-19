@@ -2,13 +2,23 @@ import CDaylightHost
 import CoreVideo
 import Foundation
 
-/// One synthetic stream used to qualify the host with the actual client.
+/// Local permissions are established before a launch and cannot be
+/// changed by a client request. The synthetic desktop is view-only.
+struct HostDesktop: Sendable {
+    let input: HostInputFactory?
+
+    static let synthetic = HostDesktop(input: nil)
+}
+
+/// One stream from launch until disconnect.
 /// Own all mutable transport resources on the media queue. The control
 /// queue can drain this queue on shutdown, never the reverse.
 final class HostedStream: @unchecked Sendable {
     enum Failure: Error { case sockets, codec }
     let endpoints: StreamEndpoints
     private let queue = DispatchQueue(label: "app.daylight.host.media", qos: .userInteractive)
+    private let desktop: HostDesktop
+    private var input: HostInputSink?
     private var sockets: OpaquePointer?
     private var packetizer: OpaquePointer?
     private var encoder: HostVideoEncoder?
@@ -25,7 +35,8 @@ final class HostedStream: @unchecked Sendable {
     private var connected: (@Sendable () -> Void)?
     private var end: (@Sendable () -> Void)?
 
-    init() throws {
+    init(desktop: HostDesktop) throws {
+        self.desktop = desktop
         let alphabet = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
         func token() -> String { String((0..<16).map { _ in alphabet.randomElement()! }) }
         let audio = token(), video = token(), control = UInt32.random(in: 1...UInt32.max)
@@ -59,6 +70,8 @@ final class HostedStream: @unchecked Sendable {
 
     private func releaseResources() {
         connected = nil
+        input?.releaseAll()
+        input = nil
         videoTimer?.cancel()
         videoTimer = nil
         pump?.cancel()
@@ -96,7 +109,7 @@ final class HostedStream: @unchecked Sendable {
         deadline = .now() + .seconds(10)
         let network = DispatchSource.makeTimerSource(queue: queue)
         network.schedule(deadline: .now(), repeating: .milliseconds(audioMs), leeway: .microseconds(200))
-        network.setEventHandler { [weak self] in self?.poll(silence: silence, audioMs: audioMs) }
+        network.setEventHandler { [weak self] in self?.poll(silence: silence, audioMs: audioMs, width: launch.width, height: launch.height) }
         pump = network
         network.resume()
         let videoTimer = DispatchSource.makeTimerSource(queue: queue)
@@ -107,7 +120,7 @@ final class HostedStream: @unchecked Sendable {
         videoTimer.resume()
     }
 
-    private func poll(silence: Data, audioMs: Int) {
+    private func poll(silence: Data, audioMs: Int, width: Int, height: Int) {
         guard let sockets, let cipher else { return }
         guard DispatchTime.now() < deadline else { return finish() }
         for _ in 0..<32 {
@@ -118,8 +131,12 @@ final class HostedStream: @unchecked Sendable {
             if message.type == 0x0302 { forceIDR = true }
             if message.type == 0x0307, message.payload == Data([0]), !authenticated {
                 authenticated = true
+                input = desktop.input?(width, height)
                 connected?()
                 connected = nil
+            }
+            if authenticated, message.type == 0x0206 {
+                input?.receive(message.payload)
             }
             deadline = .now() + .seconds(10)
         }

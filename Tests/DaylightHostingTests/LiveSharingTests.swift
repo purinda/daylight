@@ -39,7 +39,9 @@ final class LiveSharingTests: XCTestCase {
     func testTwoWayClipboardAndFilesOnLiveStream() async throws {
         let workspace = NotificationCenter()
         let host = try XCTUnwrap(EmbeddedHost(workspace: workspace))
-        let run = try await host.startLoopback(name: "Mac", syntheticVideo: true, sharing: all)
+        let recorder = RecordingInput()
+        let desktop = HostDesktop(input: { _, _ in recorder })
+        let run = try await host.startLoopback(name: "Mac", desktop: desktop, sharing: all)
         defer { host.stop() }
         let endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))
         let client = SunshineSessionClient(store: IsolatedPairings())
@@ -66,6 +68,7 @@ final class LiveSharingTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         let first = try XCTUnwrap(decoder.latest?.number)
+        try await recorder.exercise()
         try await expectDenied(other, run, endpoint)
         let invitation = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
         let remote = try await SharingSession.connect(invitation, grants: all)
@@ -91,6 +94,7 @@ final class LiveSharingTests: XCTestCase {
         XCTAssertGreaterThan(try XCTUnwrap(decoder.latest?.number), first)
         workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
         XCTAssertEqual(host.status, .stopped)
+        XCTAssertEqual(recorder.releases, 1)
         XCTAssertTrue(local.permissions.isEmpty)
         let timeout = ContinuousClock.now.advanced(by: .seconds(3))
         while !remote.permissions.isEmpty, ContinuousClock.now < timeout {
