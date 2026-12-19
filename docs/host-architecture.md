@@ -548,6 +548,12 @@ first message waits on the ordered connection until the host starts
 reading. A failed or stalled reply closes the channel. A late completion
 cannot publish a previous binding after a desktop resume.
 
+Cancelling the client's connection attempt closes the pending pipe
+and returns cancellation to the caller. Before ticket submission the
+original invitation is still usable until its expiry. After binding,
+cancellation cannot restore the approval. The client never retries
+a submitted ticket.
+
 If the client drops the channel or the host ends
 sharing, both endpoints discard unfinished files and block outstanding
 clipboard decisions. The host removes the closed session handle. The

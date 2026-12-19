@@ -1462,3 +1462,17 @@ the credit window. Expiry and failed writes kept desktop input alive
 without restoring the spent grant. Completing an old write after
 resume could not publish the previous channel.
 All 39 related tests passed in debug and release.
+
+## 05:43 AEDT · Client cancellation while binding sharing
+
+When a controller cancelled while waiting for the grant, closing the
+pipe made the client report a denial. Reproduced this against the
+embedded host by withholding the grant. The client now preserves
+CancellationError and closes any session returned concurrently. A
+successful handshake cancels the setup timer on the pipe queue before
+the caller resumes.
+
+The loopback test cancelled once before opening a socket and then
+used that untouched invitation. Cancelling again with the grant pending
+left the one-time approval spent, kept sharing closed and preserved
+recorded input on the desktop. All 24 focused tests passed per build.

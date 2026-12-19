@@ -6,6 +6,58 @@ import XCTest
 @testable import DaylightPairing
 
 extension HostNetworkTests {
+    func testClientCancellationBeforeAndAfterSharingTicketSubmission() async throws {
+        let replies = StreamReplies([.stall], target: .sharingGrant)
+        let runtime = try XCTUnwrap(HostRuntime(store: nil, now: { .now }))
+        defer { runtime.stop() }
+        let (run, client, endpoint, peer) = try await pair(runtime, replies: replies)
+        let input = RecordingInput()
+        let desktop = HostDesktop(input: { _, _ in input }, open: HostDesktop.synthetic.open)
+        try run.authorize(peer, desktop, [.sendText, .receiveFiles])
+        let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                                    height: 720, fps: 60, bitrateKbps: 15_000)
+        let stream = try await play(launch)
+        defer { stream.stop() }
+        let ticket = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+        func attempt() -> Task<SharingSession, Error> {
+            Task { @MainActor in
+                try await SharingSession.connect(ticket, grants: [.receiveText, .sendFiles])
+            }
+        }
+        func expectCancellation(_ task: Task<SharingSession, Error>) async throws {
+            do {
+                let unexpected = try await task.value
+                unexpected.stop()
+                XCTFail("Returned a cancelled sharing session")
+            } catch is CancellationError {}
+        }
+        // Cancel synchronously on the main actor, before the first attempt
+        // can open a socket. The same invitation must remain usable.
+        let unused = attempt()
+        unused.cancel()
+        try await expectCancellation(unused)
+        XCTAssertEqual(replies.remainingActions, 1)
+        let pending = attempt()
+        defer { pending.cancel() }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while replies.remainingActions > 0, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(replies.remainingActions, 0)
+        let started = ContinuousClock.now
+        pending.cancel()
+        try await expectCancellation(pending)
+        XCTAssertLessThan(started.duration(to: .now), .seconds(2))
+        XCTAssertNil(run.sharing())
+        do {
+            _ = try await client.sharingInvitation(id: run.id, endpoint: endpoint)
+            XCTFail("Cancellation restored a spent sharing decision")
+        } catch let error as SessionError { XCTAssertEqual(error, .unauthorized) }
+        try await input.exercise()
+        XCTAssertEqual(input.releases, 0)
+        XCTAssertEqual(runtime.status, UInt8(DL_HOST_IN_SESSION))
+    }
+
     func testSharingWaitsForGrantWriteBeforeExposingTheSession() async throws {
         try await checkSharingGrant(.confirmed)
     }

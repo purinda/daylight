@@ -26,6 +26,7 @@ struct StreamReplies: Sendable {
     }
 
     var pendingWrites: Int { delayed.withLock { $0.count } }
+    var remainingActions: Int { actions.withLock { $0.count } }
 
     private func isRTSP(_ data: Data, step: UInt8) -> Bool {
         data.first == 0x80 && data.dropFirst(4).prefix(4) == Data([0, 0, 0, step])

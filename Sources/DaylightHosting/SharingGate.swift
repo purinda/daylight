@@ -180,9 +180,11 @@ extension SharingSession {
         let timeout = DispatchWorkItem { [weak pipe] in pipe?.stop() }
         queue.asyncAfter(deadline: .now() + 5, execute: timeout)
         defer { timeout.cancel() }
+        let session: SharingSession
         do {
-            return try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { completion in
+            session = try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                return try await withCheckedThrowingContinuation { completion in
                     pipe.send(Data([1, grants.rawValue]) + invitation.binding) { ok in
                         guard ok else { return completion.resume(throwing: SharingFailure.unavailable) }
                         pipe.receive { frame in
@@ -191,6 +193,9 @@ extension SharingSession {
                                 else { throw SharingFailure.denied }
                                 let engine = try SharingProtocol(local: grants, remote: remote)
                                 let session = SharingSession(queue: queue, pipe: pipe, engine: engine)
+                                // End setup on the pipe queue, even if the
+                                // caller takes longer to resume its task.
+                                timeout.cancel()
                                 session.listen()
                                 completion.resume(returning: session)
                             } catch { completion.resume(throwing: error) }
@@ -200,7 +205,17 @@ extension SharingSession {
             } onCancel: { pipe.stop() }
         } catch {
             pipe.stop()
+            // Closing the pipe also completes the pending send or receive.
+            // Preserve cancellation instead of reporting a rejected grant.
+            try Task.checkCancellation()
             throw error
         }
+        // A successful reply may have raced cancellation of the task
+        // waiting for the grant. Do not publish a cancelled session.
+        if Task.isCancelled {
+            session.stop()
+            throw CancellationError()
+        }
+        return session
     }
 }
