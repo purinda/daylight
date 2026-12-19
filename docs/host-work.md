@@ -194,3 +194,18 @@ libraries resolve to system paths. The bundle contains dependency notices.
 It was not opened or installed. It shares the installed app’s identity,
 so running it would also use the existing client settings. The local
 bundle retains the repository version and the host remains dormant.
+
+## 00:18 AEDT · Video recovery under controlled loss
+
+The host now uses the pinned nanors library already linked into Daylight.
+A test transport discarded the first encrypted datagram of every 720p
+picture after encoding. The real Moonlight client in Daylight reconstructed
+video and the hardware decoder reached ten pictures. The client counted
+parity with zero invalid parity packets. The standard 720p, 1440p and 4K
+tests and the blanked-display teardown test still passed. Oversized frames
+above 848 data packets use the original data-only format.
+
+The full Swift suites each passed 337 tests. Both Rust modes passed 63
+tests. All 18 Linux tests passed. The C sources passed strict syntax checks.
+The local arm64 bundle was rebuilt and verified. No independent Moonlight
+installation, real screen, real event target or physical LAN was used.

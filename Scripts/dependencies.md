@@ -23,7 +23,7 @@ to limit parallel compilation.
 | --- | --- | --- |
 | [moonlight-common-c bf0fe07](https://github.com/moonlight-stream/moonlight-common-c/tree/bf0fe07b3df9b1250c9627bbebe18c30c7b5118b) | Pairing and GameStream transport | GPLv3 |
 | [cgutman/enet dc2b340](https://github.com/cgutman/enet/tree/dc2b340ad5014bdda041b331a118410569475e04) | Core-specific ENet ABI | MIT |
-| [nanors 5438d0e](https://github.com/sleepybishop/nanors/tree/5438d0e7a3740edd3986b3d844a0988113bfa228) | Packet recovery | MIT |
+| [nanors 5438d0e](https://github.com/sleepybishop/nanors/tree/5438d0e7a3740edd3986b3d844a0988113bfa228) | Client packet recovery and host video parity | MIT |
 | [OpenSSL 4.1.1](https://github.com/openssl/openssl/tree/openssl-4.1.1) | libcrypto for the core and pairing | Apache 2.0 |
 | [Expat 2.11.0](https://github.com/libexpat/libexpat/tree/R_2_11_0) | Pairing XML | MIT |
 | [Opus 1.6.1](https://github.com/xiph/opus/tree/v1.6.1) | Audio decoding and synthetic host encoding | BSD 3-Clause |

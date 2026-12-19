@@ -52,7 +52,8 @@ service starts as part of this milestone.
 
 - [x] Deliver a synthetic H.264 desktop through encrypted RTSP, ENet control and UDP media to Daylight’s unmodified Moonlight client core. Check 720p, 1440p, 4K and automatic release after disconnect.
 - [x] Exercise stereo Opus with synthetic silence and the encrypted RTP packet format.
-- [ ] Implement parity-based recovery, measure loss and verify against a separately installed Moonlight client.
+- [x] Implement video parity and recover through the actual Daylight decoder when the first encrypted packet of every picture goes missing.
+- [ ] Add audio parity, measure recovery on a physical LAN and verify against a separately installed Moonlight client.
 - [x] Implement the ScreenCaptureKit source, feed generated Core Media samples through the adapter and hardware H.264 stream, and stop on a blank screen.
 - [ ] Verify actual display capture and permissions on an unlocked Mac with the operator present.
 - [x] Decode keyboard, pointer and scrolling control messages from the real Daylight client into a recording device. Exercise release on sleep.

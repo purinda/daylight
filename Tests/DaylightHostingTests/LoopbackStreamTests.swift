@@ -1,3 +1,4 @@
+import CMoonlight
 import DaylightHosts
 import DaylightStream
 import XCTest
@@ -9,10 +10,9 @@ import ScreenCaptureKit
 
 @MainActor
 final class LoopbackStreamTests: XCTestCase {
-    func testDaylightDecodesEncryptedSyntheticDesktop() async throws {
+    private func pairedHost() async throws -> (EmbeddedHost, LoopbackHost, HostEndpoint, SunshineSessionClient, Data) {
         let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter()))
         let run = try await host.startLoopback(name: "Test Mac", streaming: true)
-        defer { host.stop() }
         let endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))
         let store = IsolatedPairings()
         let client = SunshineSessionClient(store: store)
@@ -20,6 +20,12 @@ final class LoopbackStreamTests: XCTestCase {
             do { try run.approve(pin) } catch { XCTFail("Local approval failed") }
         }
         let der = try ClientCredentials.certificateDER(XCTUnwrap(store.load(run.id)).client.certificate)
+        return (host, run, endpoint, client, der)
+    }
+
+    func testDaylightDecodesEncryptedSyntheticDesktop() async throws {
+        let (host, run, endpoint, client, der) = try await pairedHost()
+        defer { host.stop() }
         for (width, height, bitrate) in [(1280, 720, 15_000), (2560, 1440, 35_000), (3840, 2160, 60_000)] {
             try run.authorize(der, .synthetic, [])
             let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: width,
@@ -35,17 +41,38 @@ final class LoopbackStreamTests: XCTestCase {
         }
     }
 
-    func testDisplayAdapterStreamEndsOnBlankAndReleasesControl() async throws {
-        let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter()))
-        let run = try await host.startLoopback(name: "Test Mac", streaming: true)
+    func testClientRecoversAfterLosingFirstDatagramOfEveryPicture() async throws {
+        let (host, run, endpoint, client, der) = try await pairedHost()
         defer { host.stop() }
-        let endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))
-        let store = IsolatedPairings()
-        let client = SunshineSessionClient(store: store)
-        try await client.pair(id: run.id, endpoint: endpoint) { pin in
-            do { try run.approve(pin) } catch { XCTFail("Local approval failed") }
+        var desktop = HostDesktop.synthetic
+        let send = desktop.sendVideo
+        let loss = OSAllocatedUnfairLock(initialState: (last: UInt32(0), count: 0))
+        desktop.sendVideo = { sockets, packet, frame in
+            let drop = loss.withLock { state in
+                guard state.last != frame else { return false }
+                state.last = frame
+                state.count += 1
+                return true
+            }
+            // The host sees a successful local send. No retransmission or
+            // fallback frame can bypass this loss pattern.
+            return drop || send(sockets, packet, frame)
         }
-        let der = try ClientCredentials.certificateDER(XCTUnwrap(store.load(run.id)).client.certificate)
+        try run.authorize(der, desktop, [])
+        let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                                     height: 720, fps: 60, bitrateKbps: 15_000)
+        try await receivePictures(launch, from: host) {
+            var statistics = RTP_VIDEO_STATS()
+            LiGetRTPVideoStats(&statistics)
+            XCTAssertGreaterThanOrEqual(loss.withLock { $0.count }, 10)
+            XCTAssertGreaterThan(statistics.packetCountFec, 0)
+            XCTAssertEqual(statistics.packetCountFecInvalid, 0)
+        }
+    }
+
+    func testDisplayAdapterStreamEndsOnBlankAndReleasesControl() async throws {
+        let (host, run, endpoint, client, der) = try await pairedHost()
+        defer { host.stop() }
         let source = OSAllocatedUnfairLock<DisplayCapture?>(initialState: nil)
         let stops = OSAllocatedUnfairLock(initialState: 0)
         let input = RecordingInput()

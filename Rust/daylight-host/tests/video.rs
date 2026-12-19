@@ -1,5 +1,6 @@
 use daylight_host::video::{
-    Packetizer, VideoError, dl_video_create, dl_video_destroy, dl_video_packetize,
+    EncodeShards, Packetizer, VideoError, dl_video_create, dl_video_create_fec, dl_video_destroy,
+    dl_video_packetize,
 };
 use std::{ffi::c_void, ptr, slice};
 
@@ -254,4 +255,228 @@ fn c_bridge_borrows_complete_datagrams_and_rejects_invalid_arguments() {
         dl_video_destroy(ptr::null_mut());
     }
     assert_eq!(&output[40..], IDR);
+}
+
+// Deterministic test codec. Protect every byte, including video flags and
+// the stream index, so a post-encode overwrite or stale padding is visible.
+unsafe extern "C" fn parity(
+    ptr: *mut u8,
+    length: usize,
+    data: u32,
+    recovery: u32,
+    stride: u32,
+) -> bool {
+    if ptr.is_null()
+        || !(1..=212).contains(&data)
+        || !(2..=43).contains(&recovery)
+        || data + recovery > 255
+        || !(528..=1424).contains(&stride)
+        || stride % 16 != 0
+        || length != ((data + recovery) * stride) as usize
+    {
+        return false;
+    }
+    // SAFETY: The packetizer exclusively lends this complete block.
+    let block = unsafe { slice::from_raw_parts_mut(ptr, length) };
+    let stride = stride as usize;
+    let (sources, targets) = block.split_at_mut(data as usize * stride);
+    if targets.iter().any(|&byte| byte != 0) {
+        return false;
+    }
+    let (first, rest) = targets.split_at_mut(stride);
+    first.fill(0xa5);
+    for packet in sources.chunks_exact(stride) {
+        if packet[0..2] != [0x90, 96] || packet[24] & 1 == 0 || packet[25..27] != [0, 0] {
+            return false;
+        }
+        for (output, &byte) in first.iter_mut().zip(packet) {
+            *output ^= byte;
+        }
+    }
+    for (i, target) in rest.chunks_exact_mut(stride).enumerate() {
+        for (output, &byte) in target.iter_mut().zip(first.iter()) {
+            *output = byte ^ (i + 1) as u8;
+        }
+    }
+    true
+}
+
+fn protected_video(size: u32, codec: EncodeShards) -> Box<Packetizer> {
+    // SAFETY: Test codecs borrow their exact buffers synchronously.
+    let handle = unsafe { dl_video_create_fec(size, Some(codec)) };
+    assert!(!handle.is_null());
+    // SAFETY: Take back the unique Box once for the test's Rust callbacks.
+    unsafe { Box::from_raw(handle) }
+}
+
+#[test]
+fn recovery_requires_a_codec_and_an_aligned_negotiated_packet_size() {
+    // SAFETY: The callback never retains a pointer or calls the packetizer.
+    unsafe {
+        assert!(dl_video_create_fec(992, None).is_null());
+        for size in [0, 64, 496, 513, 1407, 1424, 65504, u32::MAX] {
+            assert!(dl_video_create_fec(size, Some(parity)).is_null());
+        }
+        for size in [512, 992, 1408] {
+            let handle = dl_video_create_fec(size, Some(parity));
+            assert!(!handle.is_null());
+            dl_video_destroy(handle);
+        }
+    }
+    assert!(Packetizer::new(1424).is_ok());
+}
+
+#[test]
+fn protected_blocks_balance_shards_and_fall_back_above_four_full_blocks() {
+    const STRIDE: usize = 528;
+    const CAPACITY: usize = STRIDE - 32;
+    let mut video = protected_video(512, parity);
+    let mut sequence = 0u32;
+    let cases: &[&[usize]] = &[
+        &[1],
+        &[2],
+        &[3],
+        &[5],
+        &[7],
+        &[10],
+        &[11],
+        &[211],
+        &[212],
+        &[107, 106],
+        &[212, 212],
+        &[142, 142, 141],
+        &[160, 159, 159, 159],
+        &[212; 4],
+        &[849],
+        &[1023],
+        &[1023, 1],
+        &[1023; 4],
+        &[1],
+    ];
+    for (i, &blocks) in cases.iter().enumerate() {
+        let frame = i as u32 + 1;
+        let count: usize = blocks.iter().sum();
+        let last = if i % 2 == 0 { CAPACITY } else { 33 };
+        let unit = idr((count - 1) * CAPACITY + last - 8);
+        let mut packets = Vec::new();
+        video
+            .packetize(&unit, true, 90000, |bytes, number| {
+                assert_eq!(number, frame);
+                packets.push(bytes.to_vec());
+                true
+            })
+            .unwrap();
+        let mut packets = packets.into_iter();
+        let mut content = Vec::new();
+        for (index, &data) in blocks.iter().enumerate() {
+            let percent = if count > 848 { 0 } else { 20.max(200 / data) };
+            let recovery = (percent * data).div_ceil(100);
+            let mut check = [0xa5; STRIDE];
+            for shard in 0..data + recovery {
+                let packet = packets.next().unwrap();
+                let final_data = index + 1 == blocks.len() && shard + 1 == data;
+                assert_eq!(packet.len(), if final_data { 32 + last } else { STRIDE });
+                assert_eq!(&packet[..2], &[0x90, 96]);
+                assert_eq!(&packet[2..4], &(sequence as u16).to_be_bytes());
+                assert_eq!(&packet[4..8], &90000u32.to_be_bytes());
+                assert_eq!(&packet[8..16], &[0; 8]);
+                assert_eq!(&packet[20..24], &frame.to_le_bytes());
+                assert_eq!(
+                    packet[27] as usize,
+                    ((blocks.len() - 1) << 6) | (index << 4)
+                );
+                let fields = u32::from_le_bytes(packet[28..32].try_into().unwrap()) as usize;
+                assert_eq!(fields, (data << 22) | (shard << 12) | (percent << 4));
+                if shard < data {
+                    assert_eq!(&packet[16..20], &(sequence << 8).to_le_bytes());
+                    assert_eq!(
+                        packet[24],
+                        1 | if shard == 0 { 4 } else { 0 } | if shard + 1 == data { 2 } else { 0 }
+                    );
+                    assert_eq!(&packet[25..27], &[0, 0]);
+                    for (expected, &byte) in check.iter_mut().zip(&packet) {
+                        *expected ^= byte;
+                    }
+                    content.extend_from_slice(&packet[32..]);
+                } else {
+                    for byte in (16..20).chain(24..27).chain(32..STRIDE) {
+                        assert_eq!(packet[byte], check[byte] ^ (shard - data) as u8);
+                    }
+                }
+                sequence += 1;
+            }
+        }
+        assert!(packets.next().is_none());
+        let [lo, hi] = (last as u16).to_le_bytes();
+        assert_eq!(&content[..8], &[1, 0, 0, 2, lo, hi, 0, 0]);
+        assert_eq!(&content[8..], unit);
+    }
+    assert!(sequence > 4092);
+}
+
+#[test]
+fn a_short_prediction_after_a_large_frame_has_fresh_zero_padding() {
+    let mut video = protected_video(1408, parity);
+    video
+        .packetize(&idr(5 * 1392 - 8), true, 0, |_, _| true)
+        .unwrap();
+    let mut packets = Vec::new();
+    video
+        .packetize(P_FRAME, false, 1, |packet, frame| {
+            assert_eq!(frame, 2);
+            packets.push(packet.to_vec());
+            true
+        })
+        .unwrap();
+    assert_eq!(packets.len(), 3);
+    assert_eq!(&packets[0][32..40], &[1, 0, 0, 1, 13, 0, 0, 0]);
+    assert_eq!(&packets[0][40..], P_FRAME);
+    for (i, p) in packets[1..].iter().enumerate() {
+        assert_eq!(p.len(), 1424);
+        assert!(p[45..].iter().all(|&b| b == 0xa5 ^ i as u8));
+    }
+}
+
+#[test]
+fn failed_codec_or_emitter_retires_the_block_and_requires_a_new_idr() {
+    unsafe extern "C" fn single(
+        ptr: *mut u8,
+        length: usize,
+        data: u32,
+        recovery: u32,
+        stride: u32,
+    ) -> bool {
+        // SAFETY: Forward only a synchronously lent block to the test codec.
+        data == 1 && unsafe { parity(ptr, length, data, recovery, stride) }
+    }
+    let mut video = protected_video(992, single);
+    // Fail before emitting two data and two recovery packets.
+    assert_eq!(
+        video.packetize(&idr(969), true, 0, |_, _| panic!()),
+        Err(VideoError::Interrupted)
+    );
+    assert_eq!(
+        video.packetize(P_FRAME, false, 1, |_, _| panic!()),
+        Err(VideoError::NeedKeyframe)
+    );
+    let mut emitted = Vec::new();
+    let error = video.packetize(IDR, true, 2, |packet, frame| {
+        assert_eq!(frame, 2);
+        emitted.push(packet[3]);
+        emitted.len() < 2
+    });
+    assert_eq!(error, Err(VideoError::Interrupted));
+    assert_eq!(emitted, [4, 5]);
+    assert_eq!(
+        video.packetize(P_FRAME, false, 3, |_, _| panic!()),
+        Err(VideoError::NeedKeyframe)
+    );
+    video
+        .packetize(IDR, true, 4, |packet, frame| {
+            assert_eq!(frame, 3);
+            emitted.push(packet[3]);
+            true
+        })
+        .unwrap();
+    assert_eq!(emitted, [4, 5, 7, 8, 9]);
 }

@@ -171,6 +171,8 @@ private struct MediaParameters {
               attributes["x-nv-video[0].clientViewportHt"] == String(launch.height),
               attributes["x-nv-video[0].maxFPS"] == String(launch.fps),
               attributes["x-nv-vqos[0].bitStreamFormat"] == "0",
+              attributes["x-nv-vqos[0].fec.enable"] == "1",
+              attributes["x-nv-vqos[0].fec.minRequiredFecPackets"] == "2",
               attributes["x-nv-video[0].dynamicRangeMode"] == "0",
               attributes["x-ss-video[0].chromaSamplingType"] == "0",
               attributes["x-nv-audio.surround.numChannels"] == "2",
@@ -181,6 +183,7 @@ private struct MediaParameters {
         else { throw RTSPFailure.unsupported }
         packetSize = packet
         audioDuration = duration
-        bitrate = rate
+        // x-ml carries the original user budget, including recovery traffic.
+        bitrate = max(1, rate * 80 / 100)
     }
 }

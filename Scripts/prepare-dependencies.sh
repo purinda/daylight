@@ -16,6 +16,7 @@ stamp=$(shasum -a 256 Scripts/prepare-dependencies.sh | cut -d' ' -f1)-$arch
 ready() {
     [ -f "$deps/ready" ] && [ "$(cat "$deps/ready")" = "$stamp" ] &&
         [ -f "$deps/libDaylightCore.a" ] && [ -f "$deps/include/Limelight.h" ] &&
+        [ -f "$deps/include/nanors/rs.h" ] && [ -f "$deps/include/nanors/oblas_common.h" ] &&
         [ -f "$deps/include/opus_multistream.h" ] && [ -f "$deps/licenses/moonlight-common-c.txt" ]
 }
 if ready; then exit 0; fi
@@ -106,7 +107,8 @@ build core core-build -DOPENSSL_INCLUDE_DIR="$work/openssl/include" -DOPENSSL_CR
 build opus opus-build -DOPUS_PACKAGE_VERSION="$opus_version"
 
 cp core/src/Limelight.h "$deps/include/"
-mkdir -p "$deps/include/enet"
+mkdir -p "$deps/include/enet" "$deps/include/nanors"
+cp core/nanors/rs.h core/nanors/deps/obl/oblas_common.h "$deps/include/nanors/"
 cp core/enet/include/enet/*.h "$deps/include/enet/"
 cp opus/include/*.h "$deps/include/"
 cp core/LICENSE.txt "$deps/licenses/moonlight-common-c.txt"

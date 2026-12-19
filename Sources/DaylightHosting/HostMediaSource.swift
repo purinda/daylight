@@ -1,4 +1,6 @@
+import CDaylightHost
 import CoreGraphics
+import Foundation
 import CoreVideo
 
 /// Start only for an authenticated controller. The media clock pulls the
@@ -18,6 +20,14 @@ struct HostDesktop: Sendable {
 
     let input: HostInputFactory?
     let open: Open
+
+    // The datagram boundary sees sealed packets only. Exercising loss here
+    // leaves encoding, sequencing, parity and the client's decoder intact.
+    var sendVideo: @Sendable (OpaquePointer, Data, UInt32) -> Bool = { sockets, bytes, _ in
+        bytes.withUnsafeBytes {
+            dl_media_send(sockets, true, $0.bindMemory(to: UInt8.self).baseAddress, $0.count)
+        }
+    }
 
     init(input: HostInputFactory? = nil, open: @escaping Open) {
         self.input = input

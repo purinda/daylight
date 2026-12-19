@@ -95,7 +95,7 @@ final class HostedStream: @unchecked Sendable {
     }
 
     private func begin(_ launch: MediaLaunch, packetSize: Int, audioMs: Int, bitrate: Int) throws {
-        guard let video = dl_video_create(UInt32(packetSize)) else { throw Failure.codec }
+        guard let video = dl_video_create_fec(UInt32(packetSize), dl_fec_encode) else { throw Failure.codec }
         packetizer = video
         cipher = MediaCipher(launch)
         audio = try HostAudioEncoder(durationMs: audioMs)
@@ -214,8 +214,6 @@ final class HostedStream: @unchecked Sendable {
 
     private func sendPacket(_ packet: UnsafeRawBufferPointer, frame: UInt32) -> Bool {
         guard let sockets, let bytes = try? cipher?.video(packet, frame: frame) else { return false }
-        return bytes.withUnsafeBytes {
-            dl_media_send(sockets, true, $0.bindMemory(to: UInt8.self).baseAddress, $0.count)
-        }
+        return desktop.sendVideo(sockets, bytes, frame)
     }
 }

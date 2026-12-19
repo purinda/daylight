@@ -96,11 +96,29 @@ UDP probes enable media transmission.
 The host accepts either a synthetic source or an explicitly selected
 display. Rust packetises Annex B H.264 into GameStream RTP. The Mac
 transport encrypts video and stereo Opus, and uses the same pinned ENet
-library as the client with its own server instance. The initial loopback
-path sends data packets without parity. Missing frames can trigger an IDR
-request. Resume replaces the transport and its counters. Disconnect, failed
+library as the client with its own server instance. Missing frames can
+trigger a fresh keyframe request. Resume replaces the transport and its counters. Disconnect, failed
 startup, inactivity or stop retire the transport. A fresh launch key is
 required each time.
+
+### Video packet loss
+
+The negotiated profile requires video recovery and two or more parity
+packets. The encoder gets 80% of the requested bitrate to leave room for
+recovery traffic. Rust arranges each video frame in up to four blocks,
+each with up to 212 data packets plus 20% parity rounded up, with at least
+two parity packets. The existing pinned nanors library operates on the
+complete clear packets, including zero padding on a short final packet.
+Every data and parity packet is then encrypted separately. The host
+reuses one bounded buffer and never reuses a sequence number on retry.
+
+Frames requiring more than 848 data packets use the client's data-only
+layout. Above 4,092 data packets the packetizer requests a fresh keyframe.
+These limits need measurement with high-motion 4K content. The
+[loss test](../Tests/DaylightHostingTests/LoopbackStreamTests.swift)
+discards the first encrypted datagram of every synthetic picture and
+checks decoded pictures and the client’s parity counters. Audio recovery
+and sustained loss on an actual LAN remain separate checks.
 
 ### Local authorization
 

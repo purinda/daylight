@@ -73,6 +73,7 @@ final class RTSPTests: XCTestCase {
             "x-nv-video[0].clientViewportWd:1280", "x-nv-video[0].clientViewportHt:720", "x-nv-video[0].maxFPS:60",
             "x-nv-vqos[0].bitStreamFormat:0", "x-nv-video[0].dynamicRangeMode:0", "x-ss-video[0].chromaSamplingType:0",
             "x-nv-audio.surround.numChannels:2", "x-nv-video[0].packetSize:992", "x-nv-aqos.packetDuration:5",
+            "x-nv-vqos[0].fec.enable:1", "x-nv-vqos[0].fec.minRequiredFecPackets:2",
             "x-ml-video.configuredBitrateKbps:20000"
         ].map { "a=\($0) \r\n" }.joined()
         let sdp = mutate("v=0\r\no=client\r\ns=Desktop\r\n" + attributes + "t=0 0\r\nm=video 49161  \r\n")
@@ -93,13 +94,14 @@ final class RTSPTests: XCTestCase {
         _ = try Self.decrypt(host.respond(to: play), 7, launch)
         XCTAssertTrue(host.finished)
         XCTAssertThrowsError(try host.respond(to: play))
-        XCTAssertEqual(started, [[992, 5, 20000]])
+        XCTAssertEqual(started, [[992, 5, 16000]])
     }
 
     func testRejectsMalformedOrIncompatibleAnnouncements() throws {
         for (field, replacement) in [("Enabled:7", "Enabled:5"), ("Wd:1280", "Wd:3840"), ("FPS:60", "FPS:30"),
                                      ("numChannels:2", "numChannels:6"), ("packetSize:992", "packetSize:1"),
                                      ("bitStreamFormat:0", "bitStreamFormat:1"), ("packetDuration:5", "packetDuration:20"),
+                                     ("fec.enable:1", "fec.enable:0"), ("FecPackets:2", "FecPackets:5"),
                                      ("49161", "1"), ("t=0 0", "a=x-nv-video[0].maxFPS:60\r\nt=0 0")] {
             let launch = launch()
             let host = try XCTUnwrap(RTSPHandshake(launch: launch, endpoints: endpoints, port: 49159) { _, _, _ in
