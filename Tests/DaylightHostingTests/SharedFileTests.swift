@@ -64,6 +64,22 @@ final class SharedFileTests: XCTestCase {
         XCTAssertTrue(try Data(contentsOf: target) == bytes)
     }
 
+    func testRevokedBatchStopsBetweenChunksBeforePublication() throws {
+        let root = try directory()
+        let data = Data(repeating: 5, count: 3 * 65_536)
+        let sink = try SharedFileDestination(url: root.appending(path: "batch.bin"), size: UInt64(data.count))
+        var checks = 0
+        XCTAssertThrowsError(try sink.appendBatch(data, offset: 0) {
+            checks += 1
+            if checks == 2 { throw CancellationError() }
+        }) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertEqual(checks, 2)
+        let entry = try XCTUnwrap(try contents(root).first { $0.hasSuffix(".partial") })
+        XCTAssertEqual(try Data(contentsOf: root.appending(path: entry)).count, 65_536)
+        sink.cancel()
+        XCTAssertEqual(try contents(root), [])
+    }
+
     func testEmptyFileRoundTrip() throws {
         let root = try directory()
         let url = root.appending(path: "empty")

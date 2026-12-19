@@ -1,5 +1,6 @@
 import DaylightClipboard
 import Foundation
+import os
 
 /// A local decision applies to one authenticated arrival. Two copies of
 /// identical text can represent separate decisions, even within a stream.
@@ -57,6 +58,11 @@ final class SharingSession: @unchecked Sendable {
     private final class Incoming {
         let id: UInt64
         let size: UInt64
+        // Only this flag crosses queues. A blocked filesystem call can
+        // finish, but the worker must not start another chunk afterwards.
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        let cleanup = DispatchGroup()
+        var reserving = false
         var destination: SharedFileSink?
         var buffered = Data()
         var written: UInt64 = 0
@@ -69,14 +75,6 @@ final class SharingSession: @unchecked Sendable {
         }
     }
     private var receiving: Incoming?
-    // Reserving a large destination can suspend. Track the preparation
-    // before leaving the control queue so stop and decline can invalidate it.
-    private final class Reservation {
-        // Accessed on the I/O queue only.
-        var cancelled = false
-        var destination: SharedFileSink?
-    }
-    private var reservation: Reservation?
     private let now: HostRuntime.Clock
     private var sendProgress: ContinuousClock.Instant
     private var receiveProgress: ContinuousClock.Instant
@@ -120,19 +118,23 @@ final class SharingSession: @unchecked Sendable {
         sink.finish()
     }
 
-    private func discardIncoming() {
-        if let reservation {
-            writes.sync {
-                reservation.cancelled = true
-                reservation.destination?.cancel()
-                reservation.destination = nil
-            }
-            self.reservation = nil
-        }
-        if let destination = receiving?.destination {
-            writes.sync { destination.cancel() }
-        }
+    private func discardIncoming(reportCancellation: Bool = false) {
+        guard let file = receiving else { return }
         receiving = nil
+        file.cancelled.withLock { $0 = true }
+        // Never make host revocation or input release wait for storage.
+        // This runs after any in-flight append or flush on the same sink.
+        if let destination = file.destination {
+            writes.async(group: file.cleanup) { destination.cancel() }
+        }
+        // A peer can observe cancellation before our filesystem returns.
+        // Locally report it only once pending reservations and cleanup end.
+        guard reportCancellation else { return }
+        let id = transfer(file.id, .incoming)
+        file.cleanup.notify(queue: queue) { [weak self] in
+            guard let self, self.active else { return }
+            self.publish(.cancelled(id))
+        }
     }
 
     func listen() {
@@ -224,34 +226,34 @@ final class SharingSession: @unchecked Sendable {
 
     func accept(_ transfer: FileTransferID, makeDestination: @escaping (UInt64) throws -> SharedFileSink) async throws {
         let id = try incomingID(transfer)
-        let slot = Reservation()
-        let size = try queue.sync {
+        let file = try queue.sync {
             guard let incoming = receiving, incoming.id == id, incoming.destination == nil,
                   engine.permissions.contains(.receiveFiles), pipe.isReady else { throw SharingFailure.denied }
-            guard reservation == nil else { throw SharingFailure.busy }
-            reservation = slot
-            return incoming.size
+            guard !incoming.reserving else { throw SharingFailure.busy }
+            incoming.reserving = true
+            incoming.cleanup.enter()
+            return incoming
+        }
+        defer {
+            queue.sync { file.reserving = false }
+            file.cleanup.leave()
+        }
+        let destination = try await prepare(on: writes) { [cancelled = file.cancelled, size = file.size] in
+            guard !cancelled.withLock({ $0 }) else { throw SharingFailure.inactive }
+            return try makeDestination(size)
         }
         do {
-            try await prepare(on: writes) {
-                guard !slot.cancelled else { throw SharingFailure.inactive }
-                slot.destination = try makeDestination(size)
-            }
             try Task.checkCancellation()
             try queue.sync {
-                guard reservation === slot, receiving?.id == id else { throw SharingFailure.inactive }
+                guard receiving === file else { throw SharingFailure.inactive }
                 _ = try send(.accept, id: id)
-                receiving?.destination = writes.sync { slot.destination }
-                reservation = nil
+                file.destination = destination
                 receiveProgress = now()
             }
         } catch {
-            queue.sync {
-                if reservation === slot {
-                    writes.sync { slot.destination?.cancel() }
-                    reservation = nil
-                }
-            }
+            // The caller still owns this reservation. Finish discarding it
+            // before reporting that acceptance failed, off the host queue.
+            try await prepare(on: writes) { destination.cancel() }
             throw error
         }
     }
@@ -275,8 +277,12 @@ final class SharingSession: @unchecked Sendable {
     }
 
     private func cancelled(_ id: UInt64, sending: Bool) {
-        if sending { self.sending = nil } else { discardIncoming() }
-        publish(.cancelled(transfer(id, sending ? .outgoing : .incoming)))
+        if sending {
+            self.sending = nil
+            publish(.cancelled(transfer(id, .outgoing)))
+        } else {
+            discardIncoming(reportCancellation: true)
+        }
     }
 
     private func publish(_ event: SharingEvent) {
@@ -399,10 +405,17 @@ final class SharingSession: @unchecked Sendable {
         file.busy = true
         // An empty batch is possible only after verification, once all
         // previous batches have been staged (including a zero-length file).
-        writes.async { [weak self] in
+        writes.async { [weak self, cancelled = file.cancelled] in
             let result = Result {
-                if bytes.isEmpty { try destination.flush() }
-                else { try destination.appendBatch(bytes, offset: offset) }
+                func checkActive() throws {
+                    guard !cancelled.withLock({ $0 }) else { throw SharingFailure.inactive }
+                }
+                if bytes.isEmpty {
+                    try checkActive()
+                    try destination.flush()
+                } else {
+                    try destination.appendBatch(bytes, offset: offset, checkActive: checkActive)
+                }
             }
             self?.queue.async { [weak self] in
                 guard let self, self.active, let current = self.receiving,

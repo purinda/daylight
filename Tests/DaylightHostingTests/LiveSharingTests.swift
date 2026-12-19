@@ -25,7 +25,15 @@ final class LiveSharingTests: XCTestCase {
     }
 
     func testRevocationWhileBothPeersAreWritingDiscardsFilesAndStopsClipboard() async throws {
-        try await exchange(ending: .revocation)
+        try await exchange(ending: .revocation(nil))
+    }
+
+    func testRevocationReleasesInputDuringStalledReservation() async throws {
+        try await exchange(ending: .revocation(.reservation))
+    }
+
+    func testRevocationReleasesInputDuringStalledFlush() async throws {
+        try await exchange(ending: .revocation(.flush))
     }
 
     func testIdleFileOfferExpiresWithoutClosingClipboardOrOppositeTransfer() async throws {
@@ -40,7 +48,7 @@ final class LiveSharingTests: XCTestCase {
         try await exchange(ending: .sleep, exercise: .slowStorage)
     }
 
-    private enum Ending { case sleep, interfaceLoss, revocation }
+    private enum Ending { case sleep, interfaceLoss, revocation(StoragePause.Stage?) }
     private enum Exercise { case ordinary, expiry, fileConflicts, slowStorage }
 
     private func exchange(ending: Ending, codec: HostVideoCodec = .h264, exercise: Exercise = .ordinary) async throws {
@@ -166,8 +174,12 @@ final class LiveSharingTests: XCTestCase {
             try await recorder.exercise()
         }
         switch ending {
-        case .revocation:
-            try await concurrentTransfers(a, b, recorder, decoder) { try run.revoke(der) }
+        case .revocation(let stage):
+            if let stage {
+                try await checkRevocation(a, b, recorder, during: stage) { try run.revoke(der) }
+            } else {
+                try await concurrentTransfers(a, b, recorder, decoder) { try run.revoke(der) }
+            }
             XCTAssertEqual(host.status, .available)
             XCTAssertTrue(run.pairedCertificates().isEmpty)
             XCTAssertNil(run.sharing())
@@ -443,7 +455,9 @@ final class LiveSharingTests: XCTestCase {
         let unfinished = directory.appendingPathComponent("Interrupted.bin")
         try await local.accept(interrupted, at: unfinished)
         try local.cancel(interrupted)
+        XCTAssertFalse(manager.fileExists(atPath: unfinished.path))
         try await remoteInbox.take(.cancelled(race))
+        try await localInbox.take(.cancelled(interrupted))
         XCTAssertFalse(manager.fileExists(atPath: unfinished.path))
         XCTAssertEqual(try manager.contentsOfDirectory(atPath: directory.path).count, 4)
     }

@@ -424,6 +424,18 @@ an unanswered offer. A newer transfer going the other way and clipboard
 remain available. If a TLS write itself stalls or cancellation cannot be
 sent, the sharing channel closes. The desktop continues independently.
 
+Revocation invalidates the incoming offer on the control queue. It never
+waits for a reservation, a staged write or a flush to finish before
+stopping the stream and releasing input. A worker checks cancellation
+between chunks. If a filesystem operation is already in progress, its
+private staging entry can remain until that operation returns. Cleanup
+runs on the same serial worker. A late reservation cannot accept an offer
+and a late flush cannot authorize publication. For a cancelled transfer
+on a live channel, the sender can learn of cancellation immediately. The
+receiver signals local cancellation after its worker finishes cleanup.
+The final grant check and atomic publication still run together on the
+control queue.
+
 ## Verification boundaries
 
 Use deterministic Rust tests with synthetic identities, text and file

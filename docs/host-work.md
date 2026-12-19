@@ -734,3 +734,29 @@ storage case. Three 4K HEVC release runs moved 64 MiB each way in
 351–365 ms on loopback. Clipboard p95 stayed at or below 2.2 ms and
 recorded input p95 below 6 ms during those transfers. These are synthetic
 local timings. Next check revocation while a file worker is blocked.
+
+## 02:41 AEDT · Revocation while the filesystem is blocked
+
+Before the change, holding either the host's reservation or its final
+flush prevented revocation from returning. Recorded input was still held
+after two seconds in both tests. The host control queue now invalidates
+the offer and grants without synchronously joining the storage worker.
+Only the in-flight filesystem operation can delay staging cleanup. The
+worker checks cancellation between 64 KiB writes and a late callback
+cannot publish. The final metadata and atomic publish still run together
+with the grant check, so the tests do not bound a stalled rename.
+
+An intermediate run caught a race between remote cancellation and
+removal of a partial file. A receiver now signals local cancellation
+only when its own cleanup has finished. The test checks the destination
+immediately, waits for both endpoints and verifies the entire directory.
+A separate debug run saw one connection failure at sharing startup and
+two subsequent lookup failures before any delayed storage operation.
+The next run did not reproduce those connection failures. The same
+symptoms occurred at 01:39. Keep the existing deadlines, authentication
+and assertions and collect better failure details on repeated starts.
+
+After the cleanup fix, all 31 focused tests passed in both configurations
+with no warnings. Six additional release runs passed across both held
+operations. Revocation and input release finished before storage resumed,
+the unfinished file disappeared and the selected source was unchanged.

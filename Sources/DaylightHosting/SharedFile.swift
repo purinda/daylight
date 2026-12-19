@@ -183,9 +183,10 @@ protocol SharedFileSink: AnyObject {
 extension SharedFileSink {
     /// Combine small arrivals while the disk is busy, then keep individual
     /// staging writes within the same bound as a single wire chunk.
-    func appendBatch(_ bytes: Data, offset: UInt64) throws {
+    func appendBatch(_ bytes: Data, offset: UInt64, checkActive: () throws -> Void = {}) throws {
         var remaining = bytes
         while !remaining.isEmpty {
+            try checkActive()
             let chunk = remaining.prefix(maxChunkSize)
             try append(chunk, offset: offset + UInt64(bytes.count - remaining.count))
             remaining.removeFirst(chunk.count)

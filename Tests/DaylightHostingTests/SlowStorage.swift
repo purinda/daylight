@@ -6,8 +6,8 @@ import os
 
 /// Hold the real Mac staging file at a chosen operation. Only the storage
 /// worker waits. A timeout is a test failure, never a substitute for release.
-private final class StoragePause: Sendable {
-    enum Stage { case append, flush }
+final class StoragePause: Sendable {
+    enum Stage { case reservation, append, flush }
     private let entered = OSAllocatedUnfairLock(initialState: false)
     private let resume = DispatchSemaphore(value: 0)
 
@@ -39,6 +39,7 @@ private final class SlowStorage: SharedFileSink {
         self.target = try SharedFileDestination(url: url, size: size)
         self.stage = stage
         self.pause = pause
+        if stage == .reservation { try pause.wait() }
     }
 
     func append(_ bytes: Data, offset: UInt64) throws {
@@ -56,6 +57,57 @@ private final class SlowStorage: SharedFileSink {
 }
 
 extension LiveSharingTests {
+    func checkRevocation(_ host: LoadPeer, _ client: LoadPeer, _ input: RecordingInput,
+                         during stage: StoragePause.Stage, revoke: @escaping @Sendable () throws -> Void) async throws {
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: folder) }
+        let source = folder.appendingPathComponent("source.bin")
+        let destination = folder.appendingPathComponent("received.bin")
+        let data = Data(repeating: 0x39, count: 512 * 1024 + 1)
+        try data.write(to: source)
+        let sent = try await client.session.offer(source)
+        let receive = try await host.inbox.takeOffer(for: sent, source: source, size: data.count)
+        let pause = StoragePause()
+        defer { pause.release() }
+        let accepting = Task {
+            try await host.session.accept(receive) { size in
+                try SlowStorage(url: destination, size: size, stage: stage, pause: pause)
+            }
+        }
+        try await pause.waitUntilBlocked()
+        XCTAssertEqual(try manager.contentsOfDirectory(atPath: folder.path).count, 2)
+        let finished = OSAllocatedUnfairLock(initialState: false)
+        let revoking = Task.detached {
+            try revoke()
+            finished.withLock { $0 = true }
+        }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !finished.withLock({ $0 }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        // Check before releasing the worker. Waiting on the host queue
+        // here would hide the dependency under test.
+        XCTAssertEqual(input.releases, 1)
+        XCTAssertTrue(finished.withLock { $0 })
+        XCTAssertFalse(manager.fileExists(atPath: destination.path))
+        pause.release()
+        try await revoking.value
+        if stage == .reservation {
+            do {
+                try await accepting.value
+                XCTFail("A late reservation accepted a revoked offer")
+            } catch { XCTAssertEqual(error as? SharingFailure, .inactive) }
+        } else { try await accepting.value }
+        let cleanup = ContinuousClock.now + .seconds(3)
+        while try manager.contentsOfDirectory(atPath: folder.path).count > 1, ContinuousClock.now < cleanup {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(try manager.contentsOfDirectory(atPath: folder.path), [source.lastPathComponent])
+        XCTAssertTrue(try Data(contentsOf: source) == data)
+    }
+
     func checkSlowStorage(_ host: LoadPeer, _ client: LoadPeer,
                           _ input: RecordingInput, _ decoder: VideoDecoder) async throws {
         let manager = FileManager.default
