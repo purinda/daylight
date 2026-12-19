@@ -306,9 +306,12 @@ final class LoopbackStreamTests: LoopbackTestCase {
                 try await source.measure(decoder, duration: extended ? .seconds(30) : .milliseconds(600))
                 let clock = LoopbackVideoClock.timing
                 let difference = try XCTUnwrap(clock.elapsedDifferenceMS)
+                let firstSubmit = try XCTUnwrap(clock.firstSubmitMS)
                 print("Video clock \(width)x\(height) elapsedDifferenceMS=\(String(format: "%.2f", difference)) " +
                       "longestIntervalTicks=\(clock.longestInterval) frameGaps=\(clock.frameGaps) " +
-                      "invalidTimestamps=\(clock.invalidTimestamps) firstDiscontinuity=\(clock.firstDiscontinuity ?? 0)")
+                      "invalidTimestamps=\(clock.invalidTimestamps) firstDiscontinuity=\(clock.firstDiscontinuity ?? 0) " +
+                      "firstSubmitMS=\(String(format: "%.2f", firstSubmit)) " +
+                      "requestIDR=\(clock.lastRefreshRequest ?? 0) recovery=\(clock.recoveryFrame ?? 0)")
                 XCTAssertEqual(clock.invalidTimestamps, 0)
                 XCTAssertEqual(host.status, .inSession)
             }

@@ -76,6 +76,7 @@ service starts as part of this milestone.
 - [x] Exercise stereo Opus with synthetic silence and the encrypted RTP packet format.
 - [x] Implement video parity and recover through the actual Daylight decoder when the first encrypted packet of every picture goes missing.
 - [x] Recover on H.264 and HEVC after a whole picture and its parity are lost, without reconnecting.
+- [x] Reject a picture in the client decoder callback. Verify that the real client requests a keyframe and resumes playback on the same session.
 - [x] End the session and release input and sharing on sustained local video send failure despite active control traffic.
 - [x] Recover after partial sends and repeated local errors in H.264 and HEVC. Cross the video timeout with healthy traffic and recover again.
 - [x] Add audio parity and recover two missing encrypted Opus packets per block through the client’s actual audio queue on loopback.

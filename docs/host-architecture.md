@@ -221,7 +221,10 @@ pauses the media sender for 250 ms. It checks the timestamp gap and
 picture numbers in the real client decoder callback. The motion tests
 compare the elapsed RTP time with the interval between the first and last
 client submissions. Variable encode, delivery and decode delays affect
-the endpoints of this measurement.
+the endpoints of this measurement. The probe also measures the first
+decoder submission and identifies a refresh request and the next accepted
+keyframe. A test rejects one compressed picture after playback starts
+and checks that decoding resumes over the same connection.
 
 ### Measuring moving pictures
 

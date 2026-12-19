@@ -22,8 +22,18 @@ enum LoopbackVideoClock {
         var frameGaps = 0
         var invalidTimestamps = 0
         var firstDiscontinuity: Int32?
+        var firstSubmitMS: Double?
+        var lastRefreshRequest: Int32?
+        var recoveryFrame: Int32?
 
-        mutating func record(_ sample: Sample) {
+        mutating func record(_ sample: Sample, result: Int32, keyframe: Bool, completed: ContinuousClock.Instant) {
+            if firstSubmitMS == nil { firstSubmitMS = (completed - sample.observed) / .milliseconds(1) }
+            if result == DR_NEED_IDR {
+                lastRefreshRequest = sample.frame
+                recoveryFrame = nil
+            } else if result == DR_OK, keyframe, lastRefreshRequest != nil, recoveryFrame == nil {
+                recoveryFrame = sample.frame
+            }
             if let last {
                 let delta = sample.ticks &- last.ticks
                 let gap = sample.frame != last.frame &+ 1
@@ -63,11 +73,16 @@ enum LoopbackVideoClock {
                 let sample = unit.map {
                     Sample(frame: $0.pointee.frameNumber, ticks: $0.pointee.rtpTimestamp, observed: .now)
                 }
-                let original = LoopbackVideoClock.state.withLock { current in
-                    if let sample { current.timing.record(sample) }
-                    return current.submit
+                let keyframe = unit?.pointee.frameType == FRAME_TYPE_IDR
+                let original = LoopbackVideoClock.state.withLock { $0.submit }
+                let result = original?(unit) ?? DR_NEED_IDR
+                if let sample {
+                    let completed = ContinuousClock.now
+                    LoopbackVideoClock.state.withLock {
+                        $0.timing.record(sample, result: result, keyframe: keyframe, completed: completed)
+                    }
                 }
-                return original?(unit) ?? DR_NEED_IDR
+                return result
             }
             return LiStartConnection(server, config, listener, video, audio, context, flags, audioContext, audioFlags)
         }
@@ -76,6 +91,40 @@ enum LoopbackVideoClock {
 }
 
 extension LoopbackStreamTests {
+    func testClientDecoderCanRequestAFreshKeyframeAndResumePlayback() async throws {
+        let (host, run, endpoint, client, der) = try await pairedHost()
+        defer { host.stop() }
+        try run.authorize(der, .synthetic, [])
+        let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                                    height: 720, fps: 60, bitrateKbps: 15_000)
+        let stream = LoopbackVideoClock.stream()
+        let decoder = VideoDecoder()
+        defer { decoder.shutdown() }
+        let rejected = OSAllocatedUnfairLock(initialState: false)
+        try await stream.startLoopback(launch) { data, codec in
+            if (decoder.latest?.number ?? 0) >= 10, rejected.withLock({ old in
+                defer { old = true }
+                return !old
+            }) { return false }
+            return decoder.submit(data, codec: codec)
+        }
+        defer { stream.stop() }
+        let deadline = ContinuousClock.now + .seconds(4)
+        while (decoder.latest?.number ?? 0) < 24, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(rejected.withLock { $0 })
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(decoder.latest?.number), 24)
+        let timing = LoopbackVideoClock.timing
+        let request = try XCTUnwrap(timing.lastRefreshRequest)
+        let recovery = try XCTUnwrap(timing.recoveryFrame)
+        XCTAssertGreaterThan(request, 10)
+        XCTAssertGreaterThan(recovery, request)
+        XCTAssertGreaterThan(try XCTUnwrap(timing.last?.frame), recovery)
+        XCTAssertEqual(timing.invalidTimestamps, 0)
+        XCTAssertEqual(host.status, .inSession)
+    }
+
     func testVideoClockIncludesMissedTimerTicksWithoutBurstingOrSkippingFrameNumbers() async throws {
         let (host, run, endpoint, client, der) = try await pairedHost()
         defer { host.stop() }

@@ -1030,3 +1030,48 @@ warmup recorded one discontinuity before the measured interval. The
 second run placed a frame number gap at picture six for both codecs.
 Neither 4K run showed that gap. Investigate cold decoder startup and the
 audio clock under load separately. H.264 still misses 60 fps at 4K.
+
+## 03:52 AEDT · Full verification and sharing load
+
+Through commit `8089d95` all 418 Swift tests passed in debug and release,
+including 158 hosting tests per build. Both Rust configurations passed
+68 tests each. Formatting, Clippy, strict C11 and 18 Linux tests passed.
+The local arm64 bundle passed signature, plist, single executable,
+dependency notice and system linkage checks. No installation, external
+publication, LAN listeners, physical display capture or UI changes.
+
+The same pairing completed 32 more release reconnects in 22.94 seconds.
+With 4K HEVC active, three simultaneous 64 MiB transfers each way took
+350–352 ms. Input p95 stayed under 6.1 ms and both clipboard directions
+under 2.1 ms. The intermittent transport failure did not recur. Keep the
+test diagnostics until an actual numeric reason is observed.
+
+Seven of eight fresh release test processes saw a picture number gap at
+frame six on the first 1440p stream. None saw one on the subsequent 4K
+stream. These were warmup events and need separate investigation from
+the sustained performance measurements.
+
+## 03:54 AEDT · Identify the first-stream picture gap
+
+Added test-only observation of the real decoder submission result, time
+in the first submission, last request for a keyframe and first accepted
+keyframe after that request. Rejected one picture deliberately after ten
+decoded pictures. The client requested another keyframe and resumed on
+the same authenticated connection. All four focused tests passed in
+debug and release after this test-only change.
+
+Ran eight more isolated release processes, alternating H.264 and HEVC.
+All eight first 1440p streams requested a decoder refresh at picture four.
+Seven accepted a keyframe at picture six and one at picture seven. First
+submission took 42.72–44.10 ms for H.264 and 53.98–55.99 ms for HEVC.
+The subsequent 4K streams took 8.45–9.48 ms and requested no refresh.
+All timestamps advanced. A refresh during decoder startup explains the
+gap. The callback alone cannot distinguish a full decoder queue from
+another local submission failure. Resolution and startup order remain
+confounded.
+
+Next vary the starting resolution and measure decoder admission during
+warmup. Keep the bound of three pending frames and check both codecs
+before changing any scheduling. Also measure audio delivery while the
+media queue is busy, particularly at 4K H.264. Preserve the isolated
+loopback setup and leave installed Daylight and permissions unchanged.
