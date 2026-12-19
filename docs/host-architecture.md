@@ -85,6 +85,15 @@ verify this ordering with both ends of a live stream. Test diagnostics
 can report the phase and numeric socket or TLS error without addresses,
 credentials or clipboard contents.
 
+The same boundary applies to [interrupted resume requests](../Tests/DaylightHostingTests/InterruptedResumeTests.swift).
+When both socket attempts fail before submission, the original desktop,
+input and sharing remain live. The unused local decision keeps its
+original expiry. Once the host accepts a resume it releases the old
+input and sharing grants. A client that loses the reply cannot infer
+whether the host committed the change. It never replays the request.
+Without RTSP PLAY the new session expires after 20 seconds. A new
+launch needs a fresh decision even on the same pairing.
+
 ## Optional network discovery
 
 The internal LAN start API takes an explicit advertising choice. It

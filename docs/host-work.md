@@ -1305,3 +1305,21 @@ request leaves the prior stream intact and a missing response after
 submission never causes a second resume or reuses a sharing decision.
 Physical LAN, real permission prompts, signed Keychain persistence,
 stock Moonlight and the host interface remain outside these fixtures.
+
+## 05:01 AEDT · Interrupting a live resume
+
+Added two authenticated loopback cases. With both local socket attempts
+blocked before submission, the current desktop kept decoding and accepted
+recorded input, Unicode text and a file in each direction. An explicit
+retry used the original, still valid local decision once.
+
+In the second case the replacement socket reached the host. The fixture
+discarded a successful resume reply at the client boundary. The client
+sent no second request. The host released old input and both sharing
+endpoints, refused sharing before PLAY and expired the idle replacement
+on its real 20-second timer. Both cases required the new narrower text
+grant for sharing. All 29 focused tests passed in each configuration.
+
+This simulates loss after a successful write. Next check whether the host
+can release a pending desktop sooner when its own response write fails,
+without interrupting a newer stream or one already playing.
