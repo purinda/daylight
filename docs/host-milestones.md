@@ -74,6 +74,7 @@ service starts as part of this milestone.
 - [x] Hold TLS write completions with eight queued clipboard messages. Preserve file receipts, credit and cancellation in both directions and retry the unsent copy.
 - [x] Pause real staging writes and final flush during a live transfer. Verify clipboard, input, video and the opposite transfer continue before releasing the disk worker.
 - [x] Revoke the active controller during a blocked reservation and a final flush. Verify input is released before storage resumes and no late file is published.
+- [x] Exercise sleep, display sleep and user switch notifications during blocked file operations. Verify a quick return cannot resume the stream, restore clipboard access or publish a file.
 - [x] Cancel a blocked reservation, write or flush and offer a replacement to the same destination. Check both clipboard directions and the opposite file transfer while the original worker waits.
 - [x] Resume a desktop during blocked final file flushes on both peers. Select the same destinations again and check that old workers cannot overwrite or recreate either file.
 - [x] Defer normal quit until pending host file cleanup finishes. Check a blocked reservation, a cancelled write and a prior host run's flush with the app delegate on loopback.

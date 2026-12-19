@@ -681,6 +681,14 @@ receiver signals local cancellation after its worker finishes cleanup.
 The final grant check and atomic publication still run together on the
 control queue.
 
+The [live sharing tests](../Tests/DaylightHostingTests/LiveSharingTests.swift)
+also send sleep, display sleep and user switch notifications through a
+private notification center. Each test signals wake or return while an
+incoming file operation is still blocked. Input and sharing are already
+disabled when the notification handlers return. Releasing the worker
+removes the staged file. The host stays stopped. These tests cover
+notification handling without suspending macOS or changing users.
+
 ### Quitting with an unfinished file
 
 The [host runtime](../Sources/DaylightHosting/HostRuntime.swift) tracks

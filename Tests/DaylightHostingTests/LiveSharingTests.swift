@@ -44,6 +44,21 @@ final class LiveSharingTests: LoopbackTestCase {
         try await exchange(ending: .revocation(.flush))
     }
 
+    func testSleepCancelsThePendingFileReservationBeforeWake() async throws {
+        try await exchange(ending: .workspace(NSWorkspace.willSleepNotification,
+                                              NSWorkspace.didWakeNotification, .reservation))
+    }
+
+    func testDisplaySleepEndsSharingDuringAStalledWrite() async throws {
+        try await exchange(ending: .workspace(NSWorkspace.screensDidSleepNotification,
+                                              NSWorkspace.screensDidWakeNotification, .append))
+    }
+
+    func testUserSwitchCancelsTheFinalFlushBeforeReactivation() async throws {
+        try await exchange(ending: .workspace(NSWorkspace.sessionDidResignActiveNotification,
+                                              NSWorkspace.sessionDidBecomeActiveNotification, .flush))
+    }
+
     func testIdleFileOfferExpiresWithoutClosingClipboardOrOppositeTransfer() async throws {
         try await exchange(ending: .sleep, exercise: .expiry)
     }
@@ -68,7 +83,10 @@ final class LiveSharingTests: LoopbackTestCase {
         try await exchange(ending: .sharingLoss(hostStops: true))
     }
 
-    private enum Ending { case sleep, interfaceLoss, sharingLoss(hostStops: Bool), revocation(StoragePause.Stage?) }
+    private enum Ending {
+        case sleep, interfaceLoss, sharingLoss(hostStops: Bool), revocation(StoragePause.Stage?)
+        case workspace(Notification.Name, Notification.Name, StoragePause.Stage)
+    }
     private enum Exercise { case ordinary, portConflict, expiry, fileConflicts, slowStorage, replaceCancelled }
 
     private func exchange(ending: Ending, motion4K: HostVideoCodec? = nil, exercise: Exercise = .ordinary) async throws {
@@ -242,12 +260,21 @@ final class LiveSharingTests: LoopbackTestCase {
             XCTAssertEqual(host.status, .stopped)
         case .revocation(let stage):
             if let stage {
-                try await checkRevocation(a, b, recorder, during: stage) { try run.revoke(der) }
+                try await checkInterruption(a, b, recorder, during: stage) { try run.revoke(der) }
             } else {
                 try await concurrentTransfers(a, b, recorder, decoder) { try run.revoke(der) }
             }
             XCTAssertEqual(host.status, .available)
             XCTAssertTrue(run.pairedCertificates().isEmpty)
+            XCTAssertNil(run.sharing())
+        case .workspace(let stop, let resume, let stage):
+            // Simulate a quick return while the old worker still holds
+            // the file. Only the embedded host observes this private center.
+            try await checkInterruption(a, b, recorder, during: stage) {
+                workspace.post(name: stop, object: nil)
+                workspace.post(name: resume, object: nil)
+            }
+            XCTAssertEqual(host.status, .stopped)
             XCTAssertNil(run.sharing())
         case .sleep:
             if measureLoad {

@@ -1628,3 +1628,26 @@ All 16 related tests passed in debug and release, including the original
 first-picture and video stall deadlines. Three more release runs of the
 new case passed. Next check interruption during storage work when the
 Mac sleeps, the display sleeps or the active session changes.
+
+## 06:54 AEDT · Returning while a file is still blocked
+
+Exercised the actual client and host with a private notification center.
+Simulated sleep during file reservation, display sleep during a write
+and user switching during the final flush. Wake or reactivation arrived
+while storage was still blocked. The host had released input and sharing
+by the time the handlers returned. The client observed graceful stream
+termination. Old clipboard actions failed, the source remained intact,
+the staging file disappeared and no destination was published. The host
+stayed off. These tests cover the handlers, with physical sleep and user
+switching still pending.
+
+All 14 related tests passed in debug and release, followed by 15 release
+repetitions of the new cases. With c842bc1 the same controller completed
+32 reconnects in 23.15 seconds. Nine moving 4K runs exchanged 64 MiB each
+way in 349–356 ms with no frame number gaps. The highest per-run p95 was
+6.00 ms for recorded input and 2.37 ms for clipboard. These are private
+loopback figures with generated content and isolated pasteboards.
+
+Next run the combined checks including these four new tests. Continue
+with private fixtures only. Live capture, real permissions, the signed
+Keychain, LAN, a separate Moonlight client and host UI remain open.

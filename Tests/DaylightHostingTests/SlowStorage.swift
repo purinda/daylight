@@ -108,8 +108,8 @@ extension LiveSharingTests {
         XCTAssertEqual(try manager.contentsOfDirectory(atPath: folder.path).count, 3)
     }
 
-    func checkRevocation(_ host: SharingPeer, _ client: SharingPeer, _ input: RecordingInput,
-                         during stage: StoragePause.Stage, revoke: @escaping @Sendable () throws -> Void) async throws {
+    func checkInterruption(_ host: SharingPeer, _ client: SharingPeer, _ input: RecordingInput,
+                           during stage: StoragePause.Stage, interrupt: @escaping @Sendable () throws -> Void) async throws {
         let manager = FileManager.default
         let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try manager.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -130,8 +130,8 @@ extension LiveSharingTests {
         try await pause.waitUntilBlocked()
         XCTAssertEqual(try manager.contentsOfDirectory(atPath: folder.path).count, 2)
         let finished = OSAllocatedUnfairLock(initialState: false)
-        let revoking = Task.detached {
-            try revoke()
+        let interruption = Task.detached {
+            try interrupt()
             finished.withLock { $0 = true }
         }
         let deadline = ContinuousClock.now + .seconds(2)
@@ -141,14 +141,16 @@ extension LiveSharingTests {
         // Check before releasing the worker. Waiting on the host queue
         // here would hide the dependency under test.
         XCTAssertEqual(input.releases, 1)
-        XCTAssertTrue(finished.withLock { $0 })
+        let completed = finished.withLock { $0 }
+        XCTAssertTrue(completed)
+        if completed { XCTAssertTrue(host.session.permissions.isEmpty) }
         XCTAssertFalse(manager.fileExists(atPath: destination.path))
         pause.release()
-        try await revoking.value
+        try await interruption.value
         if stage == .reservation {
             do {
                 try await accepting.value
-                XCTFail("A late reservation accepted a revoked offer")
+                XCTFail("A late reservation accepted an inactive offer")
             } catch { XCTAssertEqual(error as? SharingFailure, .inactive) }
         } else { try await accepting.value }
         let cleanup = ContinuousClock.now + .seconds(3)
