@@ -556,3 +556,16 @@ Both complete suites passed 386 Swift and 68 Rust tests per mode, plus
 local arm64 bundle verification passed. The earlier network failures did
 not recur in the full run. Next test a complete picture loss where
 parity cannot repair the stream.
+
+## 01:51 AEDT · Loss beyond parity recovery
+
+After ten decoded moving pictures the loopback test now drops an entire
+encrypted picture including its parity, while reporting success to the
+local sender. For both H.264 and HEVC the client received a new keyframe
+with parameter sets and decoded ten more pictures within three seconds
+on the same connection. The 17 focused tests passed in debug and release.
+Four more release repetitions passed. This verifies recovery at the
+decoder, without attributing the keyframe to a particular control packet.
+
+Next check sustained local video send failure. The current lifetime
+deadline after the initial picture is renewed by control traffic alone.

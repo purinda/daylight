@@ -200,6 +200,66 @@ final class LoopbackStreamTests: XCTestCase {
         try await recoverPictures(.hevc)
     }
 
+    func testClientRecoversAfterLosingAnEntirePictureIncludingParity() async throws {
+        for codec in [HostVideoCodec.h264, .hevc] {
+            try await loseWholePicture(codec)
+        }
+    }
+
+    private func loseWholePicture(_ codec: HostVideoCodec) async throws {
+        struct Loss {
+            var latest: UInt32 = 0
+            var target: UInt32?
+            var discarded = 0
+            var sawIDR = false
+        }
+        let (host, run, endpoint, client, der) = try await pairedHost(allowHEVC: codec == .hevc)
+        defer { host.stop() }
+        let state = OSAllocatedUnfairLock(initialState: Loss())
+        var desktop = HostDesktop { width, height, _, _ in
+            try MotionFixture(width: width, height: height)
+        }
+        let send = desktop.sendVideo
+        desktop.sendVideo = { sockets, packet, number in
+            let lost = state.withLock { loss in
+                loss.latest = number
+                guard number == loss.target else { return false }
+                loss.discarded += 1
+                return true
+            }
+            // Lose data and parity after encryption. Report local success
+            // so the sender cannot trigger recovery itself on a send error.
+            return lost || send(sockets, packet, number)
+        }
+        try run.authorize(der, desktop, [])
+        let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                                    height: 720, fps: 60, bitrateKbps: 15_000)
+        let decoder = VideoDecoder()
+        try await receivePictures(launch, observe: { bytes, format in
+            guard state.withLock({ $0.discarded > 0 && !$0.sawIDR }),
+                  let unit = try? VideoAccessUnit(annexB: bytes, codec: format),
+                  unit.isRandomAccess, unit.sps != nil, unit.pps != nil,
+                  codec == .h264 || unit.vps != nil else { return }
+            state.withLock { $0.sawIDR = true }
+        }, from: host, decoder: decoder, allowHEVC: codec == .hevc, expectedCodec: codec) {
+            // Arm only after the first ten pictures have reached the decoder.
+            state.withLock { $0.target = $0.latest &+ 1 }
+            let until = ContinuousClock.now + .seconds(3)
+            while !state.withLock({ $0.sawIDR }), ContinuousClock.now < until {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            XCTAssertGreaterThanOrEqual(state.withLock { $0.discarded }, 3)
+            XCTAssertTrue(state.withLock { $0.sawIDR })
+            let recovered = try XCTUnwrap(decoder.latest?.number)
+            while (decoder.latest?.number ?? 0) < recovered + 10, ContinuousClock.now < until {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(decoder.latest?.number), recovered + 10)
+            XCTAssertEqual(host.status, .inSession)
+        }
+        try await expectDisconnect(host)
+    }
+
     private func recoverPictures(_ codec: HostVideoCodec) async throws {
         let (host, run, endpoint, client, der) = try await pairedHost(allowHEVC: codec == .hevc)
         defer { host.stop() }
@@ -270,8 +330,9 @@ final class LoopbackStreamTests: XCTestCase {
         }
     }
 
-    private func receivePictures(_ launch: StreamLaunch, from host: EmbeddedHost,
-                                 decoder: VideoDecoder = VideoDecoder(),
+    private func receivePictures(_ launch: StreamLaunch,
+                                 observe: @escaping @Sendable (Data, CMVideoCodecType) -> Void = { _, _ in },
+                                 from host: EmbeddedHost, decoder: VideoDecoder = VideoDecoder(),
                                  allowHEVC: Bool = false, expectedCodec: HostVideoCodec = .h264,
                                  whileConnected: () async throws -> Void = {}) async throws {
         let stream = StreamSession()
@@ -285,6 +346,7 @@ final class LoopbackStreamTests: XCTestCase {
                              fps: launch.fps, bitrateKbps: launch.bitrateKbps,
                              allowHEVC: allowHEVC, video: { data, codec in
                                  received.withLock { _ = $0.insert(codec) }
+                                 observe(data, codec)
                                  return decoder.submit(data, codec: codec)
                              }, terminated: { _ in })
         }.value

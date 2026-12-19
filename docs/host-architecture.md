@@ -238,8 +238,12 @@ layout. Above 4,092 data packets the packetizer requests a fresh keyframe.
 These limits need measurement with high-motion 4K content. The
 [loss test](../Tests/DaylightHostingTests/LoopbackStreamTests.swift)
 discards the first encrypted datagram of every synthetic picture and
-checks decoded pictures and the client’s parity counters. Sustained loss on
-an actual LAN still needs measurement.
+checks decoded pictures and the client’s parity counters. A second test
+drops a whole picture including every parity packet after the stream is
+running. The sender sees local success. For H.264 and HEVC the client
+must receive a new random-access picture with all parameter sets and
+decode ten more pictures within three seconds without reconnecting.
+Sustained loss on an actual LAN still needs measurement.
 
 ### Local authorization
 
