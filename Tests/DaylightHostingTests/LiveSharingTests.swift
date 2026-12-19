@@ -70,7 +70,11 @@ final class LiveSharingTests: XCTestCase {
         try await exchange(ending: .interfaceLoss)
     }
 
-    private enum Ending { case sleep, interfaceLoss }
+    func testRevocationWhileBothPeersAreWritingDiscardsFilesAndStopsClipboard() async throws {
+        try await exchange(ending: .revocation)
+    }
+
+    private enum Ending { case sleep, interfaceLoss, revocation }
 
     private func exchange(ending: Ending, codec: HostVideoCodec = .h264) async throws {
         let workspace = NotificationCenter()
@@ -176,14 +180,20 @@ final class LiveSharingTests: XCTestCase {
         try local.sendClipboard(from: isolated)
         try await remoteInbox.take(.text("after cancellation"))
         XCTAssertGreaterThan(try XCTUnwrap(decoder.latest?.number), first)
-        if ending == .sleep, ProcessInfo.processInfo.environment["DAYLIGHT_HOST_LOAD_TEST"] == "1" {
-            let a = LoadPeer(session: local, inbox: localInbox, board: isolated)
-            let b = LoadPeer(session: remote, inbox: remoteInbox, board: SharingPasteboard(target))
-            try await measureConcurrentTransfers(a, b, recorder, decoder)
-        }
+        let a = LoadPeer(session: local, inbox: localInbox, board: isolated)
+        let b = LoadPeer(session: remote, inbox: remoteInbox, board: SharingPasteboard(target))
         switch ending {
+        case .revocation:
+            try await concurrentTransfers(a, b, recorder, decoder) { try run.revoke(der) }
+            XCTAssertEqual(host.status, .available)
+            XCTAssertTrue(run.pairedCertificates().isEmpty)
+            XCTAssertNil(run.sharing())
         case .sleep:
+            if ProcessInfo.processInfo.environment["DAYLIGHT_HOST_LOAD_TEST"] == "1" {
+                try await concurrentTransfers(a, b, recorder, decoder)
+            }
             workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
+            XCTAssertEqual(host.status, .stopped)
         case .interfaceLoss:
             // Only change the injected view of lo0. No connection is needed
             // to discover that the chosen interface has disappeared.
@@ -192,8 +202,8 @@ final class LiveSharingTests: XCTestCase {
             while host.status != .stopped, ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(20))
             }
+            XCTAssertEqual(host.status, .stopped)
         }
-        XCTAssertEqual(host.status, .stopped)
         XCTAssertThrowsError(try run.authorize(der, desktop, all))
         XCTAssertEqual(recorder.releases, 1)
         XCTAssertTrue(local.permissions.isEmpty)
@@ -202,6 +212,12 @@ final class LiveSharingTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertTrue(remote.permissions.isEmpty)
+        for peer in [a, b] {
+            let before = peer.board.changeCount
+            XCTAssertThrowsError(try peer.session.sendClipboard(from: peer.board))
+            XCTAssertThrowsError(try peer.session.applyClipboard("Late delivery", to: peer.board, ifUnchanged: before))
+            XCTAssertEqual(peer.board.changeCount, before)
+        }
     }
 
     private func checkOccupiedHost(_ run: HostRun, at endpoint: HostEndpoint,
@@ -337,13 +353,14 @@ final class LiveSharingTests: XCTestCase {
         }
     }
 
-    private func measureConcurrentTransfers(_ host: LoadPeer, _ client: LoadPeer,
-                                            _ recorder: RecordingInput, _ decoder: VideoDecoder) async throws {
+    private func concurrentTransfers(_ host: LoadPeer, _ client: LoadPeer,
+                                     _ recorder: RecordingInput, _ decoder: VideoDecoder,
+                                     revoke: (() throws -> Void)? = nil) async throws {
         let manager = FileManager.default
         let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try manager.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? manager.removeItem(at: directory) }
-        let bytes = 64 * 1024 * 1024
+        let bytes = (revoke == nil ? 64 : 16) * 1024 * 1024
         let a = directory.appendingPathComponent("a.bin"), b = directory.appendingPathComponent("b.bin")
         let download = directory.appendingPathComponent("download.bin")
         let upload = directory.appendingPathComponent("upload.bin")
@@ -370,6 +387,22 @@ final class LiveSharingTests: XCTestCase {
         while try !bothWriting(), !manager.fileExists(atPath: download.path),
               !manager.fileExists(atPath: upload.path), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(1))
+        }
+        if let revoke {
+            guard try bothWriting() else { return XCTFail("Never observed two partial files") }
+            try revoke()
+            let sources = Set([a.lastPathComponent, b.lastPathComponent])
+            let until = ContinuousClock.now + .seconds(3)
+            while try Set(manager.contentsOfDirectory(atPath: directory.path)) != sources,
+                  ContinuousClock.now < until {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            // Neither a published file nor a staging file may survive. Both
+            // explicitly selected sources must remain intact.
+            XCTAssertTrue(try Set(manager.contentsOfDirectory(atPath: directory.path)) == sources)
+            XCTAssertTrue(try Data(contentsOf: a) == Data(repeating: 0x42, count: bytes))
+            XCTAssertTrue(try Data(contentsOf: b) == Data(repeating: 0x53, count: bytes))
+            return
         }
         let first = try XCTUnwrap(decoder.latest?.number)
         var last = first

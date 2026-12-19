@@ -527,3 +527,15 @@ the complete selection passed all 16 tests in debug and release. There
 is no confirmed cause for the transient connection failures. No timeouts,
 retry rules or assertions were relaxed. Next revoke the active controller
 mid-transfer and verify staging cleanup and clipboard denial at both ends.
+
+## 01:43 AEDT · Revoke during simultaneous writes
+
+The integration test now observes nonzero partial files on both sides
+of a live 16 MiB exchange before revoking the active paired controller.
+Both staging entries disappeared, neither target was published and both
+sources remained byte-for-byte intact. The input sink released once,
+neither end could send or apply clipboard text, the controller was
+forgotten and the host returned to available. The same clipboard denial
+checks passed after simulated sleep and link loss. All 15 focused tests
+passed in both modes plus four more release revocation runs. Next check
+a live resume with narrower grants and a fresh authenticated channel.
