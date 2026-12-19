@@ -57,6 +57,19 @@ no interactive fallback. Real Keychain use needs signed-app verification.
 Loopback tests inject a memory store with generated certificates and
 exercise restart, contention, failed writes and revocation.
 
+### Pairing with a local operator
+
+After parsing a complete initial certificate request, the host can wait
+up to 90 seconds for one local decision. The ordinary five-second deadline
+still covers incomplete requests. While a decision is pending the host can
+answer other requests. The prompt data consists of a one-time local ID
+and a certificate fingerprint. It contains no PIN. A competing request
+cannot take its place. Disconnect, decline, expiry, stop or a failed
+certificate reply clear the pending state. The client must still complete
+the normal PIN challenge and prove certificate possession over TLS. The
+host exposes its own paired certificate list for selecting a controller.
+The protocol tests simulate both decisions without displaying any UI.
+
 ## Moonlight compatibility
 
 1. Use a stable, random host UUID and a Keychain-backed host identity.

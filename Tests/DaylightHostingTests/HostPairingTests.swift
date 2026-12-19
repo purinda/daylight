@@ -21,6 +21,69 @@ final class HostPairingTests: XCTestCase {
         }
     }
 
+    func testOnlyCompleteInitialMessagesCanWaitForAnOperator() throws {
+        let host = try HostPairing()
+        let query = request(try ClientCredentials.generate())
+        for key in ["uniqueid", "salt", "phrase", "clientcert"] {
+            var missing = query
+            missing.removeValue(forKey: key)
+            XCTAssertNil(host.waitForPIN(missing, queue: .main))
+        }
+        var mixed = query
+        mixed["clientchallenge"] = block
+        XCTAssertNil(host.waitForPIN(mixed, queue: .main))
+        XCTAssertNil(host.pending)
+
+        let pending = try XCTUnwrap(host.waitForPIN(query, queue: .main))
+        var replies = [String]()
+        pending.start { replies.append($0) }
+        let token = try XCTUnwrap(host.pending).id
+        XCTAssertNil(host.waitForPIN(query, queue: .main))
+        assertFailure(.busy, try host.approve(pin: "1234"))
+        host.cancelPending(clientID: "different")
+        XCTAssertEqual(host.pending?.id, token)
+        host.cancelPending(clientID: clientID)
+        XCTAssertNil(host.pending)
+        XCTAssertEqual(replies, [#"<root status_code="200"><paired>0</paired></root>"#])
+        assertFailure(.denied, try host.decide(token, pin: "1234"))
+        let next = try XCTUnwrap(host.waitForPIN(query, queue: .main))
+        next.start { _ in XCTFail("A disconnected client received a reply") }
+        pending.cancel()
+        XCTAssertNotNil(host.pending)
+        next.cancel()
+        XCTAssertNil(host.pending)
+    }
+
+    func testFailedCertificateReplyReleasesOnlyItsOwnAttempt() throws {
+        let host = try HostPairing()
+        let query = request(try ClientCredentials.generate())
+        let pending = try XCTUnwrap(host.waitForPIN(query, queue: .main))
+        pending.start { XCTAssertTrue($0.contains("<plaincert>")) }
+        try host.decide(XCTUnwrap(host.pending).id, pin: "1234")
+        XCTAssertNil(host.pending)
+        assertFailure(.busy, try host.approve(pin: "4567"))
+        pending.cancel()
+        try host.approve(pin: "4567")
+        pending.cancel()
+        XCTAssertTrue(try host.handle(query, peerDER: nil).contains("<plaincert>"))
+        XCTAssertTrue(host.pairedCertificates.isEmpty)
+    }
+
+    func testRepeatedDeclinesAreRateLimitedWithNoTrustChanges() throws {
+        var now = ContinuousClock.now
+        let host = try HostPairing(now: { now })
+        let query = request(try ClientCredentials.generate())
+        for _ in 0..<5 {
+            let hold = try XCTUnwrap(host.waitForPIN(query, queue: .main))
+            hold.start { _ in }
+            try host.decide(XCTUnwrap(host.pending).id, pin: nil)
+        }
+        XCTAssertNil(host.waitForPIN(query, queue: .main))
+        XCTAssertTrue(host.pairedCertificates.isEmpty)
+        now = now.advanced(by: .seconds(60))
+        XCTAssertNotNil(host.waitForPIN(query, queue: .main))
+    }
+
     func testApprovalExpiresAndRateLimitSurvivesReset() throws {
         var now = ContinuousClock.now
         let host = try HostPairing(now: { now })

@@ -35,7 +35,7 @@ final class RTSPListener: @unchecked Sendable {
                 defer {
                     if handshake.finished, run?.handshake === handshake { run?.handshake = nil }
                 }
-                return try handshake.respond(to: frame)
+                return .immediate(try handshake.respond(to: frame))
             }
         }
     }

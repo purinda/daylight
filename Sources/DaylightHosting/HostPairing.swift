@@ -4,6 +4,13 @@ import DaylightPairing
 import Foundation
 import Security
 
+/// A public certificate fingerprint is informational until the PIN exchange
+/// and final TLS proof succeed. The request ID is local and single use.
+struct HostPairingRequest: Sendable, Equatable {
+    let id: UUID
+    let fingerprint: Data
+}
+
 /// One locally approved pairing at a time, confined to the control queue.
 /// No request parameter is accepted as evidence of a trusted peer.
 final class HostPairing {
@@ -40,6 +47,16 @@ final class HostPairing {
     private let certificatePEM: Data
     private let signature: Data
     private let now: () -> ContinuousClock.Instant
+    private struct Waiting {
+        let request: HostPairingRequest
+        let client: Client
+        let salt: Data
+        let reply: (String) -> Void
+    }
+    private var waiting: Waiting?
+    // Retain the local ID through the exchange so failure of the initial
+    // HTTP reply can withdraw the challenge even after a valid PIN.
+    private var decisionID: UUID?
     private var step: Step?
     private var deadline: ContinuousClock.Instant?
     private var attempts = [ContinuousClock.Instant]()
@@ -57,25 +74,102 @@ final class HostPairing {
         self.now = now
     }
 
-    func approve(pin: String) throws {
-        let instant = now()
-        expire(at: instant)
+    var pairedCertificates: [Data] {
+        record.trusted.sorted { $0.lexicographicallyPrecedes($1) }
+    }
+
+    var pending: HostPairingRequest? {
+        expire(at: now())
+        return waiting?.request
+    }
+
+    private static func validPIN(_ pin: String) throws -> Data {
         guard pin.utf8.count == 4, pin.utf8.allSatisfy({ (48...57).contains($0) }) else {
             throw Failure.invalid
         }
-        guard step == nil else { throw Failure.busy }
+        return Data(pin.utf8)
+    }
+
+    private static func identifier(_ query: [String: String]) throws -> String {
+        guard let id = query["uniqueid"], !id.isEmpty, id.utf8.count <= 128,
+              id.utf8.allSatisfy({ (33...126).contains($0) }) else { throw Failure.invalid }
+        return id
+    }
+
+    private static func initial(_ query: [String: String], id: String) throws -> (Client, Data) {
+        guard query["phrase"] == "getservercert", query["clientchallenge"] == nil,
+              query["serverchallengeresp"] == nil, query["clientpairingsecret"] == nil,
+              let pem = query["clientcert"], (1...16384).contains(pem.utf8.count)
+        else { throw Failure.invalid }
+        let salt = try decode(query["salt"], bytes: 16)
+        return (try parse(decode(pem, bytes: pem.utf8.count / 2), id: id), salt)
+    }
+
+    private func reserveAttempt(at instant: ContinuousClock.Instant) throws {
+        guard step == nil, waiting == nil else { throw Failure.busy }
         attempts.removeAll { $0.duration(to: instant) >= .seconds(60) }
         guard attempts.count < 5 else { throw Failure.rateLimited }
         attempts.append(instant)
+    }
+
+    func approve(pin: String) throws {
+        let instant = now()
+        expire(at: instant)
+        let code = try Self.validPIN(pin)
+        try reserveAttempt(at: instant)
         deadline = instant.advanced(by: .seconds(120))
-        step = .approved(pin: Data(pin.utf8))
+        step = .approved(pin: code)
+    }
+
+    /// A complete, validated initial request can wait for the local operator.
+    /// Bind its certificate and salt before exposing anything to the operator.
+    func waitForPIN(_ query: [String: String], queue: DispatchQueue) -> ControlListener.Pending? {
+        let instant = now()
+        expire(at: instant)
+        guard step == nil, waiting == nil,
+              let id = try? Self.identifier(query),
+              let (client, salt) = try? Self.initial(query, id: id) else { return nil }
+        do { try reserveAttempt(at: instant) } catch { return nil }
+        let request = HostPairingRequest(id: UUID(), fingerprint: Data(SHA256.hash(data: client.der)))
+        return ControlListener.Pending(start: { [weak self] reply in
+            guard let self else { return }
+            self.decisionID = request.id
+            self.waiting = Waiting(request: request, client: client, salt: salt, reply: reply)
+            self.deadline = instant.advanced(by: .seconds(90))
+            queue.asyncAfter(deadline: .now() + 90) { [weak self] in
+                guard self?.waiting?.request.id == request.id else { return }
+                self?.clearPending()
+            }
+        }, cancel: { [weak self] in
+            guard self?.decisionID == request.id else { return }
+            self?.waiting = nil
+            self?.clearPending()
+        })
+    }
+
+    func decide(_ id: UUID, pin: String?) throws {
+        let instant = now()
+        if expire(at: instant) { throw Failure.expired }
+        guard let held = waiting, held.request.id == id else { throw Failure.denied }
+        guard let pin else { return clearPending() }
+        let code = try Self.validPIN(pin)
+        waiting = nil
+        deadline = instant.advanced(by: .seconds(30))
+        let fields = certificate(for: held.client, salt: held.salt, pin: code)
+        held.reply("<root status_code=\"200\"><paired>1</paired>\(fields)</root>")
+    }
+
+    private func certificate(for client: Client, salt: Data, pin: Data) -> String {
+        let key = Data(SHA256.hash(data: salt + pin).prefix(16))
+        step = .certificate(client, key: key)
+        return "<plaincert>\(Self.hex(certificatePEM))</plaincert>"
     }
 
     func handle(_ query: [String: String], peerDER: Data?) throws -> String {
         if expire(at: now()) { throw Failure.expired }
+        guard waiting == nil else { throw Failure.busy }
         guard let step else { throw Failure.denied }
-        guard let id = query["uniqueid"], !id.isEmpty, id.utf8.count <= 128,
-              id.utf8.allSatisfy({ (33...126).contains($0) }) else { throw Failure.invalid }
+        let id = try Self.identifier(query)
         if let client = step.client, id != client.id { throw Failure.busy }
 
         // One local approval permits only one exchange. A failed proof,
@@ -107,14 +201,8 @@ final class HostPairing {
         guard peerDER == nil else { throw Failure.denied }
         switch current {
         case .approved(let pin):
-            guard query["phrase"] == "getservercert",
-                  let pem = query["clientcert"], (1...16384).contains(pem.utf8.count)
-            else { throw Failure.invalid }
-            let salt = try Self.decode(query["salt"], bytes: 16)
-            let client = try Self.parse(Self.decode(pem, bytes: pem.utf8.count / 2), id: id)
-            let key = Data(SHA256.hash(data: salt + pin).prefix(16))
-            step = .certificate(client, key: key)
-            return "<plaincert>\(Self.hex(certificatePEM))</plaincert>"
+            let (client, salt) = try Self.initial(query, id: id)
+            return certificate(for: client, salt: salt, pin: pin)
         case let .certificate(client, key):
             let request = try Self.decode(query["clientchallenge"], bytes: 16)
             let clientChallenge = try Self.crypt(request, key: key, operation: kCCDecrypt)
@@ -163,14 +251,14 @@ final class HostPairing {
     func isTrusted(_ der: Data) -> Bool { record.trusted.contains(der) }
 
     func revoke(_ der: Data) throws {
-        if step?.client?.der == der { clearPending() }
+        if step?.client?.der == der || waiting?.client.der == der { clearPending() }
         guard record.trusted.remove(der) != nil else { return }
         // Remove live trust first, including when a locked store rejects the write.
         try store?.save(record)
     }
 
     func cancelPending(clientID: String) {
-        if step?.client?.id == clientID { clearPending() }
+        if step?.client?.id == clientID || waiting?.client.id == clientID { clearPending() }
     }
 
     func reset() {
@@ -186,8 +274,12 @@ final class HostPairing {
     }
 
     private func clearPending() {
+        let held = waiting
+        waiting = nil
+        decisionID = nil
         step = nil
         deadline = nil
+        held?.reply(#"<root status_code="200"><paired>0</paired></root>"#)
     }
 
     private static func parse(_ pem: Data, id: String) throws -> Client {

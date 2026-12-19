@@ -209,3 +209,39 @@ The full Swift suites each passed 337 tests. Both Rust modes passed 63
 tests. All 18 Linux tests passed. The C sources passed strict syntax checks.
 The local arm64 bundle was rebuilt and verified. No independent Moonlight
 installation, real screen, real event target or physical LAN was used.
+
+## 00:24 AEDT · Approval after the request arrives
+
+The client used to pre-supply the PIN to a test callback. The host can
+now wait for the local operator after a complete initial pairing request
+arrives. A real client waited more than five seconds while another client
+queried server status and a competing pairing was refused. The first
+client then paired and launched using the certificate listed by the host.
+The pairing tests also exercised malformed requests, wrong and stale
+decisions, operator rejection, 90-second expiry, disconnect, late replies,
+stop and restart. No approval screen was added.
+
+## 00:25 AEDT · Second 30-minute review
+
+The full run passed 345 Swift tests and 63 Rust tests in each of debug
+and release, plus 18 Linux helper tests. Rust formatting, Clippy, strict C
+syntax checks, the repository diff check and local arm64 bundle verification
+passed. The earlier transient client timeout did not recur. Hosting is
+working in the same-Mac test setup. The installed app was left unchanged.
+The largest remaining delivery gap is off-device connectivity.
+
+## Next network work
+
+Keep the default app dormant. Introduce a selected local IPv4 address
+and a permitted peer as explicit inputs to the transport. Exercise the
+plumbing on loopback before any physical network trial. Keep server
+metadata, RTSP URL, SDP, the control connections, all UDP sockets and the
+sharing endpoint consistent. Derive the sharing address from the verified
+control connection. Require the selected peer and launch credentials on
+the media channels. Propagate listener failure to the entire host. No
+wildcard binds or public discovery during unattended checks.
+
+A later operator test should cover LAN discovery on the chosen interface,
+a separate Moonlight client, real permissions, persistent Keychain access,
+physical display capture, audio and actual event posting. User-facing
+controls and approval still require the agreed design walkthrough.

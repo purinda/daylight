@@ -81,6 +81,9 @@ final class ControlListenerTests: XCTestCase {
         let listener = try ControlListener(queue: queue, identity: server.identity(), verify: {
             dispatchPrecondition(condition: .onQueue(queue))
             return approved.contains($0)
+        }, pendingPIN: { _ in
+            XCTFail("TLS requests must not open a PIN prompt")
+            return nil
         }) { _, _, peer in
             dispatchPrecondition(condition: .onQueue(queue))
             guard let peer, let index = approved.firstIndex(of: peer) else {
@@ -102,6 +105,8 @@ final class ControlListenerTests: XCTestCase {
         async let right = b.request("/serverinfo", query: "")
         let results = try await [left, right]
         XCTAssertEqual(results, [Data("0".utf8), Data("1".utf8)])
+        let protected = try await a.request("/pair", query: "phrase=getservercert")
+        XCTAssertEqual(protected, Data("0".utf8))
         let unpaired = try transport(ClientCredentials.generate())
         do {
             _ = try await unpaired.request("/serverinfo", query: "")
@@ -155,6 +160,84 @@ final class ControlListenerTests: XCTestCase {
             _ = try await start.value
             XCTFail("Listener started after cancellation")
         } catch {}
+    }
+
+    func testDeferredPINWaitsBeyondReadDeadlineAndKeepsControlResponsive() async throws {
+        let queue = DispatchQueue(label: "test.host.deferred")
+        let waiting = expectation(description: "Waiting for operator")
+        var reply: ((String) -> Void)?
+        let listener = try ControlListener(queue: queue, identity: nil, verify: { _ in false },
+                                           requestTimeout: .milliseconds(250), pendingPIN: { fields in
+            dispatchPrecondition(condition: .onQueue(queue))
+            XCTAssertEqual(fields["phrase"], "getservercert")
+            guard fields["uniqueid"] == "one" else { return nil }
+            return .init(start: {
+                reply = $0
+                waiting.fulfill()
+            }, cancel: { XCTFail("Cancelled a valid response") })
+        }) { path, fields, _ in
+            XCTAssertNil(fields["uniqueid"])
+            return path
+        }
+        defer { listener.stop() }
+        let endpoint = try await HostEndpoint(host: "127.0.0.1", port: Int(listener.start()))
+        let http = SunshineHTTP(endpoint: endpoint, trust: nil)
+        async let pairing = http.request("/pair", query: "phrase=getservercert&uniqueid=one", timeout: 4)
+        await fulfillment(of: [waiting], timeout: 2)
+        for (path, query) in [("/serverinfo", ""), ("/pair", "phrase=pairchallenge"),
+                              ("/pair", "phrase=getservercert")] {
+            let result = try await http.request(path, query: query)
+            XCTAssertEqual(result, Data(path.utf8))
+        }
+        try await Task.sleep(for: .milliseconds(350))
+        let body = #"<root status_code="200"><paired>1</paired></root>"#
+        queue.sync {
+            reply?(body)
+            reply?("duplicate")
+        }
+        let result = try await pairing
+        XCTAssertEqual(result, Data(body.utf8))
+    }
+
+    func testDeferredPINCancelledOnDisconnectTrailingBytesStopAndOversize() async throws {
+        enum End: CaseIterable { case disconnect, trailingData, stop, oversized }
+        for reason in End.allCases {
+            let queue = DispatchQueue(label: "test.host.deferredCancel")
+            let waiting = expectation(description: "Waiting for operator")
+            let cancelled = expectation(description: "Pending request cancelled exactly once")
+            var reply: ((String) -> Void)?
+            let listener = try ControlListener(queue: queue, identity: nil, verify: { _ in false },
+                                               pendingPIN: { _ in
+                .init(start: {
+                    reply = $0
+                    waiting.fulfill()
+                }, cancel: {
+                    dispatchPrecondition(condition: .onQueue(queue))
+                    cancelled.fulfill()
+                })
+            }) { _, _, _ in
+                XCTFail("Deferred request reached ordinary control handler")
+                return ""
+            }
+            defer { listener.stop() }
+            let port = try await listener.start()
+            let client = NWConnection(host: .ipv4(.loopback), port: try XCTUnwrap(.init(rawValue: port)), using: .tcp)
+            defer { client.cancel() }
+            client.start(queue: queue)
+            let request = "GET /pair?phrase=getservercert HTTP/1.1\r\nHost: localhost\r\n\r\n"
+            client.send(content: Data(request.utf8), completion: .idempotent)
+            await fulfillment(of: [waiting], timeout: 2)
+            switch reason {
+            case .disconnect: client.forceCancel()
+            case .trailingData: client.send(content: Data([1]), completion: .idempotent)
+            case .stop: listener.stop()
+            case .oversized: queue.sync { reply?(String(repeating: "a", count: 1024 * 1024 + 1)) }
+            }
+            await fulfillment(of: [cancelled], timeout: 2)
+            queue.sync { reply?("late") }
+            listener.stop()
+            queue.sync {}
+        }
     }
 
     func testIncompleteRequestClosesOnTimeoutAndShutdown() async throws {

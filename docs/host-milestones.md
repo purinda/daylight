@@ -34,7 +34,9 @@ service starts as part of this milestone.
 - [x] Bind bounded HTTP and mutual TLS on loopback. Check PIN approval, expiry, throttling and revocation against the real client and protocol tests.
 - [x] Check launch, resume and cancel through the real Daylight client on loopback with the embedded RTSP listener. Reject launch when no endpoint is available.
 - [x] Require one expiring local authorization per paired certificate and launch or resume. Reject reuse by another paired device.
-- [ ] Implement LAN discovery and pairing approval with the host operator present.
+- [x] Hold one complete pairing request for a local decision, exercise delayed approval, rejection, expiry and stop, and select trusted clients from the host.
+- [ ] Bind an explicitly selected LAN interface and peer across control, RTSP, media and sharing. Withdraw all listeners if that interface fails.
+- [ ] Implement LAN discovery and test pairing approval with the host operator present.
 - [ ] Exercise launch, resume, cancel, an occupied host, a changed certificate and listener teardown on loopback, then on a LAN with Moonlight.
 
 ## 5. Live sharing transport and Mac adapters

@@ -3,9 +3,13 @@ import Network
 
 /// One bounded exchange per TCP connection on this Mac. Readers run on the
 /// serial owner queue. Returning nil asks for more bytes, throwing closes the
-/// connection, and returning a reply sends it and closes the connection.
+/// connection, and returning a reply completes one exchange.
 final class LoopbackListener: @unchecked Sendable {
-    typealias Read = (Data, NWConnection) throws -> Data?
+    enum Reply {
+        case immediate(Data)
+        case deferred(start: (@escaping (Data?) -> Void) -> Void, cancel: () -> Void)
+    }
+    typealias Read = (Data, NWConnection) throws -> Reply?
     private enum Failure: Error { case unavailable, alreadyStarted }
     private enum Phase {
         case idle, starting(CheckedContinuation<UInt16, Error>), ready, stopped
@@ -22,6 +26,21 @@ final class LoopbackListener: @unchecked Sendable {
     private let lock = NSLock()
     private var phase = Phase.idle
     private var active: [ObjectIdentifier: NWConnection] = [:]
+
+    // Only one fully parsed exchange can wait for local approval. Keep its
+    // cancellation hook until the response has actually been written.
+    private final class Pending: @unchecked Sendable {
+        let connection: NWConnection
+        let cancel: () -> Void
+        var sending = false // owner queue only
+
+        init(_ connection: NWConnection, cancel: @escaping () -> Void) {
+            self.connection = connection
+            self.cancel = cancel
+        }
+    }
+    private var pending: Pending?
+    private typealias Drained = (connections: [NWConnection], pending: Pending?)
 
     init(queue: DispatchQueue, tls: NWProtocolTLS.Options? = nil, maximumBytes: Int,
          requestTimeout: DispatchTimeInterval = .seconds(5), makeReader: @escaping () -> Read?) throws {
@@ -81,16 +100,13 @@ final class LoopbackListener: @unchecked Sendable {
     func stop() { close(CancellationError()) }
 
     private func close(_ error: Error) {
-        let closing = lock.withLock { () -> (Phase, [NWConnection]) in
-            defer {
-                phase = .stopped
-                active.removeAll()
-            }
-            return (phase, Array(active.values))
+        let closing = lock.withLock { () -> (Phase, Drained) in
+            defer { phase = .stopped }
+            return (phase, drainConnections())
         }
         if case .stopped = closing.0 { return }
         listener.cancel()
-        for connection in closing.1 { connection.forceCancel() }
+        cancel(closing.1)
         if case .starting(let pending) = closing.0 { pending.resume(throwing: error) }
     }
 
@@ -102,10 +118,11 @@ final class LoopbackListener: @unchecked Sendable {
             return true
         }
         guard accepted else { return connection.cancel() }
-        // One absolute deadline includes TLS, partial headers and writes.
+        // Keep the original absolute deadline for every ordinary exchange.
         queue.asyncAfter(deadline: .now() + requestTimeout) { [weak self, weak connection] in
-            guard let connection else { return }
-            self?.finish(connection)
+            guard let self, let connection,
+                  !self.lock.withLock({ self.pending?.connection === connection }) else { return }
+            self.finish(connection)
         }
         guard let reader = makeReader() else { return finish(connection) }
         read(connection, remaining: maximumBytes, reader: reader)
@@ -113,17 +130,33 @@ final class LoopbackListener: @unchecked Sendable {
 
     /// Cancel unfinished exchanges without closing the bound port on resume.
     func resetConnections() {
-        let interrupted = lock.withLock {
-            defer { active.removeAll() }
-            return Array(active.values)
-        }
-        for connection in interrupted { connection.forceCancel() }
+        cancel(lock.withLock { drainConnections() })
     }
 
-    private func finish(_ connection: NWConnection) {
-        if lock.withLock({ active.removeValue(forKey: ObjectIdentifier(connection)) }) != nil {
-            connection.cancel()
+    // Caller holds the lifecycle lock. Notify the owner only after unlocking.
+    private func drainConnections() -> Drained {
+        defer {
+            active.removeAll()
+            pending = nil
         }
+        return (Array(active.values), pending)
+    }
+
+    private func cancel(_ batch: Drained) {
+        for connection in batch.connections { connection.forceCancel() }
+        if let pending = batch.pending { queue.async { pending.cancel() } }
+    }
+
+    private func finish(_ connection: NWConnection, delivered: Bool = false) {
+        let removed = lock.withLock { () -> (Bool, Pending?) in
+            guard active.removeValue(forKey: ObjectIdentifier(connection)) != nil else { return (false, nil) }
+            guard pending?.connection === connection else { return (true, nil) }
+            defer { pending = nil }
+            return (true, pending)
+        }
+        guard removed.0 else { return }
+        connection.cancel()
+        if !delivered { removed.1?.cancel() }
     }
 
     private func isActive(_ connection: NWConnection) -> Bool {
@@ -140,15 +173,64 @@ final class LoopbackListener: @unchecked Sendable {
                     guard !end, data.count < remaining else { return self.finish(connection) }
                     return self.read(connection, remaining: remaining - data.count, reader: reader)
                 }
-                guard self.isActive(connection) else { return }
-                connection.send(content: response, completion: .contentProcessed {
-                    [weak self, weak connection] _ in
-                    guard let connection else { return }
-                    self?.finish(connection)
-                })
+                switch response {
+                case .immediate(let bytes):
+                    self.send(bytes, on: connection)
+                case .deferred(let start, let cancel):
+                    guard !end else {
+                        cancel()
+                        return self.finish(connection)
+                    }
+                    self.wait(on: connection, start: start, cancel: cancel)
+                }
             } catch {
                 self.finish(connection)
             }
         }
+    }
+
+    private func wait(on connection: NWConnection, start: (@escaping (Data?) -> Void) -> Void,
+                      cancel: @escaping () -> Void) {
+        let request = Pending(connection, cancel: cancel)
+        let accepted = lock.withLock {
+            guard pending == nil, active[ObjectIdentifier(connection)] != nil else { return false }
+            pending = request
+            return true
+        }
+        guard accepted else {
+            cancel()
+            return finish(connection)
+        }
+        // One bodyless request per connection. Any further byte, EOF or
+        // network error invalidates the outstanding local approval.
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { [weak self, weak request] _, _, _, _ in
+            guard let request else { return }
+            self?.finish(request.connection)
+        }
+        queue.asyncAfter(deadline: .now() + 100) { [weak self, weak request] in
+            guard let request else { return }
+            self?.finish(request.connection)
+        }
+        start { [weak self, weak request] response in
+            self?.queue.async { [weak self, weak request] in
+                guard let self, let request, !request.sending,
+                      self.lock.withLock({ self.pending === request }) else { return }
+                guard let response else { return self.finish(request.connection) }
+                request.sending = true
+                self.queue.asyncAfter(deadline: .now() + self.requestTimeout) { [weak self, weak request] in
+                    guard let request else { return }
+                    self?.finish(request.connection)
+                }
+                self.send(response, on: request.connection)
+            }
+        }
+    }
+
+    private func send(_ data: Data, on connection: NWConnection) {
+        guard isActive(connection) else { return }
+        connection.send(content: data, completion: .contentProcessed { [weak self, weak connection] error in
+            guard let connection else { return }
+            self?.finish(connection, delivered: error == nil)
+        })
     }
 }

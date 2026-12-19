@@ -6,12 +6,17 @@ import Security
 /// for each start. TLS verification and request handling share a serial queue.
 final class ControlListener: @unchecked Sendable {
     typealias Handler = (String, [String: String], Data?) throws -> String
+    struct Pending {
+        let start: (@escaping (String) -> Void) -> Void
+        let cancel: () -> Void
+    }
 
     private enum Failure: Error { case identity, oversized }
     private let listener: LoopbackListener
 
     init(queue: DispatchQueue, identity: SecIdentity?, verify: @escaping (Data) -> Bool,
-         requestTimeout: DispatchTimeInterval = .seconds(5), handle: @escaping Handler) throws {
+         requestTimeout: DispatchTimeInterval = .seconds(5),
+         pendingPIN: (([String: String]) -> Pending?)? = nil, handle: @escaping Handler) throws {
         let secure = identity != nil
         var tls: NWProtocolTLS.Options?
         if let identity {
@@ -39,6 +44,12 @@ final class ControlListener: @unchecked Sendable {
             return { data, connection in
                 do {
                     guard let request = try buffer.append(data) else { return nil }
+                    if !secure, request.path == "/pair", request.query["phrase"] == "getservercert",
+                       let pending = pendingPIN?(request.query) {
+                        return .deferred(start: { complete in
+                            pending.start { body in complete(try? Self.reply(body)) }
+                        }, cancel: pending.cancel)
+                    }
                     var peer: Data?
                     if secure {
                         guard let der = Self.peerCertificate(connection), verify(der) else {
@@ -46,13 +57,11 @@ final class ControlListener: @unchecked Sendable {
                         }
                         peer = der
                     }
-                    let body = try handle(request.path, request.query, peer)
-                    guard body.utf8.count <= 1024 * 1024 else { throw Failure.oversized }
-                    return Self.response(status: "200 OK", body: body)
+                    return .immediate(try Self.reply(handle(request.path, request.query, peer)))
                 } catch let error as Failure {
                     throw error
                 } catch {
-                    return Self.response(status: "400 Bad Request", body: "")
+                    return .immediate(Self.response(status: "400 Bad Request", body: ""))
                 }
             }
         }
@@ -60,6 +69,11 @@ final class ControlListener: @unchecked Sendable {
 
     func start() async throws -> UInt16 { try await listener.start() }
     func stop() { listener.stop() }
+
+    private static func reply(_ body: String) throws -> Data {
+        guard body.utf8.count <= 1024 * 1024 else { throw Failure.oversized }
+        return response(status: "200 OK", body: body)
+    }
 
     // Multiple handshakes can overlap. Read this connection's own TLS peer
     // and recheck authorisation in case it was revoked after the handshake.

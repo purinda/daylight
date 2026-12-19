@@ -10,6 +10,9 @@ struct LoopbackHost: Sendable {
     let securePort: UInt16
     let streamPort: UInt16?
     let approve: @Sendable (String) throws -> Void
+    let pendingPairing: @Sendable () -> HostPairingRequest?
+    let decidePairing: @Sendable (UUID, String?) throws -> Void
+    let pairedCertificates: @Sendable () -> [Data]
     /// Locally authorize the next launch or resume by this paired controller.
     let authorize: @Sendable (Data, HostDesktop, SharingPermissions) throws -> Void
     let revoke: @Sendable (Data) throws -> Void
@@ -56,7 +59,9 @@ final class HostRuntime: @unchecked Sendable {
             rtsp = streaming ? try RTSPListener(queue: queue) : nil
             https = try ControlListener(queue: queue, identity: pairing.identity,
                                         verify: pairing.permitsTLS, handle: handle)
-            http = try ControlListener(queue: queue, identity: nil, verify: { _ in false }, handle: handle)
+            http = try ControlListener(queue: queue, identity: nil, verify: { _ in false }, pendingPIN: {
+                [weak pairing] fields in pairing?.waitForPIN(fields, queue: queue)
+            }, handle: handle)
         }
 
         func endStream() {
@@ -148,6 +153,24 @@ final class HostRuntime: @unchecked Sendable {
                     try self.queue.sync {
                         guard let service = self.service, service.generation == generation else { throw CancellationError() }
                         try service.pairing.approve(pin: pin)
+                    }
+                }, pendingPairing: { [weak self] in
+                    guard let self else { return nil }
+                    return self.queue.sync {
+                        guard let service = self.service, service.generation == generation else { return nil }
+                        return service.pairing.pending
+                    }
+                }, decidePairing: { [weak self] id, pin in
+                    guard let self else { throw CancellationError() }
+                    try self.queue.sync {
+                        guard let service = self.service, service.generation == generation else { throw CancellationError() }
+                        try service.pairing.decide(id, pin: pin)
+                    }
+                }, pairedCertificates: { [weak self] in
+                    guard let self else { return [] }
+                    return self.queue.sync {
+                        guard let service = self.service, service.generation == generation else { return [] }
+                        return service.pairing.pairedCertificates
                     }
                 }, authorize: { [weak self] der, desktop, grants in
                     guard let self else { throw CancellationError() }
