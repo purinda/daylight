@@ -169,6 +169,31 @@ trigger a fresh keyframe request. Resume replaces the transport and its counters
 startup, inactivity or stop retire the transport. A fresh launch key is
 required each time.
 
+### Measuring moving pictures
+
+The [motion fixture](../Tests/DaylightHostingTests/MotionFixture.swift)
+draws a scrolling panel and complementary rows of sequence bits into a
+bounded pool of synthetic surfaces. It timestamps each ready picture on
+the host, then reads the bits from the decoded surface with Core Image.
+The one-millisecond polling interval and scheduling delay contribute to
+the measured latency. Display capture, rendering and physical networks
+are outside this interval. Source sequence gaps before decoder submission
+are counted separately from submissions the observer missed. The fixture
+also records the client's recovery counters and the peak thermal state.
+
+The normal suite samples both resolutions briefly. For 30 seconds each
+at 1440p and 4K, run the release test on an idle Apple silicon Mac.
+
+```sh
+DAYLIGHT_HOST_VIDEO_LOAD_TEST=1 swift test -c release \
+  --scratch-path .build/daylight-host-swift \
+  --filter LoopbackStreamTests/testMotionThroughEncryptedDesktopStream
+```
+
+The extended run stops on serious thermal pressure or a stalled stream.
+These measurements cover low-complexity motion on one Mac. Qualification
+still requires moving desktop content, separate devices and longer runs.
+
 ### Video packet loss
 
 The negotiated profile requires video recovery and two or more parity

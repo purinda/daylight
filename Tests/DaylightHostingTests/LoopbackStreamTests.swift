@@ -31,14 +31,37 @@ final class LoopbackStreamTests: XCTestCase {
             let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: width,
                                                        height: height, fps: 60, bitrateKbps: bitrate)
             try await receivePictures(launch, from: host)
-            // The client disconnect must relinquish the lease without a
-            // manual cancel or a restart of the host.
-            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-            while host.status == .inSession, ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            XCTAssertEqual(host.status, .available)
+            try await expectDisconnect(host)
         }
+    }
+
+    func testMotionThroughEncryptedDesktopStream() async throws {
+        let (host, run, endpoint, client, der) = try await pairedHost()
+        defer { host.stop() }
+        let extended = ProcessInfo.processInfo.environment["DAYLIGHT_HOST_VIDEO_LOAD_TEST"] == "1"
+        for (width, height, bitrate) in [(2560, 1440, 35_000), (3840, 2160, 60_000)] {
+            let source = try MotionFixture(width: width, height: height)
+            let desktop = HostDesktop { _, _, _, _ in source }
+            try run.authorize(der, desktop, [])
+            let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: width,
+                                                       height: height, fps: 60, bitrateKbps: bitrate)
+            let decoder = VideoDecoder()
+            try await receivePictures(launch, from: host, decoder: decoder) {
+                try await source.measure(decoder, duration: extended ? .seconds(30) : .milliseconds(600))
+                XCTAssertEqual(host.status, .inSession)
+            }
+            try await expectDisconnect(host)
+        }
+    }
+
+    // The client disconnect must relinquish the lease without a
+    // manual cancel or a restart of the host.
+    private func expectDisconnect(_ host: EmbeddedHost) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while host.status == .inSession, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(host.status, .available)
     }
 
     func testClientRecoversTwoLostEncryptedAudioPacketsPerBlock() async throws {
@@ -146,9 +169,9 @@ final class LoopbackStreamTests: XCTestCase {
     }
 
     private func receivePictures(_ launch: StreamLaunch, from host: EmbeddedHost,
+                                 decoder: VideoDecoder = VideoDecoder(),
                                  whileConnected: () async throws -> Void = {}) async throws {
         let stream = StreamSession()
-        let decoder = VideoDecoder()
         defer { decoder.shutdown() }
         try await Task.detached {
             try stream.start(host: launch.host, appVersion: launch.appVersion, gfeVersion: launch.gfeVersion,

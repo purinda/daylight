@@ -379,3 +379,32 @@ release builds each passed 371 Swift and 66 Rust tests. Clippy, formatting,
 strict C checks and 18 Linux tests passed. The isolated arm64 bundle passed
 signature, property list, licence and linked-library checks. No app was
 installed or opened. Next measure sustained moving pictures on loopback.
+
+## 01:16 AEDT · Motion through the embedded host and client
+
+Added a developer-only moving surface fixture with a per-picture counter.
+An initial attempt to read decoded luma as planar bytes failed because
+VideoToolbox returns a compressed IOSurface on this Mac. The test now
+reads the small marker through Core Image and checks both complementary
+rows. Counters track missing pictures before decoder submission separately
+from submissions missed by the polling loop.
+
+Five focused debug tests and seven release tests passed. Two extended
+release runs each requested 60 FPS and spent 30 seconds per resolution
+on an authenticated loopback connection. The final run calculated FPS
+over the interval between the first and last observed pictures.
+
+| H.264 | Requested budget | Measured FPS | Median | p95 | Observations |
+| --- | --- | --- | --- | --- | --- |
+| 2560 × 1440 | 35 Mbps | 60.00 | 11.94 ms | 13.24 ms | 1,800 |
+| 3840 × 2160 | 60 Mbps | 53.83 | 21.17 ms | 22.32 ms | 1,613 |
+
+Both runs stayed at nominal thermal state. There were no measured gaps
+before decoder submission. At 4K one submission per run went unobserved.
+The first run measured 56.63 FPS at 4K. Neither reached 60 consistently at
+4K. Times include the observation delay and exclude screen capture and
+presentation. The two endpoints share one Mac and the synthetic source
+also runs on the host media queue. These numbers cannot isolate the
+bottleneck or predict two-device performance. Keep 4K qualification open.
+Next exercise hardware HEVC against the production decoder before adding
+it to the negotiated stream formats.
