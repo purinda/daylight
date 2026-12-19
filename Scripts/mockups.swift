@@ -172,8 +172,14 @@ final class Mockups: NSObject, WKNavigationDelegate {
         if selected.isEmpty || selected.contains("check") {
             try await open("computers", capture: false)
             try await test("Client")
+        }
+        if selected.isEmpty || selected.contains("check") || selected.contains("hosting-check") {
             try await open("hosting", capture: false)
             try await test("Hosting")
+        }
+        if selected.isEmpty || selected.contains("check") || selected.contains("file-check") {
+            try await open("sharing", capture: false)
+            try await test("AutomaticFiles")
         }
         if selected.isEmpty || selected.contains("check") || selected.contains("sharing-check") {
             try await open("sharing", capture: false)

@@ -53,3 +53,38 @@ function reviewFile(peer, incoming, file, confirm) {
     confirm(transfer);
   };
 }
+
+// The proposed flow authorises directions for the session. The current host
+// walkthrough above retains its item prompts for the before/after comparison.
+const sharedFolder = 'Downloads/Daylight';
+const automaticSharingNote = `Newly copied text syncs automatically. Incoming files save to ${sharedFolder} and stay closed.`;
+
+function availableFileName(name, savedNames) {
+  const normalise = value => value.normalize('NFC').toLowerCase();
+  const taken = new Set([...savedNames].map(normalise));
+  const dot = name.lastIndexOf('.');
+  const stem = dot > 0 ? name.slice(0,dot) : name;
+  const suffix = dot > 0 ? name.slice(dot) : '';
+  let candidate = name;
+  for (let i = 2; taken.has(normalise(candidate)); i++) candidate = `${stem} ${i}${suffix}`;
+  return candidate;
+}
+
+// The Send button is the file picker's action. No subsequent confirmation sheet.
+function chooseSharedFile(peer, file, send) {
+  const examples = [file, {name:'Colours.txt', size:'2 KB'}];
+  modal(`Send a File to ${peer}`,
+    `<label class="spread">File${choice('selectedFile','Choose a file',examples.map(f => [f.name,f.name]),file.name)}</label>
+      <div class="identity">${icon('file',32)}<div><strong id="fileName">${file.name}</strong><p id="fileSize">${file.size}</p></div></div>`,
+    button('Cancel','cancel','btn') + button('Send','transfer','primary'));
+  const chosen = () => examples[$('#selectedFile').selectedIndex];
+  $('#selectedFile').onchange = () => {
+    $('#fileName').textContent = chosen().name;
+    $('#fileSize').textContent = chosen().size;
+  };
+  actions.transfer = () => {
+    const {name, size} = chosen();
+    sheet.close();
+    send({name, size, incoming:false});
+  };
+}
