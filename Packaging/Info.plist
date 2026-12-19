@@ -21,7 +21,11 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Daylight finds Sunshine computers on your network and connects to the desktop you choose to pair and stream.</string>
+    <string>Daylight finds and connects to computers on your local network. When you start hosting, the device you choose can connect to this Mac.</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>Daylight shares the selected display with a paired device when you approve a session.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>Daylight shares system audio with a paired device when you allow audio for that session.</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_nvstream._tcp</string>
