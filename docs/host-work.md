@@ -1257,3 +1257,27 @@ seen on loopback. HEVC returned from submission in 0.66 ms and delivered
 the encoded picture after 21.83 ms at the median. It can overlap work.
 Next measure alternatives on synthetic content and preserve the current
 quality settings until the visual trade-off is understood.
+
+## 04:47 AEDT · H.264 alternatives and desktop text
+
+Evaluated two temporary H.264 settings in private release tests. The
+VideoToolbox speed preference still measured 54.22 fps at 4K. Standard
+real-time High profile with zero frame delay and reordering disabled
+returned quickly and reached 59.86 fps in a short sample. Over 30 seconds
+at 4K it fell to 34.50 fps, lost 759 source pictures before decoding and
+reached 100.64 ms p95 from ready surface to observed picture.
+
+Removed both experimental settings. The unchanged low-latency encoder
+then sustained 60.00 fps at 1440p and 54.67 fps at 4K over 30 seconds
+each, with no source gaps and p95 of 12.73 and 22.04 ms respectively.
+Keep the current configuration. Brief samples alone could have led to
+the wrong choice. The 4K H.264 throughput limit remains open.
+
+Added a moving-stream check with a stationary patch of small dark and
+light text. The measured strong edges retained their sign and at least
+half their contrast at 1440p and 4K in both codecs, reported as 100.00%
+in these debug and release runs. The half-width control fell below 75%.
+This only assesses the specified luminance transitions after decoding.
+Real capture scaling, colour, UI rendering and other machines still
+need separate verification. Thirteen related tests passed per build,
+then both text checks passed again with a fresh source per codec.

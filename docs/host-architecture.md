@@ -297,6 +297,15 @@ The extended run stops on serious thermal pressure or a stalled stream.
 These measurements cover low-complexity motion on one Mac. Qualification
 still requires moving desktop content, separate devices and longer runs.
 
+The [desktop text regression](../Tests/DaylightHostingTests/DesktopTextTests.swift)
+adds six rows of 11–16 pixel monospaced text to the stationary part of
+the moving image. It renders identical crops from the input and decoded
+surfaces. Horizontal changes of at least 96 grayscale levels count as
+strong edges. More than 95% must retain their polarity and at least half
+their original contrast. An intentionally downsampled control must retain
+less than 75%. This checks one-to-one detail at the decoder. It does not
+measure chroma, capture scaling, display rendering or perceived legibility.
+
 To isolate compression from the rest of the stream, the [paced encoder
 test](../Tests/DaylightHostingTests/EncoderTiming.swift) feeds the same
 4K motion fixture to each hardware encoder at 60 Hz. It checks ordered

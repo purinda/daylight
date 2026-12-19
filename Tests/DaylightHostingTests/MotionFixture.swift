@@ -15,15 +15,17 @@ final class MotionFixture: HostMediaSource, @unchecked Sendable {
     private let pool: CVPixelBufferPool
     private let width: Int
     private let height: Int
+    private let overlay: (@Sendable (CVPixelBuffer) -> Bool)?
     private let starts = OSAllocatedUnfairLock(initialState: [ContinuousClock.Instant]())
     private let failed = OSAllocatedUnfairLock(initialState: false)
     private static let bits = 12
     private static let tile = 32
 
-    init(width: Int, height: Int) throws {
+    init(width: Int, height: Int, overlay: (@Sendable (CVPixelBuffer) -> Bool)? = nil) throws {
         guard width >= Self.bits * Self.tile, height >= Self.tile * 4 else { throw Failure.surface }
         self.width = width
         self.height = height
+        self.overlay = overlay
         let attributes: [CFString: Any] = [
             kCVPixelBufferWidthKey: width, kCVPixelBufferHeightKey: height,
             kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
@@ -49,7 +51,7 @@ final class MotionFixture: HostMediaSource, @unchecked Sendable {
         let limit = [kCVPixelBufferPoolAllocationThresholdKey: 6] as CFDictionary
         guard index < 1 << Self.bits,
               CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(nil, pool, limit, &pixels) == 0,
-              let pixels, draw(index, into: pixels) else {
+              let pixels, draw(index, into: pixels), overlay?(pixels) ?? true else {
             failed.withLock { $0 = true }
             return nil
         }
