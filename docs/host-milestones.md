@@ -38,6 +38,7 @@ service starts as part of this milestone.
 - [x] Release a pending session on a failed or stalled launch or resume reply. Keep pairing and protect a replacement or a desktop that has reached PLAY from late errors.
 - [x] Abandon terminal authenticated RTSP setup failures. Verify failed OPTIONS and ANNOUNCE replies, an unrelated record and an error delayed past DESCRIBE.
 - [x] Ignore late launch and resume write errors once authenticated RTSP setup has begun. Keep HTTP cleanup active across unrelated probes.
+- [x] Release failed PLAY writes before media authentication, preserve an authenticated start and verify the timeout on an undetected lost reply.
 - [x] Require one expiring local authorization per paired certificate and launch or resume. Reject reuse by another paired device.
 - [x] Hold one complete pairing request for a local decision, exercise delayed approval, rejection, expiry and stop, and select trusted clients from the host.
 - [x] End the host run if any control, RTSP or sharing listener stops working. Restart without retaining session grants.

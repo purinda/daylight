@@ -1,7 +1,5 @@
-import AppKit
 import CDaylightHost
 import CMoonlight
-import DaylightClipboard
 import DaylightHosts
 import XCTest
 import os
@@ -11,8 +9,8 @@ import os
 
 /// Exercise a real request through the Rust session change. Intercept only
 /// successful launch and resume responses or one encrypted RTSP step.
-private struct StreamReplies: Sendable {
-    enum Action { case deliver, fail, stall, delayCompletion }
+struct StreamReplies: Sendable {
+    enum Action { case deliver, fail, stall, delayCompletion, loseAfterWrite }
     private let actions: OSAllocatedUnfairLock<[Action]>
     private let delayed = OSAllocatedUnfairLock(initialState: [@Sendable (Bool) -> Void]())
 
@@ -54,10 +52,17 @@ private struct StreamReplies: Sendable {
                 complete(false)
             case .stall:
                 break
+            case .loseAfterWrite:
+                // The sender sees success but the client receives no bytes.
+                complete(true)
             case .delayCompletion:
                 guard let queue = connection.queue else { return XCTFail("Missing control queue") }
                 delayed.withLock { $0.append { delivered in queue.async { complete(delivered) } } }
-                HostNetwork.write(connection, data) { success in XCTAssertTrue(success) }
+                HostNetwork.write(connection, data) { success in
+                    XCTAssertTrue(success)
+                    // Moonlight reads RTSP until EOF on each connection.
+                    if rtspStep != nil { connection.cancel() }
+                }
             }
         }
     }
@@ -69,7 +74,7 @@ private struct StreamReplies: Sendable {
 }
 
 extension HostNetworkTests {
-    private func pair(_ runtime: HostRuntime, replies: StreamReplies) async throws
+    func pair(_ runtime: HostRuntime, replies: StreamReplies) async throws
         -> (HostRun, SunshineSessionClient, HostEndpoint, Data) {
         let run = try await runtime.listen(name: "Studio", streaming: true, sharing: true, write: replies.write)
         let client = SunshineSessionClient(store: IsolatedPairings())
@@ -180,14 +185,7 @@ extension HostNetworkTests {
         XCTAssertEqual(runtime.status, UInt8(DL_HOST_IN_SESSION))
         XCTAssertTrue(run.sharing() === local)
         try await input.exercise()
-        let origin = NSPasteboard.withUniqueName(), target = NSPasteboard.withUniqueName()
-        defer { origin.releaseGlobally(); target.releaseGlobally() }
-        let a = SharingPeer(session: local, inbox: SharingInbox(local), board: SharingPasteboard(origin))
-        let b = SharingPeer(session: remote, inbox: SharingInbox(remote), board: SharingPasteboard(target))
-        _ = try await a.copy(to: b, sequence: 1)
-        _ = try await b.copy(to: a, sequence: 2)
-        try await a.transfer(Data(repeating: 0x5a, count: 65_537), to: b)
-        try await b.transfer(Data(repeating: 0xc3, count: 65_539), to: a)
+        try await SharingPeer.exchangeTextAndFiles(local, remote)
         XCTAssertEqual(input.releases, 0)
     }
 

@@ -65,6 +65,15 @@ final class HostedStream: @unchecked Sendable {
         }
     }
 
+    /// PLAY can reach the controller before its write completion arrives.
+    /// Only the media queue can tell whether control has already started.
+    func playReplyFailed() {
+        queue.async { [weak self] in
+            guard let self, self.end != nil, !self.authenticated else { return }
+            self.finish()
+        }
+    }
+
     func stop() {
         queue.sync {
             end = nil

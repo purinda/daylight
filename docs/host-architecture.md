@@ -198,7 +198,12 @@ handshake is still waiting for the same next step. An authenticated
 request that consumes a sequence and then fails validation also ends
 setup. Empty probes, framing errors and records that fail authentication
 cannot cancel another controller's launch. Once PLAY succeeds the media
-transport owns the start and inactivity deadlines.
+transport owns the start and inactivity deadlines. A known failure to
+write the PLAY reply releases the reservation unless the controller
+has already started authenticated media control. When the host sees a
+successful write but no media start, the ten-second media deadline
+still applies. Neither case can open capture, accept input or grant
+sharing without the corresponding authenticated startup steps.
 
 The host accepts either a synthetic source or an explicitly selected
 display. Rust packetises Annex B H.264 or HEVC into GameStream RTP. The Mac

@@ -230,7 +230,7 @@ final class RTSPTests: XCTestCase {
                                       connectData: endpoints.connectData)
         queue.sync {
             var failures = 0
-            let failure = listener.configure(launch: launch(), endpoints: invalid, abandon: { failures += 1 }) { _ in
+            let failure = listener.configure(launch: launch(), endpoints: invalid, failed: { failures += 1 }) { _ in
                 XCTFail("Invalid reservation started media")
             }
             XCTAssertNil(failure)
@@ -259,7 +259,7 @@ final class RTSPTests: XCTestCase {
         let session = launch()
         func configure(_ launch: MediaLaunch) throws -> () -> Void {
             try XCTUnwrap(queue.sync {
-                listener.configure(launch: launch, endpoints: endpoints, abandon: {
+                listener.configure(launch: launch, endpoints: endpoints, failed: {
                     dispatchPrecondition(condition: .onQueue(queue))
                     failures.withLock { $0 += 1 }
                 }) { _ in XCTFail("Unexpected PLAY") }
@@ -311,7 +311,7 @@ final class RTSPTests: XCTestCase {
         let service = try XCTUnwrap(NWEndpoint.Port(rawValue: port))
         let launch = launch()
         let undelivered = try XCTUnwrap(queue.sync {
-            listener.configure(launch: launch, endpoints: endpoints, abandon: {
+            listener.configure(launch: launch, endpoints: endpoints, failed: {
                 XCTFail("Unexpected abandonment before reset")
             }) { _ in
                 XCTFail("OPTIONS alone started a stream")

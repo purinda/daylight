@@ -19,12 +19,12 @@ struct StreamEndpoints: Sendable {
 /// launch. Empty TCP probes and obsolete connections cannot advance it.
 final class RTSPListener: @unchecked Sendable {
     private final class Run {
-        var current: (handshake: RTSPHandshake, abandon: () -> Void)?
+        var current: (handshake: RTSPHandshake, failed: () -> Void)?
 
         func fail(_ handshake: RTSPHandshake) {
             guard let current, current.handshake === handshake else { return }
             self.current = nil
-            current.abandon()
+            current.failed()
         }
 
         // A subsequent authenticated request supersedes an earlier write
@@ -61,8 +61,9 @@ final class RTSPListener: @unchecked Sendable {
                     throw error
                 }
                 if handshake.finished {
-                    if run.current?.handshake === handshake { run.current = nil }
-                    return .immediate(response)
+                    guard let current = run.current, current.handshake === handshake else { throw CancellationError() }
+                    run.current = nil
+                    return .immediate(response, undelivered: current.failed)
                 }
                 return .immediate(response, undelivered: run.deliveryFailure(for: handshake))
             }
@@ -74,16 +75,16 @@ final class RTSPListener: @unchecked Sendable {
     /// Return the failure handler for the HTTP response advertising this
     /// handshake. The overall PLAY deadline belongs to the runtime.
     func configure(launch: MediaLaunch, endpoints: StreamEndpoints, hevc: HEVCOffer? = nil,
-                   abandon: @escaping () -> Void, play: @escaping (RTSPMediaParameters) -> Void) -> (() -> Void)? {
+                   failed: @escaping () -> Void, play: @escaping (RTSPMediaParameters) -> Void) -> (() -> Void)? {
         dispatchPrecondition(condition: .onQueue(queue))
         reset()
         guard let port = listener.port,
               let handshake = RTSPHandshake(launch: launch, endpoints: endpoints, port: port, local: local,
                                             hevc: hevc, play: play) else {
-            abandon()
+            failed()
             return nil
         }
-        run.current = (handshake, abandon)
+        run.current = (handshake, failed)
         return run.deliveryFailure(for: handshake)
     }
 

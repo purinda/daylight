@@ -334,20 +334,24 @@ final class HostRuntime: @unchecked Sendable {
                     active.sharing?.activate(owner: peer, grants: grants)
                 }
             }
-            // A failed control exchange and the no-PLAY deadline abandon only this
-            // reservation. An authenticated PLAY or a newer launch wins.
-            let abandon: @Sendable () -> Void = { [weak self] in
-                if self?.service?.waitingForPlay == true { retire() }
+            // Before PLAY the control queue owns setup. After PLAY only
+            // the media queue knows if the controller has already connected.
+            let failed: @Sendable () -> Void = { [weak self, weak next] in
+                guard let next, let active = self?.service, active.transport === next else { return }
+                if active.waitingForPlay { retire() }
+                else { next.playReplyFailed() }
             }
             let undelivered = rtsp.configure(launch: launch, endpoints: next.endpoints,
-                                             hevc: service.hevc, abandon: abandon) {
+                                             hevc: service.hevc, failed: failed) {
                 [weak next, weak service] media in
                 guard let next, let service, service.transport === next else { return }
                 service.waitingForPlay = false
                 next.play(launch: launch, media: media, connected: connected, ended: finished)
             }
             guard let undelivered else { return .init(#"<root status_code="503"/>"#) }
-            queue.asyncAfter(deadline: .now() + 20, execute: abandon)
+            queue.asyncAfter(deadline: .now() + 20) { [weak service] in
+                if service?.waitingForPlay == true { retire() }
+            }
             return .init(xml, undelivered: undelivered)
         } else if path == "/cancel", daylight_host_status(handle) == DL_HOST_AVAILABLE {
             service.endStream()

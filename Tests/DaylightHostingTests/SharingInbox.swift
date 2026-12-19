@@ -1,3 +1,4 @@
+import AppKit
 import DaylightClipboard
 import Foundation
 import XCTest
@@ -78,6 +79,17 @@ struct SharingPeer {
     let session: SharingSession
     let inbox: SharingInbox
     let board: SharingPasteboard
+
+    static func exchangeTextAndFiles(_ local: SharingSession, _ remote: SharingSession) async throws {
+        let origin = NSPasteboard.withUniqueName(), target = NSPasteboard.withUniqueName()
+        defer { origin.releaseGlobally(); target.releaseGlobally() }
+        let a = Self(session: local, inbox: SharingInbox(local), board: SharingPasteboard(origin))
+        let b = Self(session: remote, inbox: SharingInbox(remote), board: SharingPasteboard(target))
+        _ = try await a.copy(to: b, sequence: 1)
+        _ = try await b.copy(to: a, sequence: 2)
+        try await a.transfer(Data(repeating: 0x5a, count: 262_145), to: b)
+        try await b.transfer(Data(repeating: 0xc3, count: 262_147), to: a)
+    }
 
     func transfer(_ data: Data, to peer: SharingPeer) async throws {
         let manager = FileManager.default

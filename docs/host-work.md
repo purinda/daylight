@@ -1424,3 +1424,22 @@ errors the client decoded video, exercised recorded input and exchanged
 Unicode clipboard text and files in both directions. All 20 focused
 tests passed in debug and release, including repeated cleanup, reset,
 failed writes and the real deadline without PLAY.
+
+## 05:34 AEDT · PLAY delivery and media ownership
+
+A failed PLAY write left the desktop occupied beyond two seconds and
+the next client attempt selected resume. The final write now reports
+failure to the matching stream. Its media queue releases an unconfirmed
+start and ignores the error after authenticated control has arrived.
+The latter test injected failure at source creation before the first
+picture. Input, two-way clipboard and both file transfers still worked.
+
+A separate fixture reported a successful write without returning any
+bytes to the client. The original ten-second media deadline released
+the reservation. Neither missing reply opened capture, created input
+or issued a sharing ticket. The same pairing worked after fresh approval.
+All 23 related tests passed per build.
+
+Next check the final sharing acknowledgement. The current host exposes
+its session as soon as Rust accepts the ticket. A pending grant reply
+might occupy the pipe's only write slot or escape the setup timeout.
