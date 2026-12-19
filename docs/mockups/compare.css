@@ -17,6 +17,19 @@ footer { margin-top: 25px; border-top: 1px solid var(--line); padding-top: 21px 
 ol { display: grid; grid-template-columns: repeat(3,1fr); padding: 0; gap: 30px; margin-bottom: 18px; list-style-position: inside }
 li { font-size: 14px; line-height: 1.5 }
 li::marker { font-weight: bold; color: var(--link) }
+.sharing-review main { max-width: 1400px }
+.sharing-review header .btn { background: var(--field); border: 1px solid var(--line); text-align: center }
+.sharing-review nav a { padding-inline: 11px }
+.sharing-review figure img { aspect-ratio: auto }
+.sharing-review figure a { display: block }
+.sharing-review footer a { color: var(--link) }
+.sharing-review footer a:hover { text-decoration: underline }
+@media (min-width: 791px) {
+  .sharing-review section:has(#current[href$="one-way"]) #current img {
+    width: auto; height: auto; max-width: 100%; margin-inline: auto; max-height: calc(0.806 * 100cqw)
+  }
+  .sharing-review figure { container-type: inline-size }
+}
 @media (max-width: 790px) {
   section, ol { grid-template-columns: 1fr }
   header { flex-wrap: wrap }

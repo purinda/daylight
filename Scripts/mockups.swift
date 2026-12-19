@@ -81,12 +81,40 @@ final class Mockups: NSObject, WKNavigationDelegate {
                 """)
         }
         config.snapshotWidth = NSNumber(value: config.rect.isEmpty ? view.frame.width : config.rect.width)
+        try await save(config, as: name)
+    }
+
+    func save(_ config: WKSnapshotConfiguration, as name: String) async throws {
         let image = try await view.takeSnapshot(configuration: config)
         guard let tiff = image.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
         else { throw CocoaError(.fileWriteUnknown) }
         let out = root.appendingPathComponent("mockups/\(name).png")
         try png.write(to: out)
-        print("\(scene) → \(name).png, \(png.count) bytes")
+        print("\(name).png, \(png.count) bytes")
+    }
+
+    func renderSharingReview() async throws {
+        let original = view.frame.size
+        defer { view.frame.size = original }
+        view.frame.size = CGSize(width: 1320, height: 1020)
+        try await load(root.appendingPathComponent("mockups/sharing/compare.html"))
+        for (key, name) in [("sharing", "client"), ("sharing-live", "directions"),
+                            ("sharing-collision", "transfers"), ("any-ip", "host")] {
+            _ = try await view.evaluateJavaScript("document.querySelector('nav a[href=\"#\(key)\"]').click()")
+            try await Task.sleep(for: .milliseconds(350))
+            try await check("""
+                document.querySelector('#proposal').href.endsWith('view=\(key)') &&
+                [...document.images].every(image => image.complete && image.naturalWidth > 0)
+                """)
+            let rect = try await view.evaluateJavaScript("JSON.parse(JSON.stringify(document.querySelector('section').getBoundingClientRect()))")
+            guard let box = rect as? [String: CGFloat], let top = box["top"], let height = box["height"] else {
+                throw CocoaError(.coderReadCorrupt)
+            }
+            let config = WKSnapshotConfiguration()
+            config.rect = CGRect(x: 28, y: top - 20, width: view.frame.width - 56, height: height + 40).integral
+            config.snapshotWidth = NSNumber(value: config.rect.width * 0.625)
+            try await save(config, as: "sharing/\(name)")
+        }
     }
 
     func test(_ name: String) async throws {
@@ -123,6 +151,8 @@ final class Mockups: NSObject, WKNavigationDelegate {
         view.appearance = NSAppearance(named: .aqua)
         try await load(base.appendingPathComponent("compare.html"))
         try await test("Comparison")
+        try await load(base.appendingPathComponent("sharing/compare.html"))
+        try await test("Comparison")
     }
 
     func run() async throws {
@@ -154,6 +184,9 @@ final class Mockups: NSObject, WKNavigationDelegate {
         }
         if selected.isEmpty || selected.contains("check") || selected.contains("links") {
             try await checkLinks()
+        }
+        if selected.isEmpty || selected.contains("sharing-review") {
+            try await renderSharingReview()
         }
     }
 }

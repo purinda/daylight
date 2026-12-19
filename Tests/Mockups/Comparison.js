@@ -1,5 +1,6 @@
 const tabs = document.querySelectorAll('nav a');
-check(tabs.length === 7, 'Compare all screens');
+const sharing = document.body.classList.contains('sharing-review');
+check(tabs.length === (sharing ? 9 : 7), 'Compare all screens');
 for (const tab of tabs) {
   tab.click();
   await wait(60);
@@ -7,7 +8,16 @@ for (const tab of tabs) {
   for (const image of document.querySelectorAll('figure img')) {
     await image.decode();
     check(image.naturalWidth > 0 && image.closest('a').href.includes('?view='), 'Working render and link');
+    check(image.closest('a').href.includes('/mockups/index.html?view='), 'Scene belongs to the shared prototype');
+    check(Math.abs(image.width / image.height - image.naturalWidth / image.naturalHeight) < 0.01,
+      'Correct image proportions on ' + tab.hash);
   }
   check(find('#proposal').href.endsWith(tab.hash.slice(1)), 'Matching scene');
   check(document.documentElement.scrollWidth <= innerWidth, 'Comparison fits');
+}
+if (sharing) {
+  check(find('header .primary').href.endsWith('?view=sharing') && find('header .btn').href.endsWith('?view=any-ip'),
+    'Client and host entry points');
+  check(find('#proposalName').textContent === 'Incoming address' && find('#after').innerText.includes('PIN'),
+    'Allow any IP keeps pairing approval');
 }

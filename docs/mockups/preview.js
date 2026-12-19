@@ -15,10 +15,12 @@ function reviewBar(view) {
       ['two-way','Two-way'],['stats','Statistics'],['debug','Debug statistics']],
     computers: [['computers','Computers'],['picture','Picture'],['discover','Add Computer']]
   }[view];
+  const compare = view === 'sharing' ? 'sharing/compare.html' :
+    view === 'hosting' && host.optionalIP ? 'sharing/compare.html#any-ip' : 'compare.html';
   review.innerHTML = `<strong>Prototype</strong><nav>${[['computers','Computers'],['desktop','Desktop'],['sharing','Sharing'],['hosting','Hosting']].map(
     ([key,label]) => button(label,'navigate','',`data-view="${key}" aria-current="${key === view}"`)).join('')}</nav>
     ${choice('scene','Sample state',[['','Show a state…'], ...scenes], '')}
-    <span id="simulator" class="stackrow"></span><a href="compare.html">Compare</a>`;
+    <span id="simulator" class="stackrow"></span><a href="${compare}">Compare</a>`;
   $('#scene').onchange = e => { if (e.target.value) navigate(e.target.value); };
 }
 function showWindow(view) {

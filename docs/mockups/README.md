@@ -9,9 +9,50 @@ network or device permissions are used.
 | --- | --- |
 | [Computers](index.html) | Discover or add a sample computer. Pair with Orchid, or edit Studio’s picture and connect. |
 | [Desktop](session-controls/index.html) | [Control guide](session-controls/README.md) for the pull-down bar, example clipboard and keyboard profiles. |
+| [Clipboard, files and host access](sharing/compare.html) | Compare the current and proposed Mac controls. Each screenshot opens that step in the interactive mockup. |
+| [Client sharing](sharing/index.html) | Review clipboard text, send and receive files, and stop sharing without leaving the desktop. |
+| [Optional IP](index.html?view=any-ip) | Try hosting with the field empty or restrict requests to one address. |
 | [Host This Mac](hosting/index.html) | Start the host, approve a device and share sample text and files. |
 | [Design comparison](compare.html) | Seven side-by-side views of the original client and approved Apple silicon hosting journey. Click any image to try that screen. |
 | [Debug](debug.html) | Example timing trace and simulated benchmark. The ordinary prototype never loads debug.js. |
+
+## Proposed client and host changes
+
+The [review](sharing/compare.html) uses two sample Macs. Orchid is the
+client and Harbor is the host. The two examples run independently. They
+simulate the other device and leave the native app and network unchanged.
+
+| Current | Proposed |
+| --- | --- |
+| The clipboard button offers Sunshine paste and the Linux SSH setup. | On a verified Daylight session the same button opens **Clipboard & Files**. Sunshine keeps its existing controls. |
+| Only the host has Daylight transfer controls. | Both sides approve directions for one connection. Each person reviews individual transfers. |
+| **Start Hosting** needs the other device’s address. | A blank **Allowed Device IP** permits pairing requests from any IP that can reach the selected interface. One IPv4 address restricts requests to that device address. |
+
+1. Open [client sharing](sharing/index.html). Select any combination of
+   send and receive for clipboard and files. All four start off. Choose
+   **Allow for This Session**. The sample host permits all four. Try
+   [limited permissions](index.html?view=sharing-partial) for a host that
+   only sends text and receives files.
+2. Use **Send Text…** to review the plain text or **Send File…** to
+   choose a file. Use **Offer Text** and **Offer File** below the window
+   to simulate Harbor. A dot signals a pending review. Click **Review…**
+   to copy, save or decline. The sample menus stand in for Mac file and
+   folder pickers. Remote ⌘C and ⌘V stay on Harbor. Sharing is explicit.
+3. Try [simultaneous transfers](index.html?view=sharing-progress). Cancel
+   either file independently. For a [duplicate name](index.html?view=sharing-collision),
+   pick another destination or cancel. Existing files stay intact.
+4. **Stop Sharing…** cancels unfinished transfers and keeps the desktop
+   open. A new connection needs fresh approvals. If the initial request
+   [fails before joining](index.html?view=sharing-retry), try again on
+   the same desktop.
+5. Try [host setup](index.html?view=any-ip). Blank includes whitespace.
+   There is no implicit subnet filter. A typed restriction survives a
+   network change. Correct an invalid entry or clear it to start. Discovery
+   starts off independently. The host still verifies the requesting device’s
+   PIN and approves each session. The example PIN is **4826**.
+
+[Client comparison](sharing/client.png) · [Directions](sharing/directions.png) ·
+[Transfers](sharing/transfers.png) · [Host comparison](sharing/host.png)
 
 ## Hosting walkthrough
 
@@ -70,8 +111,10 @@ views. The Mac app does not load these files.
 With Xcode selected, run `swift Scripts/mockups.swift check` from the project
 root for the offscreen WebKit interactions. Run `swift Scripts/mockups.swift`
 to also regenerate the saved renders. Pass a scene name such as `desktop`
-to regenerate just one. Only the review controls and transitions are
-suppressed during rendering.
+to regenerate just one. Use `swift Scripts/mockups.swift sharing-check`
+for the client sharing flow and `swift Scripts/mockups.swift sharing-review`
+to rebuild the four side-by-side images after rendering their source scenes.
+The client detail renders focus on the toolbar and its active controls.
 
 [Picker](01-hosts.png) · [Desktop](02-desktop.png) ·
 [Statistics](03-statistics.png) · [Debug statistics](04-debug-statistics.png)
