@@ -33,7 +33,7 @@ enum SharingEvent: Sendable, Equatable {
 /// One ordered TLS channel. Each direction has one storage operation
 /// in flight. The Rust credit window bounds data awaiting a disk write.
 final class SharingSession: @unchecked Sendable {
-    let pipe: SharingPipe
+    let pipe: SharingChannel
     let events: AsyncStream<SharingEvent>
     private let sink: AsyncStream<SharingEvent>.Continuation
     private let queue: DispatchQueue
@@ -82,7 +82,7 @@ final class SharingSession: @unchecked Sendable {
     private var writeProgress: ContinuousClock.Instant
     private var watchdog: DispatchSourceTimer?
 
-    init(queue: DispatchQueue, pipe: SharingPipe, engine: SharingProtocol,
+    init(queue: DispatchQueue, pipe: SharingChannel, engine: SharingProtocol,
          now: @escaping HostRuntime.Clock = { .now }, didClose: @escaping (SharingSession) -> Void = { _ in }) {
         self.queue = queue
         self.pipe = pipe
@@ -292,10 +292,26 @@ final class SharingSession: @unchecked Sendable {
         guard case .enqueued = sink.yield(event) else { return close() }
     }
 
+    private func hasCapacity(for action: ShareMessage.Kind) -> Bool {
+        let userLimit = 8
+        switch action {
+        case .chunk, .finish, .cancelSender, .progress, .committed, .cancelReceiver:
+            // Both lanes can already be active when new user requests fill
+            // the queue. The sender needs one chunk or finish and a possible
+            // cancel. The receiver can report two 256 KiB boundaries in
+            // one 512 KiB window, then commit or cancel. Keep FIFO order.
+            let senderReserve = 2
+            let receiverReserve = 3
+            return pending.count < userLimit + senderReserve + receiverReserve
+        default:
+            return pending.count < userLimit
+        }
+    }
+
     private func send(_ action: ShareMessage.Kind, id: UInt64 = 0, value: UInt64 = 0,
                       data: Data = Data(), then: @escaping () -> Void = {}) throws -> ShareMessage {
         guard active, pipe.isReady else { throw SharingFailure.inactive }
-        guard pending.count < 8 else { throw SharingFailure.busy }
+        guard hasCapacity(for: action) else { throw SharingFailure.busy }
         let frame = try engine.apply(action, id: id, value: value, data: data)
         pending.append((frame.data, then))
         if [.offer, .chunk, .finish].contains(action) { sendProgress = now() }
@@ -430,7 +446,8 @@ final class SharingSession: @unchecked Sendable {
                     if bytes.isEmpty {
                         // Rust verified the digest. Revalidate the live grant
                         // on the owner queue before publishing the file.
-                        guard self.pipe.isReady, self.engine.permissions.contains(.receiveFiles) else { return self.close() }
+                        guard self.pipe.isReady, self.engine.permissions.contains(.receiveFiles),
+                              self.hasCapacity(for: .committed) else { return self.close() }
                         try destination.commit()
                         self.receiving = nil
                         _ = try self.send(.committed, id: id)

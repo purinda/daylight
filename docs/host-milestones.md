@@ -59,6 +59,7 @@ service starts as part of this milestone.
 - [ ] Exercise a stock Moonlight client without extensions.
 - [x] Run two Daylight endpoints under load. Measure input and clipboard latency while transferring a large file in each direction.
 - [x] Bound file data awaiting receiver confirmation and repeat the clipboard latency checks under load on loopback.
+- [x] Hold TLS write completions with eight queued clipboard messages. Preserve file receipts, credit and cancellation in both directions and retry the unsent copy.
 - [x] Pause real staging writes and final flush during a live transfer. Verify clipboard, input, video and the opposite transfer continue before releasing the disk worker.
 - [x] Revoke the active controller during a blocked reservation and a final flush. Verify input is released before storage resumes and no late file is published.
 - [x] Cancel a blocked reservation, write or flush and offer a replacement to the same destination. Check both clipboard directions and the opposite file transfer while the original worker waits.

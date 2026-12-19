@@ -505,6 +505,15 @@ Clipboard and control frames can continue while file reads pause. A
 progress message never signals publication or replaces the final digest
 and commit acknowledgement. The limits apply independently per direction.
 
+New user actions stop entering the send queue at eight pending frames.
+A busy clipboard request can retry the same pasteboard change because
+it did not consume a sequence number. Five additional slots cover work
+on files already in progress. The sender may need a chunk or finish and
+a cancellation. The receiver can report two progress boundaries and a
+commit or cancellation. Messages retain wire order. The receiver checks
+capacity for its receipt before publishing. A broken connection can
+still prevent an acknowledgement from reaching the sender.
+
 The receiver keeps reading the ordered channel during disk work so that
 clipboard and control messages can pass. Rust bounds outstanding bytes
 before the Mac adapter buffers them. Each direction has a separate serial

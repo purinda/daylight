@@ -171,7 +171,14 @@ final class SharingListener: @unchecked Sendable {
 
 /// One ordered, full-duplex stream. Each direction allows one outstanding
 /// operation. Delivery callbacks run exactly once on the supplied serial queue.
-final class SharingPipe: @unchecked Sendable {
+protocol SharingChannel: AnyObject, Sendable {
+    var isReady: Bool { get }
+    func send(_ frame: Data, completion: @escaping (Bool) -> Void)
+    func receive(_ completion: @escaping (Data?) -> Void)
+    func stop()
+}
+
+final class SharingPipe: SharingChannel, @unchecked Sendable {
     static let maximumFrame = 65_558
     private let connection: NWConnection
     private let queue: DispatchQueue

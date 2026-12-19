@@ -30,7 +30,7 @@ final class StoragePause: Sendable {
     func release() { resume.signal() }
 }
 
-private final class SlowStorage: SharedFileSink {
+final class SlowStorage: SharedFileSink {
     let target: SharedFileDestination
     let stage: StoragePause.Stage
     let pause: StoragePause

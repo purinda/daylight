@@ -1,9 +1,34 @@
+import AppKit
+import DaylightClipboard
 import Foundation
 import Network
 import Security
 import XCTest
 @testable import DaylightHosting
 @testable import DaylightPairing
+
+/// Forward real TLS frames but hold local write completions. This lets a
+/// receiver fill its outgoing queue without blocking its incoming direction.
+private final class DelayedCompletions: SharingChannel {
+    private let pipe: SharingPipe
+    private let queue: DispatchQueue
+    private let gate: DispatchGroup
+
+    init(_ pipe: SharingPipe, queue: DispatchQueue, gate: DispatchGroup) {
+        self.pipe = pipe
+        self.queue = queue
+        self.gate = gate
+    }
+
+    var isReady: Bool { pipe.isReady }
+    func send(_ frame: Data, completion: @escaping (Bool) -> Void) {
+        pipe.send(frame) { [gate, queue] sent in
+            gate.notify(queue: queue) { completion(sent) }
+        }
+    }
+    func receive(_ completion: @escaping (Data?) -> Void) { pipe.receive(completion) }
+    func stop() { pipe.stop() }
+}
 
 final class SharingTransportTests: XCTestCase {
     private let queue = DispatchQueue(label: "test.daylight.sharing")
@@ -48,6 +73,128 @@ final class SharingTransportTests: XCTestCase {
                                                    identity: self.client.identity(), serverDER: serverDER)
         await fulfillment(of: [ready], timeout: 3)
         return try (client, XCTUnwrap(queue.sync { accepted }))
+    }
+
+    @MainActor
+    func testFullClipboardQueueCannotLoseFileReceipt() async throws {
+        try await checkFullQueue(.receipt)
+    }
+
+    @MainActor
+    func testFullClipboardQueueAllowsCreditAndContinuedTransfer() async throws {
+        try await checkFullQueue(.credit)
+    }
+
+    @MainActor
+    func testFullClipboardQueueAllowsCancellingAnAcceptedFile() async throws {
+        try await checkFullQueue(.cancellation)
+    }
+
+    @MainActor
+    func testFullClipboardQueueAllowsSenderToReportAChangedSource() async throws {
+        try await checkFullQueue(.changedSource)
+    }
+
+    private enum PendingAction { case receipt, credit, cancellation, changedSource }
+
+    @MainActor
+    private func checkFullQueue(_ action: PendingAction) async throws {
+        let (client, host) = try await connect()
+        let gate = DispatchGroup()
+        let held = DelayedCompletions(host, queue: queue, gate: gate)
+        let all: SharingPermissions = [.sendText, .receiveText, .sendFiles, .receiveFiles]
+        let holdSender = action == .changedSource
+        let sender = SharingSession(queue: queue, pipe: holdSender ? held : client,
+                                    engine: try SharingProtocol(local: all, remote: all.rawValue))
+        let receiver = SharingSession(queue: queue, pipe: holdSender ? client : held,
+                                      engine: try SharingProtocol(local: all, remote: all.rawValue))
+        defer { sender.stop(); receiver.stop() }
+        queue.sync { sender.listen(); receiver.listen() }
+        let sending = SharingInbox(sender), receiving = SharingInbox(receiver)
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: folder) }
+        let source = folder.appendingPathComponent("source.bin")
+        let target = folder.appendingPathComponent("target.bin")
+        let window = 512 * 1024
+        let bytes = Data(repeating: 7, count: action == .credit ? 2 * window : 65_537)
+        try bytes.write(to: source)
+        gate.enter()
+        var blocked = true
+        defer { if blocked { gate.leave() } }
+        let out = try await sender.offer(source)
+        let incoming = try await receiving.takeOffer(for: out, source: source, size: bytes.count)
+        let pause = StoragePause()
+        defer { pause.release() }
+        if !holdSender {
+            try await receiver.accept(incoming) { size in
+                try SlowStorage(url: target, size: size, stage: action == .credit ? .append : .flush, pause: pause)
+            }
+            try await pause.waitUntilBlocked()
+        }
+        let writer = holdSender ? sender : receiver
+        let reader = holdSender ? receiving : sending
+        let privateBoard = NSPasteboard.withUniqueName()
+        defer { privateBoard.releaseGlobally() }
+        let board = SharingPasteboard(privateBoard)
+        let messages = (1...8).map { "Pending copy \($0)" }
+        for text in messages {
+            _ = try board.write(text, ifUnchanged: board.changeCount)
+            try writer.sendClipboard(from: board)
+        }
+        _ = try board.write("retry", ifUnchanged: board.changeCount)
+        XCTAssertThrowsError(try writer.sendClipboard(from: board)) {
+            XCTAssertEqual($0 as? SharingFailure, .busy)
+        }
+        switch action {
+        case .changedSource:
+            try Data([0x12]).write(to: source)
+            try await receiver.accept(incoming, at: target)
+            try await sending.take(.cancelled(out), within: .seconds(2))
+        case .cancellation:
+            try receiver.cancel(incoming)
+            pause.release()
+            try await receiving.take(.cancelled(incoming), within: .seconds(2))
+            XCTAssertEqual(try manager.contentsOfDirectory(atPath: folder.path), [source.lastPathComponent])
+        case .receipt:
+            pause.release()
+            try await receiving.take(.received(incoming), within: .seconds(2))
+            XCTAssertTrue(try Data(contentsOf: target) == bytes)
+        case .credit:
+            // The initial window can drain to storage but no further
+            // bytes can arrive until the sender sees a progress message.
+            let entries = try manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            let staging = try XCTUnwrap(entries.first { $0.pathExtension == "partial" })
+            func staged() throws -> Int {
+                try manager.attributesOfItem(atPath: staging.path)[.size] as? Int ?? 0
+            }
+            pause.release()
+            let deadline = ContinuousClock.now + .seconds(2)
+            while try staged() < window, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            XCTAssertEqual(try staged(), window)
+            XCTAssertFalse(manager.fileExists(atPath: target.path))
+        }
+        XCTAssertEqual(sender.permissions, all)
+        XCTAssertEqual(receiver.permissions, all)
+        blocked = false
+        gate.leave()
+        for text in messages { _ = try await reader.takeText(text) }
+        if action == .credit {
+            try await receiving.take(.received(incoming))
+            XCTAssertTrue(try Data(contentsOf: target) == bytes)
+        }
+        if action == .changedSource {
+            try await receiving.take(.cancelled(incoming))
+            XCTAssertEqual(try manager.contentsOfDirectory(atPath: folder.path), [source.lastPathComponent])
+        } else {
+            try await sending.take(action == .cancellation ? .cancelled(out) : .sent(out))
+        }
+        // The busy call must leave both the change count and sequence usable.
+        try writer.sendClipboard(from: board)
+        _ = try await reader.takeText("retry")
     }
 
     func testSimultaneousDuplexAndRepeatedMaximumFrames() async throws {

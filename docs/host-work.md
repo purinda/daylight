@@ -832,3 +832,22 @@ ticket. The paired certificate remained trusted. Video and recorded input
 continued until simulated sleep. All 20 focused tests passed in debug
 and release plus four additional release runs. Next verify an in-flight
 file can still send its receipt during a full clipboard send queue.
+
+## 03:04 AEDT · Reserve space for active file traffic
+
+Holding a TLS write callback and filling the eight pending slots with
+clipboard messages reproduced three distinct problems. File cancellation
+returned busy, a transfer lost its staging file when it tried to grant
+credit, and a completed receive timed out waiting for its receipt event.
+The queue now reserves five more slots for work on the two active files.
+It checks for receipt capacity before publication and preserves message
+order. An unsent clipboard change can retry after the queue drains.
+
+All 17 focused tests passed in debug and release. Five additional release
+runs exercised the authenticated transport with delayed write completions,
+including a changed source, receiver cancellation, progress and a receipt.
+Three more live 4K HEVC runs moved 64 MiB both ways in 347–349 ms on
+loopback. Recorded input p95 was under 5.9 ms and clipboard p95 under
+2.1 ms. Next trace physical keyboard and pointer events from the real
+Daylight client through the encrypted stream into the Mac adapter, using
+a private event source and a recording closure in place of system posting.
