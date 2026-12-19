@@ -17,6 +17,64 @@ final class SharedFileTests: XCTestCase {
         try manager.contentsOfDirectory(atPath: folder.path).sorted()
     }
 
+    func testAutomaticInboxIsPrivateAndNumbersEarlyAndLateCollisions() throws {
+        let root = try directory()
+        let receipt = SharedDownload(downloads: root, name: "Trail guide.pdf")
+        let first = try SharedFileDestination(download: receipt, size: 1)
+        let folder = receipt.folder
+        XCTAssertEqual(folder.lastPathComponent, "Daylight")
+        XCTAssertEqual(try manager.attributesOfItem(atPath: folder.path)[.posixPermissions] as? NSNumber, 0o700)
+        XCTAssertNil(receipt.savedName)
+        try first.append(Data([1]), offset: 0)
+        try first.flush()
+        let original = folder.appending(component: "Trail guide.pdf")
+        try Data([0]).write(to: original)
+        try first.commit()
+        XCTAssertEqual(receipt.savedName, "Trail guide 2.pdf")
+        XCTAssertEqual(try Data(contentsOf: original), Data([0]))
+        let copy = folder.appending(component: "Trail guide 2.pdf")
+        XCTAssertEqual(try Data(contentsOf: copy), Data([1]))
+        XCTAssertEqual(try manager.attributesOfItem(atPath: copy.path)[.posixPermissions] as? NSNumber, 0o600)
+
+        let next = SharedDownload(downloads: root, name: "Trail guide.pdf")
+        let receiver = try SharedFileDestination(download: next, size: 0)
+        try receiver.commit()
+        XCTAssertEqual(next.savedName, "Trail guide 3.pdf")
+        XCTAssertEqual(try contents(folder), ["Trail guide 2.pdf", "Trail guide 3.pdf", "Trail guide.pdf"])
+    }
+
+    func testAutomaticInboxRefusesSymlinkRootsAndNonprivateDirectories() throws {
+        let root = try directory()
+        let alias = root.appending(path: "alias")
+        try manager.createSymbolicLink(at: alias, withDestinationURL: root)
+        let redirected = SharedDownload(downloads: alias, name: "incoming")
+        XCTAssertThrowsError(try SharedFileDestination(download: redirected, size: 0))
+        let receipt = SharedDownload(downloads: root, name: "incoming")
+        try manager.createSymbolicLink(at: receipt.folder, withDestinationURL: root)
+        XCTAssertThrowsError(try SharedFileDestination(download: receipt, size: 0))
+        XCTAssertEqual(try contents(root), ["Daylight", "alias"])
+
+        let another = SharedDownload(downloads: try directory(), name: "incoming")
+        try manager.createDirectory(at: another.folder, withIntermediateDirectories: false)
+        try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: another.folder.path)
+        XCTAssertThrowsError(try SharedFileDestination(download: another, size: 0))
+        XCTAssertEqual(try manager.attributesOfItem(atPath: another.folder.path)[.posixPermissions] as? NSNumber, 0o755)
+    }
+
+    func testAutomaticInboxRejectsUntrustedNamesAndCleansUpCancelledItems() throws {
+        let root = try directory()
+        for name in ["", ".hidden", "..", "a/b", "a\\b", "a:b", "t\u{202e}xt", "x\0y", "a\nb", " trailing "] {
+            let download = SharedDownload(downloads: root, name: name)
+            XCTAssertThrowsError(try SharedFileDestination(download: download, size: 0))
+            XCTAssertNil(download.savedName)
+        }
+        let download = SharedDownload(downloads: root, name: "Résumé 👩‍💻 #1.txt")
+        let receiver = try SharedFileDestination(download: download, size: 0)
+        receiver.cancel()
+        XCTAssertNil(download.savedName)
+        XCTAssertTrue(try contents(download.folder).isEmpty)
+    }
+
     func testChunkBoundariesPrivateStagingAndAtomicPublication() throws {
         let root = try directory()
         let sourceURL = root.appending(path: "Résumé 👩‍💻 #1.bin")
