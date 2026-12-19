@@ -38,7 +38,7 @@ const displayName = () => screens.find(([id]) => id === host.display)[1];
 const hostVisible = () => !shell.hidden && shell.classList.contains('hosting');
 function hostNavigation(chosen) {
   if (!host.proposed) return '';
-  const status = hosting() ? `<i class="status ${active() ? 'live' : 'ready'}" aria-label="${active() ? 'Connected' : 'Available'}"></i>` : '';
+  const status = hosting() && (!host.clients || chosen) ? `<i class="status ${active() ? 'live' : 'ready'}" aria-label="${active() ? 'Connected' : 'Available'}"></i>` : '';
   return `<div class="this-mac">${button(icon('host',19) + 'Host This Mac' + status, 'hostPage','',
     `aria-current="${chosen}"`)}</div>`;
 }
@@ -51,6 +51,7 @@ function retire(phase) {
   clearTransfers();
   host.activeID = null;
   host.requestID = null;
+  host.sharingPaused = false;
   host.phase = phase;
   host.grants = {};
   host.issue = '';
@@ -375,8 +376,7 @@ Object.assign(actions, {
     showHost();
   },
   stopSharing() {
-    for (const key of permissionNames.slice(2)) host.grants[key] = false;
-    clearTransfers();
+    pauseHostSharing();
     showHost();
     notice('Sharing stopped. The desktop is still connected.');
   },
@@ -386,6 +386,11 @@ Object.assign(actions, {
     showHost();
   }
 });
+function pauseHostSharing() {
+  for (const key of permissionNames.slice(2)) host.grants[key] = false;
+  host.sharingPaused = true;
+  clearTransfers();
+}
 // Escape and cancellation must never leave a pending approval.
 sheet.addEventListener('close', () => {
   if (!sheet.open && host.phase === 'pairing' && hostVisible()) actions.decline();

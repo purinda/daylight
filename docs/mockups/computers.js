@@ -29,7 +29,9 @@ function detail(c, showAuto = true) {
 }
 function sidebar(hosting = false) {
   $('#sidebar').innerHTML = `${lights()}<div class="brand"><img src="../assets/daylight.png" alt="">Daylight</div>
-    <h3>Computers</h3><div id="list">${computers.map((c, index) =>
+    <h3>Computers</h3><div id="list">${!hosting && host.clients ?
+      button(icon('display',19) + '<span>Harbor</span>', 'savedPicker','',`aria-current="${selected === savedHarbor}"`) : ''}
+    ${computers.map((c, index) => !hosting && host.clients && c.name === 'Orchid' ? '' :
       button(icon('display', 19) + '<span>' + escapeHTML(c.name) + '</span>', 'selectComputer', '',
         `aria-current="${!hosting && selected === c}" data-index="${index}" title="${escapeHTML(c.address)}"`)).join('')}</div>
     ${hostNavigation(hosting)}
@@ -37,6 +39,7 @@ function sidebar(hosting = false) {
 }
 function showComputers() {
   showWindow('computers');
+  if (selected === savedHarbor && !host.clients) selected = computers[0];
   sidebar();
   content.setAttribute('aria-label', 'Computer details');
   if (!selected) {
@@ -46,14 +49,16 @@ function showComputers() {
     return;
   }
   const c = selected;
-  content.innerHTML = paneHeader(escapeHTML(c.name), escapeHTML(c.address), tool('more', 'Computer actions', 'computerActions')) +
+  const saved = c === savedHarbor;
+  content.innerHTML = paneHeader(escapeHTML(c.name), escapeHTML(c.address), saved ? '' : tool('more', 'Computer actions', 'computerActions')) +
     `<div class="landscape"></div>
-    ${row(c.paired ? 'lock' : 'unlock', 'Pairing', c.paired ? 'Paired' : 'Not paired')}
+    ${row(c.paired ? 'lock' : 'unlock', 'Pairing', saved ? 'Paired · Daylight' : c.paired ? 'Paired' : 'Not paired')}
     ${row('display', 'Picture', button(detail(c) + icon('tune', 15), 'picture', 'btn', 'aria-label="Picture settings"'))}
     <footer class="foot">${c.paired ?
       '<label for="codec">Video</label>' + choice('codec', 'Video', [['auto','Automatic'], ['h264','H.264 only']], c.video) :
       '<small>Pair using a PIN in Sunshine.</small>'}
-      ${button(c.paired ? 'Connect' : 'Pair', c.paired ? 'connect' : 'pair', 'primary large push')}</footer>
+      ${saved ? '<small class="saved-access">Clipboard and file sharing start automatically where Harbor allows them.</small>' : ''}
+      ${button(c.paired ? 'Connect' : 'Pair', saved ? 'connectSaved' : c.paired ? 'connect' : 'pair', 'primary large push')}</footer>
     <div class="menu" id="computerMenu" hidden>${c.paired ? button('Pair Again…', 'pairAgain') : ''}
     ${button('Forget Computer…', 'forget')}</div>`;
   if (c.paired) $('#codec').onchange = e => c.video = e.target.value;

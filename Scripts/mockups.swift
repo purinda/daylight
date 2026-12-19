@@ -70,7 +70,7 @@ final class Mockups: NSObject, WKNavigationDelegate {
             """)
         let config = WKSnapshotConfiguration()
         // Put the bar and the relevant sheet at a legible scale in side-by-side reviews.
-        if scene.hasPrefix("sharing") || scene == "current-clipboard" {
+        if scene.hasPrefix("sharing") || scene == "current-clipboard" || (scene.hasPrefix("saved-") && scene != "saved-connect") {
             let height = scene == "current-clipboard" ? 606 : 508
             config.rect = CGRect(x: 185, y: 54, width: 630, height: height)
             try await check("""
@@ -187,7 +187,9 @@ final class Mockups: NSObject, WKNavigationDelegate {
                       ("auto-access","27-host-sharing"), ("auto-live","28-host-live"),
                       ("device-pin","29-device-pairing"), ("device-settings","30-device-settings"),
                       ("device-upgrade","31-device-review"), ("device-ready","32-device-ready"),
-                      ("device-blocked","33-device-blocked")]
+                      ("device-blocked","33-device-blocked"), ("saved-connect","34-saved-connect"),
+                      ("saved-client","35-saved-client"), ("saved-limited","36-saved-limited"),
+                      ("saved-ended","37-saved-ended")]
         let selected = CommandLine.arguments.dropFirst()
         if selected.isEmpty || selected.contains("check") {
             try await open("computers", capture: false)
@@ -200,6 +202,10 @@ final class Mockups: NSObject, WKNavigationDelegate {
         if selected.isEmpty || selected.contains("check") || selected.contains("device-check") {
             try await open("device-setup", capture: false)
             try await test("DeviceAccess")
+        }
+        if selected.isEmpty || selected.contains("check") || selected.contains("saved-check") {
+            try await open("saved-connect", capture: false)
+            try await test("SavedClient")
         }
         if selected.isEmpty || selected.contains("check") || selected.contains("file-check") {
             try await open("sharing", capture: false)

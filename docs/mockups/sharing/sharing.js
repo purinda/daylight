@@ -105,12 +105,14 @@ function clientCanSync() {
 function livePanel() {
   const {requested, grants, files, message} = clientShare;
   const limited = shareKeys.some(key => requested[key] && !grants[key]);
+  const limits = clientShare.saved ? 'Change access for this Mac in Paired Devices on Harbor.' :
+    'Harbor allowed only some directions. Reconnect to change permissions.';
   const transfers = Object.entries(files).map(fileProgress).join('');
   return `<div class="share-items">${liveRow('Text','Clipboard','clipboard')}${liveRow('File','Files','folder')}</div>
     ${transfers ? `<div class="share-items">${transfers}</div>` : ''}
     ${message ? `<p role="status">${message}</p>` : ''}
-    ${limited ? '<p>Harbor allowed only some directions. Reconnect to change permissions.</p>' : ''}
-    <footer class="spread"><small>${icon('lock',13)} This session only</small>${button('Stop Sharing…','clientStop','btn')}</footer>`;
+    ${limited ? `<p>${limits}</p>` : ''}
+    <footer class="spread"><small>${icon('lock',13)} ${clientShare.saved ? 'Saved on Harbor' : 'This session only'}</small>${button('Stop Sharing…','clientStop','btn')}</footer>`;
 }
 function sharingBody() {
   switch (clientShare.phase) {
@@ -118,8 +120,12 @@ function sharingBody() {
   case 'joining': return `<div class="stackrow" role="status"><i class="spinner"></i>Checking permissions with Harbor…</div>
     <footer>${button('Cancel','clientCancelJoin','btn')}</footer>`;
   case 'live': return livePanel();
-  case 'denied': return '<p role="status">Harbor didn’t allow these directions. Ask the host to allow sharing and reconnect. Your desktop is still connected.</p>';
-  case 'ended': return '<p role="status">Sharing stopped. Your desktop is still connected. Reconnect to request sharing again.</p>';
+  case 'denied': return clientShare.saved ?
+    '<p role="status">Sharing is off for this Mac. Change access in Paired Devices on Harbor.</p>' :
+    '<p role="status">Harbor didn’t allow these directions. Ask the host to allow sharing and reconnect. Your desktop is still connected.</p>';
+  case 'ended': return clientShare.saved ?
+    '<p role="status">Sharing stopped. The desktop stays connected. Your saved settings apply next time you connect.</p>' :
+    '<p role="status">Sharing stopped. Your desktop is still connected. Reconnect to request sharing again.</p>';
   }
 }
 function showSharing() {
@@ -163,10 +169,13 @@ Object.assign(actions, {
   },
   clientStop() {
     openClientSheet();
-    modal('Stop Sharing with Harbor?', '<p>This cancels unfinished transfers. Your desktop stays connected. To share again, reconnect and approve a new session.</p>',
+    const next = clientShare.saved ? 'Your saved settings apply next time you connect.' :
+      'To share again, reconnect and approve a new session.';
+    modal('Stop Sharing with Harbor?', `<p>This cancels unfinished transfers. Your desktop stays connected. ${next}</p>`,
       button('Cancel','cancel','btn','autofocus') + button('Stop Sharing','clientEnd','danger'));
   },
   clientEnd() {
+    if (clientShare.saved) pauseHostSharing();
     clearClientActivity();
     clientShare.phase = 'ended';
     sheet.close();

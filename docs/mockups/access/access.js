@@ -195,3 +195,46 @@ function previewDeviceAccess(scene) {
   if (scene === 'device-settings' || scene === 'device-blocked') manageDevices();
   if (scene === 'device-upgrade') actions.startHosting();
 }
+
+// The client preview represents Orchid connecting to Harbor. Its permissions
+// are the reverse of Harbor's directions, just like in the per-session example.
+const savedHarbor = computer('Harbor','harbor.local',true,'qhd');
+sharingScenes.push(['saved-connect','Saved access · Connect'], ['saved-client','Saved access · Sharing'],
+  ['saved-limited','Saved access · Limited'], ['saved-ended','Saved access · Stopped']);
+
+function savedPicker() {
+  resetSession();
+  selected = savedHarbor;
+  showComputers();
+}
+function openSavedClient(panelOpen = false) {
+  if (host.phase === 'waiting') requestDevice(deviceID,false);
+  if (host.activeID !== deviceID) {
+    savedPicker();
+    const hint = !hosting() ? 'Start hosting in Daylight on Harbor and try again.' :
+      active() ? 'Another device is connected. Wait for it to disconnect and try again.' :
+      'Check Paired Devices and the allowed IP address on Harbor.';
+    modal('Couldn’t connect to Harbor', `<p>${hint}</p>`,button('Done','cancel','primary'));
+    return;
+  }
+  selected = savedHarbor;
+  openSession('sharing');
+  clientShare.saved = true;
+  capture(true);
+  clientShare.requested = {...allowAll};
+  applyClientGrants(host.grants);
+  if (host.sharingPaused) {
+    clientShare.phase = 'ended';
+    refreshClient();
+  }
+  if (panelOpen) showSharing();
+}
+function previewSavedClient(scene) {
+  previewHost('device-ready');
+  if (scene === 'saved-connect') return savedPicker();
+  if (scene === 'saved-limited') rememberDevice(deviceID,{...defaultAccess(),input:false,receiveText:false,sendFile:false});
+  openSavedClient(true);
+  if (scene === 'saved-ended') actions.clientEnd();
+}
+actions.savedPicker = savedPicker;
+actions.connectSaved = () => pending('Opening Desktop on Harbor…', () => openSavedClient());

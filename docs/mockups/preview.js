@@ -13,7 +13,7 @@ function reviewBar(view) {
     sharing: sharingScenes, hosting: hostScenes,
     desktop: [['desktop','Desktop'],['one-way','One-way'],['unavailable','SSH unavailable'],
       ['two-way','Two-way'],['stats','Statistics'],['debug','Debug statistics']],
-    computers: [['computers','Computers'],['picture','Picture'],['discover','Add Computer']]
+    computers: [['computers','Computers'],['picture','Picture'],['discover','Add Computer'],['saved-connect','Saved access · Connect']]
   }[view];
   const compare = view === 'sharing' ? 'sharing/compare.html' :
     view === 'hosting' && host.optionalIP ? 'sharing/compare.html#any-ip' : 'compare.html';
@@ -43,10 +43,15 @@ function navigate(view) {
 }
 actions.navigate = b => {
   if (b.dataset.view === 'hosting' && host.proposed) showHost();
+  else if (b.dataset.view === 'sharing' && host.clients) {
+    if (host.activeID === deviceID) openSavedClient(true);
+    else savedPicker();
+  }
   else if (b.dataset.view === 'hosting' && clientShare) navigate('any-ip');
   else navigate(b.dataset.view);
 };
 function start(view) {
+  if (view.startsWith('saved-')) return previewSavedClient(view);
   if (sharingScenes.some(([key]) => key === view)) return previewSharing(view);
   if (hostScenes.some(([key]) => key === view)) return previewHost(view);
   if (view === 'proposed') host.proposed = true;

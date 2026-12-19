@@ -255,9 +255,12 @@ function popover(name, html) {
   positionPanel();
 }
 function capture(on) {
+  const readOnly = !!clientShare?.saved && !host.grants.input;
+  if (readOnly) on = false;
   $('#capture').hidden = on;
-  $('#capture').textContent = 'Click to control ' + selected.name;
-  command('input').title = on ? 'Release input (⌃⌥Esc)' : 'Capture input';
+  $('#capture').textContent = readOnly ? 'View only · Input is off on Harbor' : 'Click to control ' + selected.name;
+  command('input').disabled = readOnly;
+  command('input').title = readOnly ? 'View only' : on ? 'Release input (⌃⌥Esc)' : 'Capture input';
   command('input').setAttribute('aria-label', command('input').title);
   command('input').setAttribute('aria-pressed', !on);
 }
@@ -388,7 +391,10 @@ Object.assign(actions, {
   },
   minimize() { modal('Window minimized',`<p>${escapeHTML(selected.name)} is still connected.</p>`,
     button('Restore Window','cancel','primary'),'pending'); },
-  disconnect: showComputers,
+  disconnect() {
+    if (clientShare?.saved) retire('waiting');
+    showComputers();
+  },
 });
 bar.addEventListener('click', e => {
   if (panel && e.target.closest('button') === command(panel)) { e.stopPropagation(); dismiss(); }

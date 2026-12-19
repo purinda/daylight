@@ -35,6 +35,8 @@
 .device-grants .grant-row:last-child { border: none }
 .device-options .label svg { color: var(--link) }
 .device-options input:enabled { cursor: pointer }
+.foot:has(.saved-access) #codec { flex: none }
+.foot .saved-access { margin-inline: 6px }
 @media (max-width: 650px) {
   .access-grid, .access-grid.pairing { grid-template-columns: 1fr; gap: 14px }
   .device-list,.requester { border: 0; padding-right: 0 }
