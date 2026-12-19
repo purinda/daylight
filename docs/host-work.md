@@ -2,6 +2,21 @@
 
 [Architecture](host-architecture.md) · [Tasks](host-milestones.md)
 
+## Morning handover · 20 December 2026
+
+The Apple silicon host works inside the [app session tests](../README.md#embedded-mac-host).
+These use the real Daylight client, generated desktop frames, in-memory audio
+and a recording input device. Test code approves the PIN, grants access and
+connects the native sharing channel. The installed app is unchanged. Hosting
+still has no controls and remains off when Daylight opens.
+
+The next product step is to review host controls and the pairing, permissions
+and recovery walkthrough. Then verify signed Keychain persistence, capture,
+sound, input, the general pasteboard and file selection with the operator
+present. A second device is needed for real discovery, LAN performance,
+disconnects and compatibility with stock Moonlight. Review distribution
+requirements before shipping. See the [open items](host-milestones.md).
+
 ## Overnight assumptions, 19–20 December 2026, Sydney
 
 - Aim for a working in-process client and host on this Mac first. Use the
@@ -1779,3 +1794,22 @@ One 4K HEVC run showed a 65.44 ms gap between decoded audio blocks and
 a 29.99 ms shortfall across the sample. This used the in-memory decoder
 without a playback device. Repeat in the other resolution order and
 check audio on real devices before drawing conclusions about playback.
+
+## 07:59 AEDT · Final loopback measurements
+
+Starting at 1440p, H.264 delivered 60.00 fps and HEVC delivered 59.97.
+At 4K the respective rates were 54.60 and 59.99 fps. Each sample ran
+for 30 seconds with no frame number gaps or invalid timestamps. The
+longest 4K HEVC audio gap this time was 12.79 ms.
+
+All 32 reconnects on one pairing passed. Across nine moving 4K runs the
+peers each sent a 64 MiB file at the same time, verified both files and
+exchanged clipboard text while input, audio and video continued. There
+were 331 samples during the overlapping transfers and no frame number
+gaps. The highest per-run p95 was 2.35 ms for clipboard and 5.95 ms for
+recorded input. These measurements exclude the LAN and physical devices.
+
+Fifteen more app session runs and four Metal color runs passed. Seven
+fresh short HEVC runs starting at 4K had audio gaps of at most 11.97 ms.
+The earlier 65.44 ms gap remains unexplained. Check extended audio timing
+and actual playback when testing on two devices.
