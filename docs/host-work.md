@@ -1519,3 +1519,23 @@ Exercise the handshake failures repeatedly, then run 32 reconnects
 and the nine 64 MiB simultaneous transfers during moving 4K streams.
 Check both codecs and forced sharing port conflicts. Continue to use
 loopback, generated media, recorded input and isolated pasteboards.
+
+## 06:06 AEDT · Full checks after the cancellation fix
+
+At cc0a56d all 463 Swift tests, including 197 hosting tests, and 68 Rust
+tests passed in each build mode. Formatting, Clippy, strict C11 and
+the 18 Linux checks passed. The offline local arm64 bundle contained
+one executable, system dependencies and the Rust notices. Its signature
+and property list verified. No installation or public listener.
+
+All 44 repeated release handshake cases passed. The real Daylight
+client reconnected 32 times in 22.94 seconds. Nine moving 4K runs
+covered H.264, HEVC and HEVC with an occupied sharing source port.
+Each exchanged 64 MiB per direction simultaneously in 347–363 ms.
+No frame number gaps appeared. The highest per-run p95 was 5.96 ms
+for recorded input and 2.23 ms for clipboard. These short samples
+measure this Mac on loopback with synthetic pictures and private data.
+
+Next check a ticket request delayed across resume or reconnect on the
+same certificate. The current request identifies the paired host and
+controller but does not identify the particular launch.
