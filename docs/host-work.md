@@ -337,3 +337,22 @@ off by default. Exercise its lifetime and failure handling with an injected
 registrar and synthetic interface records only. Never advertise a service
 on this Mac during the unattended tests. Keep actual LAN, Keychain,
 display and input permission checks for a separate operator session.
+
+## 01:00 AEDT · Selected-interface discovery
+
+Added optional Bonjour registration for the embedded host. The default
+remains off. The system registrar refuses loopback, and no service was
+advertised. The tests supplied an in-memory registrar that saw the actual
+ephemeral HTTP port, then used Daylight’s production client to check
+the host, pair and launch on that port. Registration failure, conflict,
+timeout, cancellation and withdrawal after launch all stopped hosting.
+Releasing the runtime withdrew the registration on the control queue.
+Late notifications did not stop a subsequent run.
+
+All 15 focused debug and 24 focused release tests passed. The release
+selection included a live encrypted desktop, both clipboard directions
+and both file directions. The next gap is that Bonjour returns a local
+hostname while the sharing channel deliberately requires a verified
+numeric address. Derive that address from the authenticated control
+connection before enabling sharing for discovered computers. Keep the
+existing outbound Sunshine workflow and the permission dialog unchanged.

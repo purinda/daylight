@@ -58,8 +58,11 @@ public final class EmbeddedHost {
         try await start(name: name, on: .loopback, streaming: streaming, sharing: sharing)
     }
 
-    func start(name: String, on route: HostRoute, streaming: Bool, sharing: Bool) async throws -> HostRun {
-        try await runtime.listen(name: name, streaming: streaming, sharing: sharing, route: route)
+    func start(name: String, on route: HostRoute, streaming: Bool, sharing: Bool,
+               advertise: Bool = false) async throws -> HostRun {
+        let discovery = advertise ? try HostDiscovery.bonjour(on: route) : nil
+        return try await runtime.listen(name: name, streaming: streaming, sharing: sharing,
+                                        route: route, discovery: discovery)
     }
 
     public func stop() {

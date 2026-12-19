@@ -30,6 +30,7 @@ final class HostRuntime: @unchecked Sendable {
     private var pendingRevocation: Data?
     enum Failure: Error { case unavailable, invalidConfiguration }
     private let queue = DispatchQueue(label: "app.daylight.host.control", qos: .userInitiated)
+    private let queueKey = DispatchSpecificKey<Bool>()
     private let handle: OpaquePointer
     private var service: Service?
 
@@ -50,13 +51,15 @@ final class HostRuntime: @unchecked Sendable {
         let sharing: SharingGate?
         let route: HostRoute
         let monitor: DispatchSourceTimer
+        let publication: HostPublication?
         var transport: HostedStream?
         var waitingForPlay = false
 
         init(queue: DispatchQueue, network: HostNetwork, generation: UUID, pairing: HostPairing, now: @escaping Clock,
-             streaming: Bool, host: OpaquePointer, sharingEnabled: Bool,
+             streaming: Bool, host: OpaquePointer, sharingEnabled: Bool, publication: HostPublication?,
              handle: @escaping ControlListener.Handler) throws {
             self.generation = generation
+            self.publication = publication
             self.route = network.route
             self.pairing = pairing
             sharing = sharingEnabled ? try SharingGate(queue: queue, network: network, host: host,
@@ -80,6 +83,7 @@ final class HostRuntime: @unchecked Sendable {
         }
 
         func stop() {
+            publication?.stop()
             monitor.cancel()
             authorization = nil
             sharing?.stop()
@@ -97,11 +101,14 @@ final class HostRuntime: @unchecked Sendable {
         self.now = now
         guard let handle = daylight_host_create() else { return nil }
         self.handle = handle
+        queue.setSpecific(key: queueKey, value: true)
     }
 
     deinit {
-        // All outstanding queue calls have released the runtime.
-        service?.stop()
+        // The last reference can be released inside a control callback.
+        // DNS-SD must be withdrawn on this queue in either case.
+        if DispatchQueue.getSpecific(key: queueKey) == true { service?.stop() }
+        else { queue.sync { service?.stop() } }
         daylight_host_destroy(handle)
     }
 
@@ -121,7 +128,7 @@ final class HostRuntime: @unchecked Sendable {
     /// The optional stream endpoint belongs to the in-process media adapter.
     /// Without a bound endpoint all launch and resume requests fail closed.
     func listen(name: String, streaming: Bool, sharing: Bool, route: HostRoute = .loopback,
-                bind: @escaping HostNetwork.Bind = HostNetwork.bind) async throws -> HostRun {
+                discovery: HostDiscovery? = nil, bind: @escaping HostNetwork.Bind = HostNetwork.bind) async throws -> HostRun {
         try Task.checkCancellation()
         guard !name.utf8.contains(0), !sharing || streaming else { throw Failure.invalidConfiguration }
         let generation = UUID()
@@ -137,13 +144,16 @@ final class HostRuntime: @unchecked Sendable {
                 try pairing.revoke(pendingRevocation)
                 self.pendingRevocation = nil
             }
-            let network = HostNetwork(route: route, bind: bind) { [weak self] in
+            let failed: @Sendable () -> Void = { [weak self] in
                 // Cancellation callbacks can follow stop or an immediate restart.
                 guard let self, self.service?.generation == generation else { return }
                 self.shutdown()
             }
+            let network = HostNetwork(route: route, bind: bind, failed: failed)
+            let publication = discovery.map { HostPublication(queue: queue, registrar: $0, lost: failed) }
             let service = try Service(queue: queue, network: network, generation: generation, pairing: pairing,
-                                      now: now, streaming: streaming, host: handle, sharingEnabled: sharing) {
+                                      now: now, streaming: streaming, host: handle, sharingEnabled: sharing,
+                                      publication: publication) {
                 [weak self] path, fields, peer in
                 guard let self, self.service?.generation == generation else { throw CancellationError() }
                 return try self.respond(path: path, fields: fields, peer: peer)
@@ -157,7 +167,7 @@ final class HostRuntime: @unchecked Sendable {
             let securePort = try await run.https.start()
             let port = try await run.http.start()
             try Task.checkCancellation()
-            return try queue.sync {
+            let result = try queue.sync {
                 guard service === run else { throw CancellationError() }
                 guard route.interface == nil || port == HostNetwork.lanPort.rawValue,
                       route.available, daylight_host_start(handle) else { throw Failure.unavailable }
@@ -212,6 +222,15 @@ final class HostRuntime: @unchecked Sendable {
                     }
                 })
             }
+            if let publication = run.publication {
+                let record = try HostDiscovery.Record(name: name, interface: route.media.interface_index, port: port)
+                try await publication.start(record)
+                try queue.sync {
+                    guard service === run, route.available else { throw Failure.unavailable }
+                }
+            }
+            try Task.checkCancellation()
+            return result
         } catch {
             queue.sync { if service === run { shutdown() } }
             throw error

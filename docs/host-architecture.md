@@ -64,6 +64,25 @@ grants. It never switches to a different interface. A fresh start is
 required. The loopback tests simulate link loss during live sharing.
 Actual LAN binding and discovery still need a separate device trial.
 
+## Optional network discovery
+
+The internal LAN start API takes an explicit advertising choice. It
+defaults off. The system [Bonjour adapter](../Sources/DaylightHosting/HostDiscovery.swift)
+requires a selected LAN interface. It registers `_nvstream._tcp` in
+`local.` on that interface only, with the operator's name and the
+bound HTTP port. The name must fit in 63 UTF-8 bytes. Name conflicts
+fail startup. The system provides the local hostname. No custom TXT
+data, client IDs, ticket or key material is published.
+
+Advertising reveals the service to other devices on the same network.
+The source-address check and pairing still apply to connections. All
+listeners must be ready and Rust must have its metadata before the
+registration starts. The call waits up to five seconds for confirmation.
+A refusal, timeout, cancellation or later loss ends the host run.
+Stopping withdraws the record before closing the ports. Tests inject an
+in-memory registrar and keep system advertising off. Before exposing
+hosting, review the local-network permission wording for both roles.
+
 ## Host identity and trust
 
 The host can use a dedicated identity store. A run without one uses fresh
