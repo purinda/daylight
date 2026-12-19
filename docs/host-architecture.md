@@ -323,8 +323,13 @@ Only the first successfully sent keyframe enables the input device and
 sharing. The Mac device preflights event posting and checks display bounds
 and permission on each event. Movement uses the aspect-fit image and
 ignores clicks in the bars. The client integration test uses a recording
-device. Native mapping tests record Core Graphics events without posting
-them to the desktop. Keyboard input affects the system’s focused app.
+device. The [Mac adapter test](../Tests/DaylightHostingTests/LiveMacInput.swift)
+also routes synthetic AppKit input through the client, encrypted control,
+Rust parser and Mac adapter. It records Core Graphics values in memory,
+without posting events to the desktop. It checks separate client and
+host aspect fitting, a display with a negative origin, a held drag and
+key release after disconnect and revocation. Keyboard input on a real
+display affects the system’s focused app.
 Selecting one display does not isolate system audio or keyboard focus.
 
 ## Two independent sharing features

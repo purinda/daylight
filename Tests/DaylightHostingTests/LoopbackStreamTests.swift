@@ -39,6 +39,25 @@ final class LoopbackStreamTests: XCTestCase {
         }
     }
 
+    func testMacAdapterReceivesClientInputAndReleasesHeldKeysAndDrag() async throws {
+        let (host, run, endpoint, client, der) = try await pairedHost()
+        defer { host.stop() }
+        for revoke in [false, true] {
+            let probe = LiveMacInput()
+            let desktop = HostDesktop(input: { probe.make(width: $0, height: $1) }, open: HostDesktop.synthetic.open)
+            try run.authorize(der, desktop, [])
+            let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                                        height: 720, fps: 60, bitrateKbps: 15_000)
+            var held: Int?
+            try await receivePictures(launch, from: host) {
+                held = try await probe.exerciseAndHold()
+                if revoke { try run.revoke(der) }
+            }
+            try await expectDisconnect(host)
+            probe.checkRelease(after: try XCTUnwrap(held))
+        }
+    }
+
     func testResumeReplacesLiveHEVCWithH264AndNarrowerSharingGrants() async throws {
         let (host, run, endpoint, client, der) = try await pairedHost(allowHEVC: true, sharing: true)
         defer { host.stop() }

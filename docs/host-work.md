@@ -851,3 +851,21 @@ loopback. Recorded input p95 was under 5.9 ms and clipboard p95 under
 2.1 ms. Next trace physical keyboard and pointer events from the real
 Daylight client through the encrypted stream into the Mac adapter, using
 a private event source and a recording closure in place of system posting.
+
+## 03:07 AEDT · Client mapping through the native Mac adapter
+
+The real client now has a loopback test that routes synthetic AppKit
+events through encrypted control and Rust into MacInput. The adapter
+records Core Graphics field values. It never posts to the system or
+requests permissions. With a 1280 × 960 client viewport, 1280 × 720 video
+and a 1440 × 900 synthetic display at (−1440, −120), both sets of bars
+ignored clicks. A drag reached (−1, 779). Keypad Enter, right Shift,
+a letter, a wheel tick and a precise horizontal scroll survived the trip.
+Both client disconnect and certificate revocation released the mouse,
+letter and modifier exactly once in that order.
+
+The 32 focused tests passed in debug and release plus five more release
+runs of this path. Real desktop posting and shortcut policy remain
+untested. Next change the synthetic display bounds during a held drag
+without another input packet. MacInput currently checks bounds and
+permission only on an incoming event.
