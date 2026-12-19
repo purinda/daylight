@@ -1,0 +1,44 @@
+/* The client shares the host's grant rows and review sheets in the existing session bar. */
+#popover.client-sharing { width: 362px; font-size: 13px; gap: 12px }
+.client-sharing h3 { font-size: 15px; margin-right: auto }
+.client-sharing .peer, .client-sharing footer small { display: flex; align-items: center; gap: 6px }
+.client-sharing .peer { color: var(--detail); font-size: 12px }
+.client-sharing p { font-size: 12px; line-height: 1.44 }
+.client-sharing footer { display: flex; justify-content: end }
+.client-sharing footer.spread { justify-content: space-between }
+.client-grants, .share-items { padding: 6px 12px; background: var(--soft); border-radius: 11px }
+.client-grants .grant-row { grid-template-columns: 1fr 30% 30%; min-height: 36px }
+.client-grants .grant-head { min-height: 27px; font-size: 11.5px }
+.client-grants .grant-head b { font-size: 12px; font-weight: 500; color: var(--detail) }
+.client-grants input { cursor: pointer }
+.client-grants svg, .share-row > svg { color: var(--link) }
+.client-grants .label { gap: 8px }
+.client-grants .grant-row + .grant-row, .share-row + .share-row { border-top: 1px solid var(--line) }
+.share-row { display: flex; align-items: center; gap: 9px; padding: 9px 0 }
+.share-row > div { flex: 1; min-width: 0; overflow-wrap: anywhere }
+.share-row small { margin-top: 2px }
+.share-row progress { display: block; appearance: none; margin-top: 5px; border: 0; border-radius: 4px; overflow: hidden;
+  accent-color: var(--accent); width: 100%; height: 5px }
+.share-row progress::-webkit-progress-bar { background: var(--line) }
+.share-row progress::-webkit-progress-value { background: var(--accent); border-radius: 4px }
+.share-row.transfer { font-size: 12px }
+.share-row.collision > svg, .client-sharing .share-error { color: var(--warning) }
+.share-row.done > svg { color: var(--positive) }
+.share-items.inbox { background: color-mix(in srgb, var(--accent) 10%, var(--panel)) }
+.has-offer #clip { position: relative }
+.has-offer #clip:after, .has-offer:not(.revealed) #handle:after {
+  content: ""; position: absolute; right: 1px; top: 1px; width: 7px; height: 7px;
+  background: #ffaf36; box-shadow: 0 0 0 1px #222; border-radius: 50%;
+}
+.has-offer:not(.revealed) #handle:after { right: 8px }
+#sheet .text-sample { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 38dvh; overflow: auto }
+#review:has([data-view=sharing][aria-current=true]) #scene { max-width: 174px }
+@media (max-width: 1000px) {
+  body:has(#simulator:not(:empty)) #stage { height: calc(100dvh - 94px) }
+  #review:has(#simulator:not(:empty)) { height: auto; padding-inline: 8px; gap: 8px }
+}
+@media (max-width: 520px) {
+  #review strong { display: none }
+  #review nav button { padding-inline: 8px }
+  #review #simulator { gap: 6px }
+}

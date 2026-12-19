@@ -110,7 +110,10 @@ function layout() {
   if (panel) positionPanel();
 }
 function openSession(scene) {
-  showWindow('desktop');
+  const daylight = scene === 'sharing';
+  showWindow(daylight ? 'sharing' : 'desktop');
+  if (daylight) startSharingClient();
+  $('#editor').setAttribute('aria-label', daylight ? 'Sample Mac text editor' : 'Sample Linux text editor');
   selected ||= computer('Studio', 'studio.local', true);
   profile = 'Editor';
   sample = initialSample;
@@ -129,6 +132,7 @@ function openSession(scene) {
   if (['one-way','unavailable','two-way'].includes(scene)) previewClipboard(scene);
 }
 function resetSession() {
+  resetSharingClient();
   clearTimeout(sshTimer);
   full = false;
   session.classList.remove('full');
@@ -261,14 +265,15 @@ function updateTools() {
   command('keyboard').innerHTML = icon(profile === 'Editor' ? 'keyboard' : 'terminal');
   command('keyboard').title = 'Keyboard profile · ' + profile;
   const clip = $('#clip');
-  const out = clipState === 'ready' || selected.paste;
+  const out = clientShare ? clientCan('send') : clipState === 'ready' || selected.paste;
+  const back = clientShare ? clientCan('receive') : clipState === 'ready';
   const arrow = (enabled, back) => `<svg width="13" height="9" viewBox="0 0 13 9" class="${enabled ? 'active' : ''} ${back ? 'back' : ''}"><path d="M1 4.5H12M9 1.5l3 3-3 3"/></svg>`;
-  clip.innerHTML = icon('clipboard',16) + '<span>' + arrow(out,false) + arrow(clipState === 'ready',true) +
+  clip.innerHTML = icon('clipboard',16) + '<span>' + arrow(out,false) + arrow(back,true) +
     '</span>' + (clipState === 'issue' ? icon('alert',12) : clipState === 'busy' ? icon('clock',12) : '');
-  clip.title = 'Mac → Linux · ' + (clipState === 'ready' ? 'Shared clipboard' : selected.paste ? 'Sunshine keys' : 'Off') +
+  clip.title = clientShare ? sharingTitle() : 'Mac → Linux · ' + (clipState === 'ready' ? 'Shared clipboard' : selected.paste ? 'Sunshine keys' : 'Off') +
     '\nLinux → Mac · ' + (clipState === 'ready' ? 'Shared clipboard' : 'Requires SSH') +
     (clipState === 'issue' ? '\nCouldn’t connect over SSH.' : '');
-  clip.setAttribute('aria-label', 'Clipboard. ' + clip.title);
+  clip.setAttribute('aria-label', clientShare ? clip.title : 'Clipboard. ' + clip.title);
   command('full').innerHTML = icon(full ? 'shrink' : 'expand');
   command('full').title = full ? 'Exit full screen' : 'Full screen';
   command('full').setAttribute('aria-label', command('full').title);
@@ -342,6 +347,7 @@ function connectSSH(remember) {
 function transfer(paste, manual = false) {
   const source = $('#code').children[selectedLine].firstElementChild;
   if ($('#editor').hidden) return notice('Open the sample editor first.');
+  if (clientShare) return remoteShortcut(source, paste);
   if (paste) {
     if (clipState !== 'ready' && !selected.paste) return notice('Paste stays on Linux.');
     source.textContent = sample;
@@ -361,7 +367,7 @@ function menuItems() {
 Object.assign(actions, {
   dismiss, keyboard: () => popover('keyboard',menuItems() + '<small>Physical Ctrl+C still interrupts.</small>'),
   profile(b) { profile = b.dataset.profile; updateTools(); dismiss(); },
-  clipboard: showClipboard,
+  clipboard: () => clientShare ? showSharing() : showClipboard(),
   once: () => connectSSH(false),
   enableSSH: () => connectSSH(clipState !== 'issue' || remembered),
   remember() { remembered = true; selected.account = account; showClipboard(); },

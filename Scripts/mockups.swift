@@ -62,14 +62,25 @@ final class Mockups: NSObject, WKNavigationDelegate {
     }
 
     func render(_ scene: String, as name: String) async throws {
-        try await open(scene)
+        try await open(scene == "current-clipboard" ? "one-way" : scene)
         try await check("""
             [...document.images].every(i => i.complete && i.naturalWidth > 0) &&
             (session.hidden || (getComputedStyle(bar).opacity === '1' && bar.clientHeight === 32)) &&
             (!sheet.open || sheet.scrollHeight <= sheet.clientHeight + 1)
             """)
         let config = WKSnapshotConfiguration()
-        config.snapshotWidth = NSNumber(value: view.frame.width)
+        // Put the bar and the relevant sheet at a legible scale in side-by-side reviews.
+        if scene.hasPrefix("sharing") || scene == "current-clipboard" {
+            let height = scene == "current-clipboard" ? 606 : 508
+            config.rect = CGRect(x: 185, y: 54, width: 630, height: height)
+            try await check("""
+                [bar, sheet.open ? sheet : pop].every(item => {
+                    const rect = item.getBoundingClientRect();
+                    return rect.left >= 185 && rect.right <= 815 && rect.top >= 54 && rect.bottom <= \(54 + height);
+                }) && (sheet.open || pop.scrollHeight <= pop.clientHeight + 1)
+                """)
+        }
+        config.snapshotWidth = NSNumber(value: config.rect.isEmpty ? view.frame.width : config.rect.width)
         let image = try await view.takeSnapshot(configuration: config)
         guard let tiff = image.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
         else { throw CocoaError(.fileWriteUnknown) }
@@ -96,10 +107,14 @@ final class Mockups: NSObject, WKNavigationDelegate {
         try await Task.sleep(for: .milliseconds(250))
         try await check("session.classList.contains('compact') && bar.clientWidth === 164")
         try await test("Compact")
+        try await load(base.appendingPathComponent("sharing/index.html"))
+        try await test("CompactSharing")
         view.frame.size = CGSize(width: 1080, height: 716)
         try await load(base.appendingPathComponent("debug.html"))
         try await check("!metrics.hidden && document.querySelector('[data-action=benchmark]')")
         view.appearance = NSAppearance(named: .darkAqua)
+        try await open("sharing-inbox", capture: false)
+        try await check("!pop.hidden && getComputedStyle(pop).color !== 'rgb(32, 33, 36)' && pop.scrollWidth <= pop.clientWidth")
         try await load(base.appendingPathComponent("hosting/index.html"))
         try await check("hostVisible() && getComputedStyle(content).color !== 'rgb(32, 33, 36)'")
         try await open("pin", capture: false)
@@ -117,13 +132,22 @@ final class Mockups: NSObject, WKNavigationDelegate {
                       ("live","08-connected"), ("incoming","09-file"), ("lost","10-network"),
                       ("proposed","11-proposed"), ("one-way","12-clipboard"),
                       ("current-setup","13-current-setup"), ("any-ip","14-any-ip"),
-                      ("restricted-ip","15-restricted-ip"), ("any-pin","16-any-pin")]
+                      ("restricted-ip","15-restricted-ip"), ("any-pin","16-any-pin"),
+                      ("current-clipboard","17-current-clipboard"), ("sharing","18-sharing"),
+                      ("sharing-live","19-sharing-live"), ("sharing-copy","20-copy-text"),
+                      ("sharing-receive","21-receive-file"), ("sharing-progress","22-transfer"),
+                      ("sharing-collision","23-file-conflict"), ("sharing-send","24-send-text"),
+                      ("sharing-file","25-send-file"), ("sharing-inbox","26-incoming")]
         let selected = CommandLine.arguments.dropFirst()
         if selected.isEmpty || selected.contains("check") {
             try await open("computers", capture: false)
             try await test("Client")
             try await open("hosting", capture: false)
             try await test("Hosting")
+        }
+        if selected.isEmpty || selected.contains("check") || selected.contains("sharing-check") {
+            try await open("sharing", capture: false)
+            try await test("Sharing")
         }
         for (scene, name) in scenes where selected.isEmpty || selected.contains(scene) {
             try await render(scene, as: name)

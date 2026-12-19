@@ -9,10 +9,13 @@ function fit() {
   else shell.style.setProperty('--fit', Math.min(1, (innerWidth-24)/944, (stage.clientHeight-26)/650));
 }
 function reviewBar(view) {
-  const scenes = view === 'hosting' ? hostScenes : view === 'desktop' ? [['desktop','Desktop'],['one-way','One-way'],['unavailable','SSH unavailable'],
-    ['two-way','Two-way'],['stats','Statistics'],['debug','Debug statistics']] :
-    [['computers','Computers'],['picture','Picture'],['discover','Add Computer']];
-  review.innerHTML = `<strong>Prototype</strong><nav>${[['computers','Computers'],['desktop','Desktop'],['hosting','Hosting']].map(
+  const scenes = {
+    sharing: sharingScenes, hosting: hostScenes,
+    desktop: [['desktop','Desktop'],['one-way','One-way'],['unavailable','SSH unavailable'],
+      ['two-way','Two-way'],['stats','Statistics'],['debug','Debug statistics']],
+    computers: [['computers','Computers'],['picture','Picture'],['discover','Add Computer']]
+  }[view];
+  review.innerHTML = `<strong>Prototype</strong><nav>${[['computers','Computers'],['desktop','Desktop'],['sharing','Sharing'],['hosting','Hosting']].map(
     ([key,label]) => button(label,'navigate','',`data-view="${key}" aria-current="${key === view}"`)).join('')}</nav>
     ${choice('scene','Sample state',[['','Show a state…'], ...scenes], '')}
     <span id="simulator" class="stackrow"></span><a href="compare.html">Compare</a>`;
@@ -22,12 +25,12 @@ function showWindow(view) {
   if (sheet.open) sheet.close();
   $('#toast').hidden = true;
   resetSession();
-  shell.hidden = view === 'desktop';
+  shell.hidden = view === 'desktop' || view === 'sharing';
   session.hidden = !shell.hidden;
   document.title = 'Daylight · ' + (view === 'hosting' ? 'Host This Mac' : shell.hidden ? 'Remote desktop' : 'Computers');
   shell.classList.toggle('hosting', view === 'hosting');
   reviewBar(view);
-  fit();
+  if (!shell.hidden) fit();
 }
 function navigate(view) {
   if (debug !== (view === 'debug')) {
@@ -38,9 +41,11 @@ function navigate(view) {
 }
 actions.navigate = b => {
   if (b.dataset.view === 'hosting' && host.proposed) showHost();
+  else if (b.dataset.view === 'hosting' && clientShare) navigate('any-ip');
   else navigate(b.dataset.view);
 };
 function start(view) {
+  if (sharingScenes.some(([key]) => key === view)) return previewSharing(view);
   if (hostScenes.some(([key]) => key === view)) return previewHost(view);
   if (view === 'proposed') host.proposed = true;
   if (['desktop','one-way','two-way','unavailable','stats','debug'].includes(view)) {
