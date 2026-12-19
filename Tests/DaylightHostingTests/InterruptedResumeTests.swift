@@ -107,7 +107,7 @@ extension LoopbackStreamTests {
                 try await Task.sleep(for: .milliseconds(5))
             }
             XCTAssertTrue(remote.permissions.isEmpty)
-            XCTAssertThrowsError(try remote.sendClipboard(from: b.board))
+            await remote.expectClipboardFailure(from: b.board, SharingFailure.denied)
             do {
                 _ = try await client.sharingInvitation(for: request)
                 XCTFail("Shared a desktop before PLAY")

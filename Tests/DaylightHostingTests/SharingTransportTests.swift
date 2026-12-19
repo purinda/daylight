@@ -142,12 +142,10 @@ final class SharingTransportTests: LoopbackTestCase {
         let messages = (1...8).map { "Pending copy \($0)" }
         for text in messages {
             _ = try board.write(text, ifUnchanged: board.changeCount)
-            try writer.sendClipboard(from: board)
+            try await writer.sendClipboard(from: board)
         }
         _ = try board.write("retry", ifUnchanged: board.changeCount)
-        XCTAssertThrowsError(try writer.sendClipboard(from: board)) {
-            XCTAssertEqual($0 as? SharingFailure, .busy)
-        }
+        await writer.expectClipboardFailure(from: board, SharingFailure.busy)
         switch action {
         case .changedSource:
             try Data([0x12]).write(to: source)
@@ -194,7 +192,7 @@ final class SharingTransportTests: LoopbackTestCase {
             try await sending.take(action == .cancellation ? .cancelled(out) : .sent(out))
         }
         // The busy call must leave both the change count and sequence usable.
-        try writer.sendClipboard(from: board)
+        try await writer.sendClipboard(from: board)
         _ = try await reader.takeText("retry")
     }
 

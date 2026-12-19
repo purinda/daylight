@@ -1,5 +1,5 @@
 import AppKit
-import DaylightClipboard
+@testable import DaylightClipboard
 import DaylightHosts
 import DaylightStream
 import XCTest
@@ -192,11 +192,11 @@ final class LiveSharingTests: LoopbackTestCase {
         try await files(local, remote, localInbox, remoteInbox)
         let isolated = SharingPasteboard(origin)
         _ = try isolated.write("after cancellation", ifUnchanged: isolated.changeCount)
-        try local.sendClipboard(from: isolated)
+        try await local.sendClipboard(from: isolated)
         let toClient = try await remoteInbox.takeText("after cancellation")
         let second = SharingPasteboard(target)
         _ = try second.write("late reply", ifUnchanged: second.changeCount)
-        try remote.sendClipboard(from: second)
+        try await remote.sendClipboard(from: second)
         let toHost = try await localInbox.takeText("late reply")
         XCTAssertGreaterThan(try XCTUnwrap(decoder.latest?.number), first)
         let a = SharingPeer(session: local, inbox: localInbox, board: isolated)
@@ -231,7 +231,7 @@ final class LiveSharingTests: LoopbackTestCase {
             for (peer, delivery) in [(a, toHost), (b, toClient)] {
                 XCTAssertTrue(peer.session.permissions.isEmpty)
                 let before = peer.board.changeCount
-                XCTAssertThrowsError(try peer.session.sendClipboard(from: peer.board))
+                await peer.session.expectClipboardFailure(from: peer.board, SharingFailure.denied)
                 XCTAssertThrowsError(try peer.session.applyClipboard(delivery, to: peer.board, ifUnchanged: before))
                 XCTAssertEqual(peer.board.changeCount, before)
             }
@@ -439,47 +439,47 @@ final class LiveSharingTests: LoopbackTestCase {
         let a = SharingPasteboard(origin), b = SharingPasteboard(target)
         let text = "First line\r\n🌄 Sí 日本語"
         _ = try a.write(text, ifUnchanged: a.changeCount)
-        try local.sendClipboard(from: a)
+        try await local.sendClipboard(from: a)
         let first = try await remoteInbox.takeText(text)
         try remote.applyClipboard(first, to: b, ifUnchanged: b.changeCount)
-        XCTAssertEqual(try b.read().1, text)
-        XCTAssertThrowsError(try remote.sendClipboard(from: b))
+        try await b.expectText(text)
+        await remote.expectClipboardFailure(from: b, SharingFailure.denied)
         let delivered = b.changeCount
         XCTAssertThrowsError(try remote.applyClipboard(first, to: b, ifUnchanged: delivered))
         XCTAssertEqual(b.changeCount, delivered)
 
         _ = try a.write("earlier", ifUnchanged: a.changeCount)
-        try local.sendClipboard(from: a)
+        try await local.sendClipboard(from: a)
         let earlier = try await remoteInbox.takeText("earlier")
         _ = try a.write("newer", ifUnchanged: a.changeCount)
-        try local.sendClipboard(from: a)
+        try await local.sendClipboard(from: a)
         let newer = try await remoteInbox.takeText("newer")
         let pending = b.changeCount
         XCTAssertThrowsError(try remote.applyClipboard(earlier, to: b, ifUnchanged: pending))
         XCTAssertEqual(b.changeCount, pending)
         try remote.applyClipboard(newer, to: b, ifUnchanged: pending)
-        XCTAssertEqual(try b.read().1, "newer")
+        try await b.expectText("newer")
         // Copy the same bytes deliberately. The previous approval stays spent.
         _ = try a.write("newer", ifUnchanged: a.changeCount)
-        try local.sendClipboard(from: a)
+        try await local.sendClipboard(from: a)
         let repeated = try await remoteInbox.takeText("newer")
         let again = b.changeCount
         XCTAssertThrowsError(try remote.applyClipboard(newer, to: b, ifUnchanged: again))
         try remote.applyClipboard(repeated, to: b, ifUnchanged: again)
-        XCTAssertThrowsError(try remote.sendClipboard(from: b))
+        await remote.expectClipboardFailure(from: b, SharingFailure.denied)
         let old = a.changeCount
         _ = try b.write("reply", ifUnchanged: b.changeCount)
-        try remote.sendClipboard(from: b)
+        try await remote.sendClipboard(from: b)
         let reply = try await localInbox.takeText("reply")
         _ = try a.write("local change", ifUnchanged: old)
         XCTAssertThrowsError(try local.applyClipboard(reply, to: a, ifUnchanged: old))
-        XCTAssertEqual(try a.read().1, "local change")
+        try await a.expectText("local change")
         try local.applyClipboard(reply, to: a, ifUnchanged: a.changeCount)
-        XCTAssertEqual(try a.read().1, "reply")
+        try await a.expectText("reply")
         origin.clearContents()
         XCTAssertTrue(origin.setString("private", forType: .string))
         XCTAssertTrue(origin.setData(Data(), forType: .init("org.nspasteboard.ConcealedType")))
-        XCTAssertThrowsError(try local.sendClipboard(from: a))
+        await local.expectClipboardFailure(from: a, ClipboardFailure.protected)
     }
 
     private func files(_ local: SharingSession, _ remote: SharingSession,

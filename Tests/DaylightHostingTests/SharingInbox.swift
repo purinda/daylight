@@ -4,6 +4,24 @@ import Foundation
 import XCTest
 @testable import DaylightHosting
 
+extension SharingSession {
+    @MainActor
+    func expectClipboardFailure<E: Error & Equatable>(from board: SharingPasteboard, _ expected: E,
+                                                       file: StaticString = #filePath, line: UInt = #line) async {
+        do {
+            try await sendClipboard(from: board)
+            XCTFail("Unexpected clipboard send", file: file, line: line)
+        } catch { XCTAssertEqual(error as? E, expected, file: file, line: line) }
+    }
+}
+
+extension SharingPasteboard {
+    func expectText(_ expected: String, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let (_, text) = try await read()
+        XCTAssertTrue(text.utf8.elementsEqual(expected.utf8), file: file, line: line)
+    }
+}
+
 @MainActor
 final class SharingInbox {
     private enum Failure: Error { case timedOut, unexpectedText, unexpectedOffer }
@@ -113,11 +131,11 @@ struct SharingPeer {
         _ = try board.write(text, ifUnchanged: board.changeCount)
         let before = peer.board.changeCount
         let started = ContinuousClock.now
-        try session.sendClipboard(from: board)
+        try await session.sendClipboard(from: board)
         let delivery = try await peer.inbox.takeText(text)
         try peer.session.applyClipboard(delivery, to: peer.board, ifUnchanged: before)
         let elapsed = started.duration(to: .now)
-        XCTAssertTrue(try peer.board.read().1 == text)
+        try await peer.board.expectText(text)
         return elapsed
     }
 }

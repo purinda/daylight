@@ -62,6 +62,7 @@ service starts as part of this milestone.
 - [x] Preserve client cancellation while awaiting sharing confirmation. Keep an unsent ticket usable and a bound ticket spent without interrupting desktop input.
 - [x] Replace a conflicting sharing socket before sending its ticket. Verify cancellation during TLS, host pinning and live two-way sharing with the original invitation.
 - [x] Connect both clipboard directions to a pasteboard adapter. Test consent, change counts and sensitive types using isolated pasteboards.
+- [x] Resolve promised text off the main thread, recheck concealed types and exercise both directions at 32 KiB. Test changed, cancelled and revoked reads while video, input and files continue.
 - [x] Bind each clipboard write to the latest authenticated delivery. Reject replay, superseded decisions and deliveries from a previous stream.
 - [x] Connect file offers to explicit URLs, bounded queues and private staging. Verify no overwrite, source changes, cancellation, receiver acknowledgement and cleanup.
 - [x] Reject delayed file actions from another session, endpoint or direction before touching the selected destination.

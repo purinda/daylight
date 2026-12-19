@@ -4,8 +4,8 @@ import os
 @testable import DaylightDesktop
 @testable import DaylightHosting
 
-/// Hold the real Mac staging file at a chosen operation. Only the storage
-/// worker waits. A timeout is a test failure, never a substitute for release.
+/// Pause a file operation or pasteboard provider. Only the worker waits.
+/// A timeout is a test failure, never a substitute for release.
 final class StoragePause: Sendable {
     enum Stage { case reservation, append, flush }
     private let entered = OSAllocatedUnfairLock(initialState: false)
@@ -14,7 +14,7 @@ final class StoragePause: Sendable {
     func wait() throws {
         entered.withLock { $0 = true }
         guard resume.wait(timeout: .now() + 12) == .success else {
-            XCTFail("The file worker was never released")
+            XCTFail("The storage worker was never released")
             throw POSIXError(.ETIMEDOUT)
         }
     }

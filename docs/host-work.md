@@ -1651,3 +1651,33 @@ loopback figures with generated content and isolated pasteboards.
 Next run the combined checks including these four new tests. Continue
 with private fixtures only. Live capture, real permissions, the signed
 Keychain, LAN, a separate Moonlight client and host UI remain open.
+
+## 07:09 AEDT · Delayed and newly concealed clipboard text
+
+At 2bed2ba the combined run passed 474 Swift tests, including 207
+hosting tests, plus 68 Rust tests per build. Clippy, formatting, strict
+C11, 18 Linux helper tests and local arm64 bundle checks passed.
+
+Two new tests reproduced problems with the embedded sharing adapter.
+It requested text on the main thread on both peers. A simulated provider
+also marked text concealed while supplying it. That did not change the
+pasteboard count and the text reached the other isolated endpoint.
+Only generated text and private pasteboards were used.
+
+The adapter now resolves promised text on a worker and checks sensitive
+types again when the main actor receives the result. The send API
+is asynchronous. It rejects another read while busy, checks cancellation
+and revalidates the grant before sending. An outstanding provider call
+can still take time to finish. Revocation releases input and closes
+sharing immediately. The Linux SSH path and UI are unchanged.
+
+The tests moved 32 KiB of combining characters and emoji byte for byte
+in both directions and rejected one extra byte. A mixed selection with
+a file URL or a concealed item never requested text. During paused reads
+the client still received video, input reached the recorder and files
+moved both ways. Opposite copies, cancellation with a retry of the same
+selection and revocation all rejected the original late result.
+
+All 29 distinct focused tests passed in both modes, including the two
+previous failures. Next run the full suite, repeat the provider cases
+and recheck clipboard latency during concurrent 4K file transfers.

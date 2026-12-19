@@ -105,7 +105,7 @@ final class LoopbackStreamTests: LoopbackTestCase {
             try await input.exercise()
             let inbox = SharingInbox(remote)
             _ = try origin.write(sample, ifUnchanged: origin.changeCount)
-            try local.sendClipboard(from: origin)
+            try await local.sendClipboard(from: origin)
             previous = try await inbox.takeText(sample)
 
             // Resume while the original controller is still delivering
@@ -143,16 +143,16 @@ final class LoopbackStreamTests: LoopbackTestCase {
             let inbox = SharingInbox(remote)
             _ = try origin.write(sample, ifUnchanged: origin.changeCount)
             let before = target.changeCount
-            try local.sendClipboard(from: origin)
+            try await local.sendClipboard(from: origin)
             let fresh = try await inbox.takeText(sample)
             // Same certificate, sequence number and text, different stream.
             let stale = try XCTUnwrap(previous)
             XCTAssertThrowsError(try remote.applyClipboard(stale, to: target, ifUnchanged: before))
             XCTAssertEqual(target.changeCount, before)
             try remote.applyClipboard(fresh, to: target, ifUnchanged: before)
-            XCTAssertTrue(try target.read().1 == sample)
+            try await target.expectText(sample)
             _ = try target.write("New local content", ifUnchanged: target.changeCount)
-            XCTAssertThrowsError(try remote.sendClipboard(from: target))
+            await remote.expectClipboardFailure(from: target, SharingFailure.denied)
             XCTAssertThrowsError(try local.applyClipboard(fresh, to: origin, ifUnchanged: origin.changeCount))
         }
         try await expectDisconnect(host)
@@ -264,8 +264,8 @@ final class LoopbackStreamTests: LoopbackTestCase {
                     try await Task.sleep(for: .milliseconds(5))
                 }
                 XCTAssertTrue(peers.client.permissions.isEmpty)
-                XCTAssertThrowsError(try peers.client.sendClipboard(from: SharingPasteboard(target)))
-                XCTAssertThrowsError(try peers.host.sendClipboard(from: SharingPasteboard(origin)))
+                await peers.client.expectClipboardFailure(from: SharingPasteboard(target), SharingFailure.denied)
+                await peers.host.expectClipboardFailure(from: SharingPasteboard(origin), SharingFailure.denied)
             }
         }
         if extended { print("loopback reconnects=\(cycles)") }

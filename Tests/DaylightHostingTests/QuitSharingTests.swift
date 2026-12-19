@@ -42,7 +42,7 @@ extension LoopbackStreamTests {
             let sourceBoard = SharingPasteboard(origin), targetBoard = SharingPasteboard(target)
             let text = "Unapplied copy"
             _ = try sourceBoard.write(text, ifUnchanged: sourceBoard.changeCount)
-            try remote.sendClipboard(from: sourceBoard)
+            try await remote.sendClipboard(from: sourceBoard)
             let delivery = try await inbox.takeText(text)
             let before = targetBoard.changeCount
 

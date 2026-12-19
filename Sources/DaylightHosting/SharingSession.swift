@@ -46,6 +46,7 @@ final class SharingSession: @unchecked Sendable {
     private var active = true
     // The consumer owns the text. Keep only the latest delivery identity.
     private weak var pendingClipboard: ClipboardDelivery?
+    @MainActor private var readingClipboard = false
     private var writing = false
     private var pending: [(Data, () -> Void)] = []
     // A local send completion only means the network stack accepted the
@@ -181,11 +182,24 @@ final class SharingSession: @unchecked Sendable {
     }
 
     @MainActor
-    func sendClipboard(from board: SharingPasteboard) throws {
-        guard permissions.contains(.sendText) else { throw SharingFailure.denied }
-        let (count, text) = try board.read()
+    func sendClipboard(from board: SharingPasteboard) async throws {
+        try Task.checkCancellation()
+        try queue.sync {
+            guard active, pipe.isReady, engine.permissions.contains(.sendText) else { throw SharingFailure.denied }
+            guard hasCapacity(for: .text) else { throw SharingFailure.busy }
+        }
+        // Keep at most one provider request in flight per endpoint. A
+        // changed or cancelled selection must not consume a sequence.
+        guard !readingClipboard else { throw SharingFailure.busy }
+        readingClipboard = true
+        defer { readingClipboard = false }
+        let (count, text) = try await board.read()
         guard let count = UInt64(exactly: count) else { throw SharingFailure.malformed }
-        try queue.sync { _ = try send(.text, value: count, data: Data(text.utf8)) }
+        try queue.sync {
+            try Task.checkCancellation()
+            // send checks the live channel, capacity and Rust grants again.
+            _ = try send(.text, value: count, data: Data(text.utf8))
+        }
     }
 
     /// Call only after explicit local approval. Reject changed pasteboards,
@@ -196,7 +210,7 @@ final class SharingSession: @unchecked Sendable {
             guard active, pipe.isReady, engine.permissions.contains(.receiveText),
                   pendingClipboard === delivery else { throw SharingFailure.denied }
         }
-        // Pasteboard operations are synchronous on the main actor. A local
+        // Pasteboard writes are synchronous on the main actor. A local
         // change leaves this delivery eligible for an explicit retry.
         let written = try board.write(delivery.text, ifUnchanged: count)
         guard let change = UInt64(exactly: written) else { throw SharingFailure.malformed }

@@ -624,6 +624,22 @@ uses pasteboard change counts, rejects sensitive types and ignores its
 own writes. A future iOS adapter must honour platform paste permissions.
 A file URL on the clipboard grants no file access.
 
+An app can promise text and supply it only when another app reads it.
+The [Mac adapter](../Sources/DaylightClipboard/SharingPasteboard.swift)
+records the selected pasteboard name and change count, checks the
+types and asks for the string on a worker. It checks for sensitive
+types again on return because an owner can add a concealed type without
+changing the count. A selection containing a file URL or a concealed
+item is excluded in full.
+
+Each endpoint permits one outstanding provider read. Another send
+reports busy before requesting any text. Cancellation, a changed
+selection or lost permission prevents the late result from entering the
+channel. A provider already servicing a request can still take time to
+return. The [loopback tests](../Tests/DaylightHostingTests/DelayedClipboardTests.swift)
+hold this read during video, recorded input, file transfers, an opposite
+copy and revocation. A cancelled read can retry the same selection.
+
 Each received text event carries a distinct local delivery object. The
 session keeps a weak reference to the latest one and requires it when
 the main actor applies an approved write. This keeps text out of session
