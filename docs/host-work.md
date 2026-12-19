@@ -62,3 +62,26 @@ The test source is a generated pattern with silent audio. These short
 loopback checks establish interoperability, without qualifying sustained
 frame rate, display capture, keyboard or mouse control, network loss,
 LAN access or an independent Moonlight build. No user screen was captured.
+
+## 23:53 AEDT · Sharing during live video
+
+The actual Daylight client obtained a ticket through its pinned control
+connection and established a separate mutually authenticated TLS 1.3
+channel. Both endpoints exchanged Unicode through isolated pasteboards and
+concurrently transferred 2,097,199 and 1,048,577 bytes. The client decoded
+more frames during the exchange. The tests rejected a second paired device,
+ticket reuse, premature access, overwrites and sensitive pasteboard types.
+They exercised decline, cancellation and teardown on simulated sleep.
+
+Two Rust regression tests reproduced a race where a valid chunk or response
+arriving after cancellation could end all sharing. The channel now drains
+valid in-flight messages within bounded state and rejects invalid ones.
+The live test reuses each endpoint’s original pasteboard so its change
+count remains monotonic. Clipboard exchange continued after cancellation.
+
+One earlier release run hit a transient failure in the existing client
+transport timeout test. It returned a network error on a 200 ms fixture.
+Ten isolated release reruns passed. No timeout or assertion was relaxed.
+
+The full debug and release suites each passed 304 Swift and 46 Rust tests.
+All 18 Linux helper tests passed.

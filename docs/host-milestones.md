@@ -37,9 +37,10 @@ service starts as part of this milestone.
 
 ## 5. Live sharing transport and Mac adapters
 
-- [ ] Bind an encrypted extension to one verified controller and stream. Test replay, downgrade, timeouts and a Moonlight peer without extensions.
-- [ ] Connect both clipboard directions to a pasteboard adapter. Test consent, change counts and sensitive types using an isolated pasteboard.
-- [ ] Connect file offers to user-selected files, bounded queues and private staging. Verify no overwrite, low space, source changes, cancellation, receiver acknowledgement and cleanup.
+- [x] Bind an encrypted extension to one verified controller and stream. Test ticket reuse, wrong identities, protocol confusion and a stream without extensions.
+- [x] Connect both clipboard directions to a pasteboard adapter. Test consent, change counts and sensitive types using isolated pasteboards.
+- [x] Connect file offers to explicit URLs, bounded queues and private staging. Verify no overwrite, source changes, cancellation, receiver acknowledgement and cleanup.
+- [ ] Exercise expiry, insufficient storage and a stock Moonlight client without extensions.
 - [ ] Run two Daylight endpoints under load. Measure input and clipboard latency while transferring a large file in each direction.
 
 ## 6. Streaming and input

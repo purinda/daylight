@@ -1,0 +1,253 @@
+import Darwin
+import Foundation
+
+/// These bounds mirror the v1 wire limits. Reject oversized selections before
+/// opening a transfer or allocating space, even if the peer skips negotiation.
+private let maxFileSize: UInt64 = 8 * 1024 * 1024 * 1024
+private let maxChunkSize = 64 * 1024
+
+enum SharedFileError: Error, Equatable {
+    case invalidSelection, tooLarge, changed, invalidChunk, incomplete, closed
+}
+
+private func ioError() -> POSIXError {
+    POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+}
+
+/// Only a local selection supplies the path. Pin its directory and the opened
+/// file separately so neither a rename nor a new symlink redirects any I/O.
+private final class SelectedFile {
+    let name: String
+    let descriptor: Int32
+    private let folder: Int32
+    private let entry: String
+    private var staged: Bool
+
+    init(url: URL, receiving: Bool) throws {
+        let encoded = url.path(percentEncoded: true)
+        guard url.isFileURL, url.host?.isEmpty != false, url.user == nil, url.password == nil,
+              url.port == nil, url.query == nil, url.fragment == nil, !url.hasDirectoryPath,
+              encoded.range(of: "%2f", options: .caseInsensitive) == nil,
+              let path = encoded.removingPercentEncoding, path.hasPrefix("/"), !path.utf8.contains(0),
+              path.split(separator: "/").allSatisfy({ $0 != "." && $0 != ".." }),
+              let separator = path.utf8.lastIndex(of: UInt8(ascii: "/")) else { throw SharedFileError.invalidSelection }
+        let leaf = String(decoding: path.utf8[path.utf8.index(after: separator)...], as: UTF8.self)
+        guard !leaf.isEmpty, leaf.utf8.count <= 255,
+              leaf == leaf.trimmingCharacters(in: .whitespacesAndNewlines),
+              !leaf.unicodeScalars.contains(where: Self.unsafeCharacter)
+        else { throw SharedFileError.invalidSelection }
+
+        // Foundation returns /var for the standard temporary directory even
+        // after URL resolution. Use the fixed macOS roots directly so every
+        // subsequent component is still checked by O_NOFOLLOW_ANY.
+        var parent = String(decoding: path.utf8[...separator], as: UTF8.self)
+        if parent.hasPrefix("/var/") || parent.hasPrefix("/tmp/") {
+            parent = "/private" + parent
+        }
+        let directory = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
+        guard directory >= 0 else { throw ioError() }
+        do {
+            var existing = stat()
+            let status = fstatat(directory, leaf, &existing, AT_SYMLINK_NOFOLLOW)
+            if receiving {
+                guard status != 0 else { throw POSIXError(.EEXIST) }
+                guard errno == ENOENT else { throw ioError() }
+            } else {
+                guard status == 0 else { throw ioError() }
+                guard existing.st_mode & S_IFMT == S_IFREG else { throw SharedFileError.invalidSelection }
+            }
+            let entry = receiving ? ".daylight-\(UUID().uuidString).partial" : leaf
+            let flags = receiving ? O_WRONLY | O_CREAT | O_EXCL : O_RDONLY | O_NONBLOCK
+            let fd = openat(directory, entry, flags | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard fd >= 0 else { throw ioError() }
+            if !receiving {
+                var opened = stat()
+                guard fstat(fd, &opened) == 0, existing.st_dev == opened.st_dev, existing.st_ino == opened.st_ino else {
+                    close(fd)
+                    throw SharedFileError.changed
+                }
+            }
+            self.name = leaf
+            self.folder = directory
+            self.entry = entry
+            self.descriptor = fd
+            self.staged = receiving
+        } catch {
+            close(directory)
+            throw error
+        }
+    }
+
+    // Reject the wire format's separators and direction overrides while
+    // retaining ordinary Unicode, including joiners in emoji filenames.
+    private static func unsafeCharacter(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x061c, 0x200e...0x200f, 0x2028...0x202e, 0x2066...0x2069: true
+        default: scalar.properties.generalCategory == .control || scalar == "/" || scalar == ":" || scalar == "\\"
+        }
+    }
+
+    deinit {
+        // Never remove a replacement entry, the source or the published file.
+        if staged, (try? metadata()) != nil { unlinkat(folder, entry, 0) }
+        close(descriptor)
+        close(folder)
+    }
+
+    func metadata() throws -> stat {
+        var opened = stat(), named = stat()
+        guard fstat(descriptor, &opened) == 0 else { throw ioError() }
+        guard opened.st_mode & S_IFMT == S_IFREG, opened.st_size >= 0,
+              fstatat(folder, entry, &named, AT_SYMLINK_NOFOLLOW) == 0,
+              opened.st_dev == named.st_dev, opened.st_ino == named.st_ino
+        else { throw SharedFileError.changed }
+        return opened
+    }
+
+    func publish() throws {
+        guard staged else { throw SharedFileError.closed }
+        guard renameatx_np(folder, entry, folder, name, UInt32(RENAME_EXCL | RENAME_NOFOLLOW_ANY)) == 0
+        else { throw ioError() }
+        staged = false
+    }
+}
+
+private func unchanged(_ original: stat, _ current: stat) -> Bool {
+    original.st_size == current.st_size &&
+        original.st_mtimespec.tv_sec == current.st_mtimespec.tv_sec &&
+        original.st_mtimespec.tv_nsec == current.st_mtimespec.tv_nsec &&
+        original.st_ctimespec.tv_sec == current.st_ctimespec.tv_sec &&
+        original.st_ctimespec.tv_nsec == current.st_ctimespec.tv_nsec
+}
+
+/// Serialised by the session's file queue. Recheck the source after each read
+/// and at EOF so changed contents never produce a successful finish message.
+final class SharedFileSource {
+    let name: String
+    let size: UInt64
+    private let original: stat
+    private var file: SelectedFile?
+    private var offset: UInt64 = 0
+    private var finished = false
+
+    init(url: URL) throws {
+        let source = try SelectedFile(url: url, receiving: false)
+        let info = try source.metadata()
+        guard UInt64(info.st_size) <= maxFileSize else { throw SharedFileError.tooLarge }
+        self.file = source
+        self.name = source.name
+        self.original = info
+        self.size = UInt64(info.st_size)
+    }
+
+    func read() throws -> Data? {
+        if finished { return nil }
+        guard let file else { throw SharedFileError.closed }
+        do {
+            guard unchanged(original, try file.metadata()) else { throw SharedFileError.changed }
+            if offset == size {
+                self.file = nil
+                finished = true
+                return nil
+            }
+            var bytes = Data(count: min(maxChunkSize, Int(size - offset)))
+            try bytes.withUnsafeMutableBytes { buffer in
+                var done = 0
+                while done < buffer.count {
+                    let count = Darwin.read(file.descriptor, buffer.baseAddress! + done, buffer.count - done)
+                    if count < 0, errno == EINTR { continue }
+                    guard count >= 0 else { throw ioError() }
+                    guard count > 0 else { throw SharedFileError.changed }
+                    done += count
+                }
+            }
+            guard unchanged(original, try file.metadata()) else { throw SharedFileError.changed }
+            offset += UInt64(bytes.count)
+            return bytes
+        } catch {
+            self.file = nil
+            throw error
+        }
+    }
+}
+
+/// One private, incomplete file in the selected directory. The session must
+/// verify the Rust digest and recheck consent before calling commit.
+final class SharedFileDestination {
+    private let size: UInt64
+    private var file: SelectedFile?
+    private var version: stat
+    private var offset: UInt64 = 0
+    private var syncedOffset: UInt64?
+
+    init(url: URL, size: UInt64) throws {
+        guard size <= maxFileSize else { throw SharedFileError.tooLarge }
+        let target = try SelectedFile(url: url, receiving: true)
+        if size > 0 {
+            var storage = fstore_t(fst_flags: UInt32(F_ALLOCATEALL), fst_posmode: F_PEOFPOSMODE,
+                                   fst_offset: 0, fst_length: off_t(size), fst_bytesalloc: 0)
+            guard fcntl(target.descriptor, F_PREALLOCATE, &storage) == 0 else { throw ioError() }
+            guard storage.fst_bytesalloc >= off_t(size) else { throw POSIXError(.ENOSPC) }
+        }
+        self.version = try target.metadata()
+        self.file = target
+        self.size = size
+    }
+
+    private func verify(_ target: SelectedFile) throws {
+        let info = try target.metadata()
+        guard info.st_nlink == 1, info.st_uid == geteuid(), info.st_mode & 0o077 == 0,
+              info.st_size == off_t(offset), unchanged(version, info) else { throw SharedFileError.changed }
+    }
+
+    func append(_ bytes: Data, offset: UInt64) throws {
+        guard let file else { throw SharedFileError.closed }
+        do {
+            guard self.offset == offset, !bytes.isEmpty, bytes.count <= maxChunkSize,
+                  UInt64(bytes.count) <= size - offset else { throw SharedFileError.invalidChunk }
+            try verify(file)
+            try bytes.withUnsafeBytes { buffer in
+                var done = 0
+                while done < buffer.count {
+                    let count = Darwin.write(file.descriptor, buffer.baseAddress! + done, buffer.count - done)
+                    if count < 0, errno == EINTR { continue }
+                    guard count >= 0 else { throw ioError() }
+                    guard count > 0 else { throw POSIXError(.EIO) }
+                    done += count
+                }
+            }
+            self.offset += UInt64(bytes.count)
+            version = try file.metadata()
+        } catch {
+            cancel()
+            throw error
+        }
+    }
+
+    /// Perform the potentially expensive sync on the I/O queue. Any later
+    /// append advances the offset and requires another sync before publication.
+    func flush() throws {
+        guard let file else { throw SharedFileError.closed }
+        do {
+            guard fsync(file.descriptor) == 0 else { throw ioError() }
+            try verify(file)
+            syncedOffset = offset
+        } catch {
+            cancel()
+            throw error
+        }
+    }
+
+    /// The control queue can commit immediately after its final grant check.
+    /// Revalidate the staging entry even if a worker already flushed it.
+    func commit() throws {
+        guard let file else { throw SharedFileError.closed }
+        defer { self.file = nil }
+        guard offset == size else { throw SharedFileError.incomplete }
+        if syncedOffset != size { try flush() }
+        else { try verify(file) }
+        try file.publish()
+    }
+
+    func cancel() { file = nil }
+}

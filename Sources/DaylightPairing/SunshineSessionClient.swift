@@ -177,3 +177,34 @@ private extension ClientCredentials {
         "uniqueid=\(uniqueID)&uuid=\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
     }
 }
+
+/// Single-use credentials obtained only after verifying the paired Mac.
+/// Keep these out of preferences, URLs and diagnostics.
+package struct SharingInvitation: @unchecked Sendable {
+    package let port: UInt16
+    package let binding: Data
+    package let identity: SecIdentity
+    package let serverDER: Data
+}
+
+extension SunshineSessionClient {
+    /// Separate from the Sunshine launch path. Only Daylight peers request
+    /// this extension, currently restricted to the in-process loopback host.
+    package func sharingInvitation(id: UUID, endpoint: HostEndpoint) async throws -> SharingInvitation {
+        guard endpoint.host == "127.0.0.1" else { throw SessionError.invalidResponse }
+        guard !busy else { throw SessionError.busy }
+        busy = true
+        defer { busy = false }
+        guard let pairing = try store.load(id) else { throw SessionError.missingPairing }
+        let (port, _) = try await publicInfo(id, at: endpoint)
+        let (http, _) = try await authenticate(id, at: endpoint, port: port, pairing: pairing)
+        let data = try await send(http, "/daylight-share", "version=1", 5)
+        try Task.checkCancellation()
+        let reply = try SunshineResponse(data)
+        guard reply.fields["version"] == "1", let port = UInt16(reply.fields["port"] ?? ""), port != 0,
+              let ticket = reply.fields["binding"], let binding = Data(base64Encoded: ticket), binding.count == 32
+        else { throw SessionError.invalidResponse }
+        return try SharingInvitation(port: port, binding: binding, identity: pairing.client.identity(),
+                                     serverDER: pairing.serverDER)
+    }
+}

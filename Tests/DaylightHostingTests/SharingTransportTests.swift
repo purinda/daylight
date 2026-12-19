@@ -1,0 +1,248 @@
+import Foundation
+import Network
+import Security
+import XCTest
+@testable import DaylightHosting
+@testable import DaylightPairing
+
+final class SharingTransportTests: XCTestCase {
+    private let queue = DispatchQueue(label: "test.daylight.sharing")
+    private var server: ClientCredentials!
+    private var client: ClientCredentials!
+    private var serverDER = Data()
+    private var clientDER = Data()
+    private var listener: SharingListener?
+    private var accepted: SharingPipe?
+
+    override func setUpWithError() throws {
+        server = try ClientCredentials.generate()
+        client = try ClientCredentials.generate()
+        serverDER = try ClientCredentials.certificateDER(server.certificate)
+        clientDER = try ClientCredentials.certificateDER(client.certificate)
+    }
+
+    override func tearDown() {
+        listener?.stop()
+        queue.sync { accepted = nil }
+    }
+
+    private func listen(onAccept: XCTestExpectation) async throws -> UInt16 {
+        let queue = queue, expected = clientDER
+        let listener = try SharingListener(queue: queue, identity: server.identity(), verify: { der in
+            dispatchPrecondition(condition: .onQueue(queue))
+            return der == expected
+        }, accept: { [weak self] der, pipe in
+            dispatchPrecondition(condition: .onQueue(queue))
+            XCTAssertEqual(der, expected)
+            self?.accepted = pipe
+            onAccept.fulfill()
+        })
+        self.listener = listener
+        return try await listener.start()
+    }
+
+    private func connect() async throws -> (SharingPipe, SharingPipe) {
+        let ready = expectation(description: "Authenticated sharing peer")
+        let port = try await listen(onAccept: ready)
+        let client = try await SharingPipe.connect(queue: queue, port: port, identity: self.client.identity(),
+                                                   serverDER: serverDER)
+        await fulfillment(of: [ready], timeout: 3)
+        return try (client, XCTUnwrap(queue.sync { accepted }))
+    }
+
+    func testSimultaneousDuplexAndRepeatedMaximumFrames() async throws {
+        let (client, host) = try await connect()
+        defer { client.stop() }
+        let queue = queue
+        for size in [1, 32_768, 65_558, 3] {
+            let complete = expectation(description: "Both peers sent and received")
+            complete.expectedFulfillmentCount = 4
+            let up = Data(repeating: 0x41, count: size), down = Data(repeating: 0x85, count: size)
+            for (sender, receiver, payload) in [(client, host, up), (host, client, down)] {
+                receiver.receive { frame in
+                    dispatchPrecondition(condition: .onQueue(queue))
+                    XCTAssertEqual(frame, payload)
+                    complete.fulfill()
+                }
+                sender.send(payload) { sent in
+                    dispatchPrecondition(condition: .onQueue(queue))
+                    XCTAssertTrue(sent)
+                    complete.fulfill()
+                }
+            }
+            await fulfillment(of: [complete], timeout: 3)
+        }
+    }
+
+    func testBusyOperationsFailWithoutCancellingTheFirstOperation() async throws {
+        let (client, host) = try await connect()
+        defer { client.stop() }
+        let done = expectation(description: "Only one frame admitted in each direction")
+        done.expectedFulfillmentCount = 4
+        // The callbacks cannot run until the serial queue returns.
+        queue.sync {
+            host.receive { frame in
+                XCTAssertEqual(frame, Data([9]))
+                done.fulfill()
+            }
+            host.receive { frame in
+                XCTAssertNil(frame)
+                done.fulfill()
+            }
+            client.send(Data([9])) { ok in
+                XCTAssertTrue(ok)
+                done.fulfill()
+            }
+            client.send(Data([8])) { ok in
+                XCTAssertFalse(ok)
+                done.fulfill()
+            }
+        }
+        await fulfillment(of: [done], timeout: 3)
+    }
+
+    func testListenerStopCompletesPendingOperationsOnlyOnce() async throws {
+        let (client, host) = try await connect()
+        let closed = expectation(description: "Both pipe readers and one sender cancelled")
+        closed.expectedFulfillmentCount = 3
+        queue.sync {
+            host.receive { frame in
+                XCTAssertNil(frame)
+                closed.fulfill()
+            }
+            client.receive { frame in
+                XCTAssertNil(frame)
+                closed.fulfill()
+            }
+            listener?.stop()
+            listener?.stop()
+            host.send(Data([1])) { ok in
+                XCTAssertFalse(ok)
+                closed.fulfill()
+            }
+        }
+        await fulfillment(of: [closed], timeout: 3)
+        host.stop()
+        client.stop()
+    }
+
+    func testWrongServerPinRejectedBeforeSharing() async throws {
+        let rejected = expectation(description: "A client with a changed server pin cannot be admitted")
+        rejected.isInverted = true
+        let port = try await listen(onAccept: rejected)
+        do {
+            let unexpected = try await SharingPipe.connect(queue: queue, port: port, identity: client.identity(),
+                                                            serverDER: clientDER)
+            unexpected.stop()
+            XCTFail("Changed server certificate was accepted")
+        } catch {}
+        await fulfillment(of: [rejected], timeout: 0.1)
+    }
+
+    func testPinnedControlServiceCannotBeUsedAsSharingEndpoint() async throws {
+        let expected = clientDER
+        let control = try ControlListener(queue: queue, identity: server.identity(),
+                                          verify: { $0 == expected }) { _, _, _ in
+            XCTFail("Sharing traffic reached the HTTP handler")
+            return ""
+        }
+        defer { control.stop() }
+        let port = try await control.start()
+        do {
+            let unexpected = try await SharingPipe.connect(queue: queue, port: port, identity: client.identity(),
+                                                            serverDER: serverDER)
+            unexpected.stop()
+            XCTFail("Sharing proceeded without negotiating the extension protocol")
+        } catch {}
+    }
+
+    func testUnknownClientCannotBeAdmitted() async throws {
+        let rejected = expectation(description: "No sharing peer receives an unapproved certificate")
+        rejected.isInverted = true
+        let port = try await listen(onAccept: rejected)
+        let unknown = try ClientCredentials.generate()
+        // TLS 1.3 can report client readiness before a server rejection arrives.
+        if let pipe = try? await SharingPipe.connect(queue: queue, port: port, identity: unknown.identity(),
+                                                      serverDER: serverDER) {
+            let ended = expectation(description: "Server terminated the unauthorised channel")
+            pipe.receive { frame in
+                XCTAssertNil(frame)
+                ended.fulfill()
+            }
+            await fulfillment(of: [ended], timeout: 3)
+            pipe.stop()
+        }
+        await fulfillment(of: [rejected], timeout: 0.1)
+    }
+
+    func testOversizedSendFailsClosedAndReleasesPendingReceive() async throws {
+        let (client, host) = try await connect()
+        defer { client.stop() }
+        let end = expectation(description: "Invalid send closes both directions")
+        end.expectedFulfillmentCount = 2
+        host.receive { frame in
+            XCTAssertNil(frame)
+            end.fulfill()
+        }
+        client.send(Data(count: 65_559)) { ok in
+            XCTAssertFalse(ok)
+            end.fulfill()
+        }
+        await fulfillment(of: [end], timeout: 3)
+    }
+
+    // Write raw lengths through a real TLS connection, bypassing the
+    // well-behaved sender's validation so the receiver gets invalid input.
+    private func rawClient(port: UInt16) throws -> NWConnection {
+        let local = try XCTUnwrap(sec_identity_create(client.identity()))
+        let pin = serverDER
+        let tls = NWProtocolTLS.Options()
+        let options = tls.securityProtocolOptions
+        sec_protocol_options_set_min_tls_protocol_version(options, .TLSv13)
+        sec_protocol_options_add_tls_application_protocol(options, "daylight-sharing/1")
+        var pinned = false
+        sec_protocol_options_set_verify_block(options, { _, peer, complete in
+            let trust = sec_trust_copy_ref(peer).takeRetainedValue()
+            SecTrustSetNetworkFetchAllowed(trust, false)
+            let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate]
+            pinned = chain?.first.map { SecCertificateCopyData($0) as Data } == pin
+            complete(pinned)
+        }, queue)
+        sec_protocol_options_set_challenge_block(options, { _, reply in
+            reply(pinned ? local : nil)
+        }, queue)
+        return NWConnection(host: .ipv4(.loopback), port: try XCTUnwrap(.init(rawValue: port)),
+                            using: NWParameters(tls: tls, tcp: NWProtocolTCP.Options()))
+    }
+
+    func testFragmentedFrameThenInvalidLengthClosesWithoutWaitingForBody() async throws {
+        for invalid in [Data([0, 0, 0, 0]), Data([0, 1, 0, 23]), Data(repeating: 255, count: 4)] {
+            let ready = expectation(description: "Raw peer authenticated")
+            let port = try await listen(onAccept: ready)
+            let socket = try rawClient(port: port)
+            defer {
+                socket.cancel()
+                listener?.stop()
+            }
+            socket.start(queue: queue)
+            await fulfillment(of: [ready], timeout: 3)
+            let host = try XCTUnwrap(queue.sync { accepted })
+            let rejected = expectation(description: "Receiver discarded invalid length")
+            host.receive { frame in
+                XCTAssertEqual(frame, Data([1, 2, 3]))
+                host.receive { next in
+                    XCTAssertNil(next)
+                    rejected.fulfill()
+                }
+            }
+            socket.send(content: Data([0, 0]), completion: .contentProcessed { error in
+                XCTAssertNil(error)
+                socket.send(content: Data([0, 3, 1, 2]), completion: .contentProcessed { error in
+                    XCTAssertNil(error)
+                    socket.send(content: Data([3]) + invalid, completion: .idempotent)
+                })
+            })
+            await fulfillment(of: [rejected], timeout: 3)
+        }
+    }
+}

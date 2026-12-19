@@ -12,6 +12,7 @@ pub const MAX_FILE: u64 = 8 * 1024 * 1024 * 1024;
 
 const VERSION: u8 = 1;
 const HEADER: usize = 14;
+pub const MAX_FRAME: usize = HEADER + 8 + MAX_CHUNK;
 const TEXT: u8 = 1;
 const OFFER: u8 = 2;
 const ACCEPT: u8 = 3;

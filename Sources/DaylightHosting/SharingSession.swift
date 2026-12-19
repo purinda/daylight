@@ -1,0 +1,312 @@
+import DaylightClipboard
+import Foundation
+
+enum SharingEvent: Sendable, Equatable {
+    case text(String)
+    case offered(id: UInt64, name: String, size: UInt64)
+    case declined(UInt64)
+    case sent(UInt64)
+    case received(UInt64)
+    case cancelled(UInt64, sending: Bool)
+}
+
+/// One ordered TLS channel. Each direction has at most one file operation
+/// in flight. A file cannot enqueue a second chunk before the first drains.
+final class SharingSession: @unchecked Sendable {
+    let pipe: SharingPipe
+    let events: AsyncStream<SharingEvent>
+    private let sink: AsyncStream<SharingEvent>.Continuation
+    private let queue: DispatchQueue
+    private let io = DispatchQueue(label: "app.daylight.sharing.files", qos: .utility)
+    private let engine: SharingProtocol
+    private var active = true
+    private var writing = false
+    private var pending: [(Data, () -> Void)] = []
+    private var sending: (id: UInt64, source: SharedFileSource)?
+    private var receiving: (id: UInt64, size: UInt64, destination: SharedFileDestination?)?
+    // Reserving a large destination can suspend. Track the preparation
+    // before leaving the control queue so stop and decline can invalidate it.
+    private final class Reservation {
+        // Accessed on the I/O queue only.
+        var cancelled = false
+        var destination: SharedFileDestination?
+    }
+    private var reservation: Reservation?
+    private var sendProgress = ContinuousClock.now
+    private var receiveProgress = ContinuousClock.now
+    private var writeProgress = ContinuousClock.now
+    private var watchdog: DispatchSourceTimer?
+
+    init(queue: DispatchQueue, pipe: SharingPipe, engine: SharingProtocol) {
+        self.queue = queue
+        self.pipe = pipe
+        self.engine = engine
+        (events, sink) = AsyncStream.makeStream(bufferingPolicy: .bufferingOldest(32))
+    }
+
+    deinit {
+        watchdog?.cancel()
+        pipe.stop()
+        sink.finish()
+    }
+
+    var permissions: SharingPermissions { queue.sync { pipe.isReady ? engine.permissions : [] } }
+
+    func stop() { queue.sync { close() } }
+
+    func close() {
+        guard active else { return }
+        active = false
+        watchdog?.cancel()
+        watchdog = nil
+        engine.close()
+        pipe.stop()
+        pending.removeAll()
+        sending = nil
+        discardIncoming()
+        sink.finish()
+    }
+
+    private func discardIncoming() {
+        if let reservation {
+            io.sync {
+                reservation.cancelled = true
+                reservation.destination?.cancel()
+                reservation.destination = nil
+            }
+            self.reservation = nil
+        }
+        if let destination = receiving?.destination {
+            io.sync { destination.cancel() }
+        }
+        receiving = nil
+    }
+
+    func listen() {
+        guard active else { return }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 5, repeating: .seconds(5), leeway: .seconds(1))
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            let now = ContinuousClock.now
+            if (self.sending != nil && self.sendProgress.duration(to: now) > .seconds(60)) ||
+                (self.receiving != nil && self.receiveProgress.duration(to: now) > .seconds(60)) ||
+                (self.writing && self.writeProgress.duration(to: now) > .seconds(60)) {
+                self.close()
+            }
+        }
+        watchdog = timer
+        timer.resume()
+        readNext()
+    }
+
+    @MainActor
+    func sendClipboard(from board: SharingPasteboard) throws {
+        guard permissions.contains(.sendText) else { throw SharingFailure.denied }
+        let (count, text) = try board.read()
+        guard let count = UInt64(exactly: count) else { throw SharingFailure.malformed }
+        try queue.sync { _ = try send(.text, value: count, data: Data(text.utf8)) }
+    }
+
+    /// Call only after explicit local approval. Reject changed pasteboards,
+    /// then suppress the resulting local change count on the return path.
+    @MainActor
+    func applyClipboard(_ text: String, to board: SharingPasteboard, ifUnchanged count: Int) throws {
+        guard permissions.contains(.receiveText) else { throw SharingFailure.denied }
+        let written = try board.write(text, ifUnchanged: count)
+        guard let change = UInt64(exactly: written) else { throw SharingFailure.malformed }
+        try queue.sync { try engine.remoteWrite(change) }
+    }
+
+    private func prepare<T>(_ body: @escaping () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { completion in
+            io.async { completion.resume(with: Result { try body() }) }
+        }
+    }
+
+    func offer(_ url: URL) async throws -> UInt64 {
+        guard permissions.contains(.sendFiles) else { throw SharingFailure.denied }
+        let source = try await prepare { try SharedFileSource(url: url) }
+        try Task.checkCancellation()
+        return try queue.sync {
+            guard sending == nil else { throw SharingFailure.busy }
+            let id = try send(.offer, value: source.size, data: Data(source.name.utf8))
+            sending = (id, source)
+            return id
+        }
+    }
+
+    func accept(_ id: UInt64, at url: URL) async throws {
+        let slot = Reservation()
+        let size = try queue.sync {
+            guard let incoming = receiving, incoming.id == id, incoming.destination == nil,
+                  engine.permissions.contains(.receiveFiles), pipe.isReady else { throw SharingFailure.denied }
+            guard reservation == nil else { throw SharingFailure.busy }
+            reservation = slot
+            return incoming.size
+        }
+        do {
+            try await prepare {
+                guard !slot.cancelled else { throw SharingFailure.inactive }
+                slot.destination = try SharedFileDestination(url: url, size: size)
+            }
+            try Task.checkCancellation()
+            try queue.sync {
+                guard reservation === slot, receiving?.id == id else { throw SharingFailure.inactive }
+                _ = try send(.accept, id: id)
+                receiving?.destination = io.sync { slot.destination }
+                reservation = nil
+                receiveProgress = .now
+            }
+        } catch {
+            queue.sync {
+                if reservation === slot {
+                    io.sync { slot.destination?.cancel() }
+                    reservation = nil
+                }
+            }
+            throw error
+        }
+    }
+
+    func decline(_ id: UInt64) throws {
+        try queue.sync {
+            _ = try send(.decline, id: id)
+            discardIncoming()
+        }
+    }
+
+    func cancel(_ id: UInt64, sending: Bool) throws {
+        try queue.sync { try abort(id, sending: sending) }
+    }
+
+    private func abort(_ id: UInt64, sending: Bool) throws {
+        _ = try send(sending ? .cancelSender : .cancelReceiver, id: id)
+        cancelled(id, sending: sending)
+    }
+
+    private func cancelled(_ id: UInt64, sending: Bool) {
+        if sending { self.sending = nil } else { discardIncoming() }
+        publish(.cancelled(id, sending: sending))
+    }
+
+    private func publish(_ event: SharingEvent) {
+        guard case .enqueued = sink.yield(event) else { return close() }
+    }
+
+    private func send(_ action: ShareMessage.Kind, id: UInt64 = 0, value: UInt64 = 0,
+                      data: Data = Data(), then: @escaping () -> Void = {}) throws -> UInt64 {
+        guard active, pipe.isReady else { throw SharingFailure.inactive }
+        guard pending.count < 8 else { throw SharingFailure.busy }
+        let frame = try engine.apply(action, id: id, value: value, data: data)
+        pending.append((frame.data, then))
+        if [.offer, .chunk, .finish].contains(action) { sendProgress = .now }
+        writeNext()
+        return frame.id
+    }
+
+    private func writeNext() {
+        guard active, !writing, !pending.isEmpty else { return }
+        let (data, next) = pending.removeFirst()
+        writing = true
+        writeProgress = .now
+        pipe.send(data) { [weak self] success in
+            guard let self, self.active else { return }
+            guard success else { return self.close() }
+            self.writing = false
+            next()
+            self.writeNext()
+        }
+    }
+
+    private func readNext() {
+        guard active else { return }
+        pipe.receive { [weak self] bytes in
+            guard let self, self.active else { return }
+            guard let bytes else { return self.close() }
+            do {
+                let event = try self.engine.apply(.frame, data: bytes)
+                try self.consume(event)
+            } catch { self.close() }
+        }
+    }
+
+    private func consume(_ event: ShareMessage) throws {
+        let id = event.id
+        switch event.kind {
+        case .text:
+            publish(.text(String(decoding: event.data, as: UTF8.self)))
+        case .offer:
+            receiveProgress = .now
+            receiving = (id, event.value, nil)
+            publish(.offered(id: id, name: String(decoding: event.data, as: UTF8.self), size: event.value))
+        case .accept:
+            readSource(id: id)
+        case .decline:
+            sending = nil
+            publish(.declined(id))
+        case .chunk, .finish:
+            guard let destination = receiving?.destination, receiving?.id == id else {
+                throw SharingFailure.malformed
+            }
+            writeDestination(destination, event: event)
+            return // Resume receiving only after this bounded I/O completes.
+        case .committed:
+            sending = nil
+            publish(.sent(id))
+        case .cancelSender, .cancelReceiver:
+            cancelled(id, sending: event.kind == .cancelReceiver)
+        case .ignored: break
+        default: throw SharingFailure.malformed
+        }
+        readNext()
+    }
+
+    private func readSource(id: UInt64) {
+        guard let (current, source) = sending, current == id else { return }
+        io.async { [weak self] in
+            let result = Result { try source.read() }
+            self?.queue.async { [weak self] in
+                guard let self, self.sending?.id == id else { return }
+                do {
+                    switch result {
+                    case .success(.some(let bytes)):
+                        _ = try self.send(.chunk, id: id, data: bytes) { [weak self] in self?.readSource(id: id) }
+                    case .success(nil): _ = try self.send(.finish, id: id)
+                    case .failure: try self.abort(id, sending: true)
+                    }
+                } catch { self.close() }
+            }
+        }
+    }
+
+    private func writeDestination(_ destination: SharedFileDestination, event: ShareMessage) {
+        io.async { [weak self] in
+            let result = Result {
+                if event.kind == .finish { try destination.flush() }
+                else { try destination.append(event.data, offset: event.value) }
+            }
+            self?.queue.async { [weak self] in
+                guard let self, self.active else { return }
+                defer { self.readNext() }
+                guard self.receiving?.destination === destination else { return }
+                do {
+                    self.receiveProgress = .now
+                    try result.get()
+                    if event.kind == .finish {
+                        // Rust verified the digest. Revalidate the live grant
+                        // on the owner queue before publishing the file.
+                        guard self.pipe.isReady, self.engine.permissions.contains(.receiveFiles) else { return self.close() }
+                        try destination.commit()
+                        self.receiving = nil
+                        _ = try self.send(.committed, id: event.id)
+                        self.publish(.received(event.id))
+                    }
+                } catch {
+                    do { try self.abort(event.id, sending: false) }
+                    catch { self.close() }
+                }
+            }
+        }
+    }
+}

@@ -22,6 +22,7 @@ final class HostedStream: @unchecked Sendable {
     private var frame: UInt64 = 0
     private var audioSequence: UInt16 = 0
     private var audioTimestamp: UInt32 = 0
+    private var connected: (@Sendable () -> Void)?
     private var end: (@Sendable () -> Void)?
 
     init() throws {
@@ -38,9 +39,10 @@ final class HostedStream: @unchecked Sendable {
     deinit { releaseResources() }
 
     func play(launch: MediaLaunch, packetSize: Int, audioMs: Int, bitrate: Int,
-              ended: @escaping @Sendable () -> Void) {
+              connected: @escaping @Sendable () -> Void, ended: @escaping @Sendable () -> Void) {
         queue.async { [weak self] in
             guard let self, self.sockets != nil, self.pump == nil else { return }
+            self.connected = connected
             self.end = ended
             do {
                 try self.begin(launch, packetSize: packetSize, audioMs: audioMs, bitrate: bitrate)
@@ -56,6 +58,7 @@ final class HostedStream: @unchecked Sendable {
     }
 
     private func releaseResources() {
+        connected = nil
         videoTimer?.cancel()
         videoTimer = nil
         pump?.cancel()
@@ -113,7 +116,11 @@ final class HostedStream: @unchecked Sendable {
             if count == 0 { break }
             guard let message = try? cipher.control(Data(controlBuffer.prefix(Int(count)))) else { continue }
             if message.type == 0x0302 { forceIDR = true }
-            if message.type == 0x0307 { authenticated = true }
+            if message.type == 0x0307, message.payload == Data([0]), !authenticated {
+                authenticated = true
+                connected?()
+                connected = nil
+            }
             deadline = .now() + .seconds(10)
         }
         guard authenticated, dl_media_ready(sockets, false) else { return }

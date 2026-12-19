@@ -229,3 +229,103 @@ fn finish_hashes_the_complete_stream_across_chunk_boundaries() {
         ]
     );
 }
+
+#[test]
+fn simultaneous_cancellation_and_late_commit_are_consumed_once() {
+    let (mut a, ka) = endpoint(true, true);
+    let (mut b, kb) = endpoint(true, true);
+    let a = a.sharing(&ka).unwrap().files();
+    let b = b.sharing(&kb).unwrap().files();
+
+    deliver(b, a.offer("cross", 2).unwrap());
+    let accept = b.accept(1).unwrap();
+    let stop_sending = a.cancel(1, Direction::Send).unwrap();
+    let stop_receiving = b.cancel(1, Direction::Receive).unwrap();
+    assert!(matches!(deliver(a, accept), FileEvent::Ignored { id: 1 }));
+    assert!(matches!(
+        deliver(a, stop_receiving),
+        FileEvent::Ignored { id: 1 }
+    ));
+    assert!(matches!(
+        deliver(b, stop_sending),
+        FileEvent::Ignored { id: 1 }
+    ));
+    assert_eq!(
+        a.receive(Message::Accept { id: 1 }).err(),
+        Some(FileError::StaleId)
+    );
+
+    deliver(b, a.offer("complete", 0).unwrap());
+    deliver(a, b.accept(2).unwrap());
+    deliver(b, a.finish(2).unwrap());
+    let receipt = b.committed(2).unwrap();
+    let cancellation = a.cancel(2, Direction::Send).unwrap();
+    assert!(matches!(
+        deliver(b, cancellation),
+        FileEvent::Ignored { id: 2 }
+    ));
+    assert!(matches!(deliver(a, receipt), FileEvent::Ignored { id: 2 }));
+    assert_eq!(
+        a.receive(Message::Committed { id: 2 }).err(),
+        Some(FileError::StaleId)
+    );
+    assert_eq!(b.receive(offer(2, 0)).err(), Some(FileError::StaleId));
+}
+
+#[test]
+fn cancelled_transfers_still_reject_invalid_phase_offset_and_digest() {
+    let (mut host, key) = endpoint(true, true);
+    let files = host.sharing(&key).unwrap().files();
+    files.receive(offer(1, 1)).unwrap();
+    files.cancel(1, Direction::Receive).unwrap();
+    let chunk = |id, offset| Message::Chunk {
+        id,
+        offset,
+        bytes: vec![12],
+    };
+    assert_eq!(
+        files.receive(chunk(1, 0)).err(),
+        Some(FileError::UnexpectedMessage)
+    );
+
+    files.receive(offer(2, 1)).unwrap();
+    files.accept(2).unwrap();
+    files.cancel(2, Direction::Receive).unwrap();
+    assert_eq!(files.receive(chunk(1, 0)).err(), Some(FileError::StaleId));
+    assert_eq!(
+        files.receive(chunk(2, 1)).err(),
+        Some(FileError::InvalidChunk)
+    );
+
+    files.receive(offer(3, 1)).unwrap();
+    files.accept(3).unwrap();
+    files.cancel(3, Direction::Receive).unwrap();
+    assert!(matches!(
+        files.receive(chunk(3, 0)),
+        Ok(FileEvent::Ignored { id: 3 })
+    ));
+    assert_eq!(
+        files
+            .receive(Message::Finish {
+                id: 3,
+                digest: [0; 32]
+            })
+            .err(),
+        Some(FileError::DigestMismatch),
+    );
+
+    files.offer("out", 1).unwrap();
+    files.cancel(1, Direction::Send).unwrap();
+    assert_eq!(
+        files.receive(Message::Committed { id: 1 }).err(),
+        Some(FileError::UnexpectedMessage)
+    );
+    assert!(matches!(
+        files.receive(Message::Accept { id: 1 }),
+        Ok(FileEvent::Ignored { id: 1 })
+    ));
+    assert_eq!(
+        files.receive(Message::Accept { id: 1 }).err(),
+        Some(FileError::UnexpectedMessage)
+    );
+}

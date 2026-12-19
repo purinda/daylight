@@ -2,6 +2,7 @@
 #define DAYLIGHT_HOST_H
 #include "DLMedia.h"
 #include "DLVideo.h"
+#include "DLSharing.h"
 
 #include <stdbool.h>
 #include <stdint.h>

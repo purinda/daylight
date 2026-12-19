@@ -11,7 +11,7 @@ use std::ptr;
 
 #[derive(Default)]
 pub struct NativeHost {
-    core: Host,
+    pub(crate) core: Host,
     metadata: Option<Metadata>,
 }
 

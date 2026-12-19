@@ -35,6 +35,7 @@ impl Permissions {
 /// The session exclusively owns all negotiated grants and transfer state.
 pub struct Sharing {
     grants: Permissions,
+    can_bind: bool,
     clipboard: Clipboard,
     files: Files,
 }
@@ -43,9 +44,20 @@ impl Sharing {
     pub(super) fn new(grants: Permissions) -> Self {
         Self {
             grants,
+            can_bind: grants == Permissions::default(),
             clipboard: Clipboard::new(grants.clipboard),
             files: Files::new(grants.files),
         }
+    }
+
+    /// An authenticated extension can attach once to a desktop which had
+    /// no initial grants. Losing the channel consumes the binding.
+    pub(crate) fn bind(&mut self, grants: Permissions) -> bool {
+        if !self.can_bind || grants == Permissions::default() {
+            return false;
+        }
+        *self = Self::new(grants);
+        true
     }
 
     pub fn files(&mut self) -> &mut Files {
@@ -63,6 +75,7 @@ impl Sharing {
     /// Apply a narrower local policy, preserving counters and transfers in
     /// unaffected directions. A late update can never restore revoked access.
     pub fn restrict(&mut self, allowed: Permissions) {
+        self.can_bind = false;
         self.grants.clipboard.send &= allowed.clipboard.send;
         self.grants.clipboard.receive &= allowed.clipboard.receive;
         self.grants.files.send &= allowed.files.send;
@@ -74,6 +87,6 @@ impl Sharing {
     /// A dropped extension or withdrawn consent must leave the desktop alive.
     /// Further sharing requires a new session and fresh grants.
     pub fn disable(&mut self) {
-        *self = Self::new(Permissions::default());
+        self.restrict(Permissions::default());
     }
 }

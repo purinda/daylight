@@ -93,6 +93,17 @@ in GameStream input, simulate typing, or fall back to SSH for this extension.
 Ordinary Moonlight clients retain desktop streaming with all grants off.
 Existing connections to Sunshine on Linux keep their current behaviour.
 
+On loopback, a paired client requests a ticket from `/daylight-share`
+over the pinned control channel. Only the owner of the active, authenticated
+stream can obtain it. A new ticket invalidates the previous one. The
+separate TLS 1.3 connection requires both peer certificates, the ALPN
+identifier `daylight-sharing/1` and the 32-byte random ticket within ten
+seconds. The first message carries version, local grants and ticket. The
+response carries version and host grants. Each message on this connection
+has a four-byte big-endian length capped at 65,558 bytes. Only one successful
+binding is allowed per stream. The extension listener stays off when the
+host grants nothing.
+
 For both clipboard and files, local send requires peer receive, and local
 receive requires peer send. Each permission defaults off. Exchanging
 capabilities alone never implies consent. Revoke immediately on either end,
@@ -108,7 +119,7 @@ Start with explicit plain UTF-8 text in either direction. Preserve newlines
 and Unicode. Enforce a byte limit at both ends. Track a per-sender sequence
 for the session and suppress reflection of remote pasteboard writes.
 Never log contents or poll the clipboard while disabled. The Mac adapter
-will use pasteboard change counts, reject sensitive types and ignore its
+uses pasteboard change counts, rejects sensitive types and ignores its
 own writes. A future iOS adapter must honour platform paste permissions.
 A file URL on the clipboard grants no file access.
 
@@ -122,11 +133,13 @@ Enforce a size cap, bounded chunks, ordered offsets and end-to-end SHA-256.
 Cancel on truncation, overflow, digest mismatch, timeout, revocation or
 disconnect. Limit concurrency and give clipboard traffic priority.
 
-The native adapter will read only explicitly selected sources. Write to
-private staging at the chosen destination, recheck the grant and publish
-atomically without overwrite after verification. Remove unfinished files on
-failure. Never auto-open a received item. Report completion only after the
-receiver commits it. Directory sync and implicit file access are out of scope.
+The Mac adapter reads only explicitly selected regular files and refuses
+symlink traversal. A receiver reserves storage in a private staging file
+beside its chosen destination. After verification and flush, it rechecks
+the grant and publishes atomically without overwrite. Unfinished files
+are removed on failure. The receiver never auto-opens an item. It reports
+completion only after committing the file. Directory sync and implicit file
+access are out of scope. A stalled direction times out after 60 seconds.
 
 ## Verification boundaries
 
@@ -162,8 +175,11 @@ enforces the kind-specific length before reading the tail.
 | 7 | Verified file | Empty acknowledgement after local publication |
 | 8 or 9 | Active file | Empty cancellation by sender or receiver |
 
-The protocol state machines operate on synthetic peers in tests. They do
-not authenticate network traffic. Transport code must associate every
-read, queued write and completion with the original session handle, apply
-backpressure and close the channel on framing errors. Narrowing one grant
-discards only work in that direction. Restoring access requires a new session.
+The Rust state machine checks the sequence, phase and digest independently
+of TLS. After cancellation, valid messages already in flight are consumed
+without publication. Invalid offsets, duplicates and unrelated IDs still
+fail closed. Closing the extension invalidates all grants for that session.
+The [live sharing test](../Tests/DaylightHostingTests/LiveSharingTests.swift)
+uses the actual Daylight client during video playback with isolated
+pasteboards and temporary files. It supplies local decisions in code.
+User-facing selection and consent controls are still pending.

@@ -12,6 +12,7 @@ pub mod control;
 mod ffi;
 pub mod files;
 pub mod launch;
+mod share_ffi;
 mod sharing;
 pub mod video;
 pub mod wire;

@@ -263,7 +263,8 @@ The [Rust host library](Rust/daylight-host) is under development for Apple
 silicon. Daylight opens as a client. It does not listen for incoming connections,
 capture your screen or share files. The host tests cover session lifetime,
 real PIN pairing and an encrypted synthetic H.264 stream over loopback.
-Separate tests cover two-way clipboard text and file transfers with fixtures.
+The same live session exchanges clipboard text and files in both directions
+using isolated pasteboards and temporary files.
 See the [architecture](docs/host-architecture.md) and
 [delivery checklist](docs/host-milestones.md).
 

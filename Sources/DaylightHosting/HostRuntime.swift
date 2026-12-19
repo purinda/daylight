@@ -11,6 +11,7 @@ struct LoopbackHost: Sendable {
     let streamPort: UInt16?
     let approve: @Sendable (String) throws -> Void
     let revoke: @Sendable (Data) -> Void
+    let sharing: @Sendable () -> SharingSession?
 }
 
 /// One serial queue owns the Rust handle, both control listeners and all
@@ -27,14 +28,17 @@ final class HostRuntime: @unchecked Sendable {
         let http: ControlListener
         let https: ControlListener
         let rtsp: RTSPListener?
+        let sharing: SharingGate?
         var streamPort: UInt16?
         var transport: HostedStream?
         var waitingForPlay = false
 
-        init(queue: DispatchQueue, generation: UUID, syntheticVideo: Bool, handle: @escaping ControlListener.Handler) throws {
+        init(queue: DispatchQueue, generation: UUID, syntheticVideo: Bool,
+             host: OpaquePointer, grants: SharingPermissions, handle: @escaping ControlListener.Handler) throws {
             let pairing = try HostPairing()
             self.generation = generation
             self.pairing = pairing
+            sharing = grants.isEmpty ? nil : try SharingGate(queue: queue, host: host, pairing: pairing, grants: grants)
             rtsp = syntheticVideo ? try RTSPListener(queue: queue) : nil
             https = try ControlListener(queue: queue, identity: pairing.identity,
                                         verify: pairing.permitsTLS, handle: handle)
@@ -42,6 +46,7 @@ final class HostRuntime: @unchecked Sendable {
         }
 
         func endStream() {
+            sharing?.invalidate()
             waitingForPlay = false
             rtsp?.reset()
             transport?.stop()
@@ -49,6 +54,7 @@ final class HostRuntime: @unchecked Sendable {
         }
 
         func stop() {
+            sharing?.stop()
             rtsp?.stop()
             transport?.stop()
             transport = nil
@@ -84,15 +90,16 @@ final class HostRuntime: @unchecked Sendable {
 
     /// The optional stream endpoint belongs to the in-process media adapter.
     /// Without a bound endpoint all launch and resume requests fail closed.
-    func listen(name: String, syntheticVideo: Bool) async throws -> LoopbackHost {
+    func listen(name: String, syntheticVideo: Bool, grants: SharingPermissions) async throws -> LoopbackHost {
         try Task.checkCancellation()
-        guard !name.utf8.contains(0) else { throw Failure.invalidConfiguration }
+        guard !name.utf8.contains(0), grants.isEmpty || syntheticVideo else { throw Failure.invalidConfiguration }
         let generation = UUID()
         let run: Service = try queue.sync {
             guard service == nil, daylight_host_status(handle) == DL_HOST_STOPPED else {
                 throw Failure.unavailable
             }
-            let service = try Service(queue: queue, generation: generation, syntheticVideo: syntheticVideo) { [weak self] path, fields, peer in
+            let service = try Service(queue: queue, generation: generation, syntheticVideo: syntheticVideo,
+                                      host: handle, grants: grants) { [weak self] path, fields, peer in
                 guard let self, self.service?.generation == generation else { throw CancellationError() }
                 return try self.respond(path: path, fields: fields, peer: peer)
             }
@@ -100,6 +107,7 @@ final class HostRuntime: @unchecked Sendable {
             return service
         }
         do {
+            try await run.sharing?.start()
             let streamPort = try await run.rtsp?.start()
             let securePort = try await run.https.start()
             let port = try await run.http.start()
@@ -120,6 +128,12 @@ final class HostRuntime: @unchecked Sendable {
                     }
                 }, revoke: { [weak self] der in
                     self?.revoke(der: der, for: generation)
+                }, sharing: { [weak self] in
+                    guard let self else { return nil }
+                    return self.queue.sync {
+                        guard let service = self.service, service.generation == generation else { return nil }
+                        return service.sharing?.session
+                    }
                 })
             }
         } catch {
@@ -151,6 +165,10 @@ final class HostRuntime: @unchecked Sendable {
             return #"<root status_code="200"><paired>0</paired></root>"#
         }
         if let peer, !pairing.isTrusted(peer) { return #"<root status_code="401"/>"# }
+        if path == "/daylight-share" {
+            guard let peer, let gate = service.sharing else { return #"<root status_code="401"/>"# }
+            return gate.issue(for: peer, version: fields["version"])
+        }
         // The control listener rejects NUL and duplicate fields before dispatch.
         let fingerprint = peer.map { Array(SHA256.hash(data: $0)) } ?? []
         let launching = path == "/launch" || path == "/resume"
@@ -163,7 +181,7 @@ final class HostRuntime: @unchecked Sendable {
             defer { daylight_host_free_response(response) }
             return String(cString: response)
         }
-        if let launch = MediaLaunch(activation), let next, let rtsp = service.rtsp {
+        if let launch = MediaLaunch(activation), let next, let peer, let rtsp = service.rtsp {
             service.endStream()
             service.transport = next
             service.waitingForPlay = true
@@ -174,10 +192,17 @@ final class HostRuntime: @unchecked Sendable {
                     _ = daylight_host_revoke(self.handle, fingerprint)
                 }
             }
+            let connected: @Sendable () -> Void = { [weak self, weak next] in
+                self?.queue.async { [weak self, weak next] in
+                    guard let next, let active = self?.service, active.transport === next else { return }
+                    active.sharing?.activate(owner: peer)
+                }
+            }
             rtsp.configure(launch: launch, endpoints: next.endpoints) { [weak next, weak service] size, ms, bitrate in
                 guard let next, let service, service.transport === next else { return }
                 service.waitingForPlay = false
-                next.play(launch: launch, packetSize: size, audioMs: ms, bitrate: bitrate, ended: finished)
+                next.play(launch: launch, packetSize: size, audioMs: ms, bitrate: bitrate,
+                          connected: connected, ended: finished)
             }
             queue.asyncAfter(deadline: .now() + 20) { [weak service, weak next] in
                 if let service, let next, service.transport === next, service.waitingForPlay { finished() }

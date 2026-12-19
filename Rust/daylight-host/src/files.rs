@@ -7,6 +7,7 @@
 use crate::Directions;
 use crate::wire::{MAX_CHUNK, MAX_FILE, MAX_NAME, Message};
 use sha2::{Digest, Sha256};
+use std::collections::VecDeque;
 
 /// Relative to this endpoint. Both endpoints may offer the same ID at once.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -31,6 +32,10 @@ pub enum FileError {
 /// Payloads deliberately have no Debug implementation. Never treat a display
 /// name as a path. Keep bytes in private staging until Verified.
 pub enum FileEvent {
+    /// A valid peer message crossed a local cancellation. Never publish it.
+    Ignored {
+        id: u64,
+    },
     Offered {
         id: u64,
         name: String,
@@ -59,7 +64,7 @@ pub enum FileEvent {
     },
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Offered,
     Streaming,
@@ -188,9 +193,18 @@ impl Lane {
     }
 }
 
+// Bound the history of unacknowledged local cancellations even if the peer
+// never replies. Only an ID and the permitted response phase are retained.
+const CANCEL_HISTORY: usize = 8;
+
 pub struct Files {
     outgoing: Lane,
     incoming: Lane,
+    cancelled_sends: VecDeque<(u64, Phase)>,
+    // Only one cancelled receive can have data in flight. The peer's next
+    // offer on this ordered channel supersedes it. Keep enough state to
+    // validate offsets and the digest without delivering bytes to the app.
+    draining: Lane,
 }
 
 impl Files {
@@ -198,15 +212,19 @@ impl Files {
         Self {
             outgoing: Lane::new(grants.send),
             incoming: Lane::new(grants.receive),
+            cancelled_sends: VecDeque::new(),
+            draining: Lane::new(grants.receive),
         }
     }
 
     pub(crate) fn restrict(&mut self, allowed: Directions) {
         if !allowed.send {
             self.outgoing = Lane::new(false);
+            self.cancelled_sends.clear();
         }
         if !allowed.receive {
             self.incoming = Lane::new(false);
+            self.draining = Lane::new(false);
         }
     }
 
@@ -231,7 +249,8 @@ impl Files {
     }
 
     pub fn decline(&mut self, id: u64) -> Result<Message, FileError> {
-        self.incoming.remove(id, Phase::Offered)?;
+        self.incoming.expect(id, Phase::Offered)?;
+        self.draining.active = self.incoming.active.take();
         Ok(Message::Decline { id })
     }
 
@@ -247,27 +266,92 @@ impl Files {
 
     /// Call only after verification and successful local publication.
     pub fn committed(&mut self, id: u64) -> Result<Message, FileError> {
-        self.incoming.remove(id, Phase::AwaitingCommit)?;
+        self.incoming.expect(id, Phase::AwaitingCommit)?;
+        self.draining.active = self.incoming.active.take();
         Ok(Message::Committed { id })
     }
 
     pub fn cancel(&mut self, id: u64, direction: Direction) -> Result<Message, FileError> {
-        let lane = match direction {
-            Direction::Send => &mut self.outgoing,
-            Direction::Receive => &mut self.incoming,
-        };
-        lane.current(id)?;
-        lane.active = None;
+        match direction {
+            Direction::Send => {
+                let phase = self.outgoing.current(id)?.phase;
+                if self.cancelled_sends.len() == CANCEL_HISTORY {
+                    self.cancelled_sends.pop_front();
+                }
+                self.cancelled_sends.push_back((id, phase));
+                self.outgoing.active = None;
+            }
+            Direction::Receive => {
+                self.incoming.current(id)?;
+                self.draining.active = self.incoming.active.take();
+            }
+        }
         Ok(Message::Cancel {
             id,
             by_sender: direction == Direction::Send,
         })
     }
 
+    /// Delayed messages are legal only for the exact direction, ID and
+    /// phase that were valid when the local user stopped the transfer.
+    fn crossed(&mut self, message: &Message) -> Result<Option<u64>, FileError> {
+        if let Some(transfer) = &self.draining.active {
+            let current = transfer.id;
+            match message {
+                Message::Chunk { id, offset, bytes } if *id == current => {
+                    self.draining.chunk(*id, Some(*offset), bytes)?;
+                    return Ok(Some(current));
+                }
+                Message::Finish { id, digest } if *id == current => {
+                    self.draining.finish(*id, Some(*digest))?;
+                    return Ok(Some(current));
+                }
+                Message::Cancel {
+                    id,
+                    by_sender: true,
+                } if *id == current => {
+                    self.draining.active = None;
+                    return Ok(Some(current));
+                }
+                _ => {}
+            }
+        }
+        let id = match message {
+            Message::Accept { id }
+            | Message::Decline { id }
+            | Message::Committed { id }
+            | Message::Cancel {
+                id,
+                by_sender: false,
+            } => *id,
+            _ => return Ok(None),
+        };
+        let Some(index) = self.cancelled_sends.iter().position(|&(old, _)| old == id) else {
+            return Ok(None);
+        };
+        match (message, self.cancelled_sends[index].1) {
+            (Message::Accept { .. }, Phase::Offered) => {
+                // A simultaneous receiver cancellation may follow its acceptance.
+                self.cancelled_sends[index].1 = Phase::Streaming;
+            }
+            (Message::Decline { .. }, Phase::Offered)
+            | (Message::Committed { .. }, Phase::AwaitingCommit)
+            | (Message::Cancel { .. }, _) => {
+                self.cancelled_sends.remove(index);
+            }
+            _ => return Err(FileError::UnexpectedMessage),
+        }
+        Ok(Some(id))
+    }
+
     pub fn receive(&mut self, message: Message) -> Result<FileEvent, FileError> {
+        if let Some(id) = self.crossed(&message)? {
+            return Ok(FileEvent::Ignored { id });
+        }
         Ok(match message {
             Message::Offer { id, name, size } => {
                 self.incoming.offer(id, &name, size)?;
+                self.draining.active = None;
                 FileEvent::Offered { id, name, size }
             }
             Message::Accept { id } => {
@@ -291,12 +375,13 @@ impl Files {
                 FileEvent::Committed { id }
             }
             Message::Cancel { id, by_sender } => {
-                let direction = if by_sender {
-                    Direction::Receive
+                let (direction, lane) = if by_sender {
+                    (Direction::Receive, &mut self.incoming)
                 } else {
-                    Direction::Send
+                    (Direction::Send, &mut self.outgoing)
                 };
-                self.cancel(id, direction)?;
+                lane.current(id)?;
+                lane.active = None;
                 FileEvent::Cancelled { id, direction }
             }
             Message::Clipboard { .. } => return Err(FileError::UnexpectedMessage),
