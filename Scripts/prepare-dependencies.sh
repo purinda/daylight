@@ -3,6 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 root=$PWD
+./Scripts/prepare-host.sh
 deps=$root/.build/daylight-deps
 mkdir -p "$deps/downloads"
 

@@ -59,6 +59,7 @@ for [two-way clipboard sharing](#shared-clipboard).
 ## Build and open
 
 Use macOS 14 or newer, Xcode with Swift 5.10 or newer, CMake, Perl and Make.
+Apple silicon builds also need Rust and Cargo 1.85 or newer and Python 3.
 Run from the project root with the Xcode toolchain selected for this shell.
 
 ```sh
@@ -244,6 +245,7 @@ With the same Xcode environment, run
 
 ```sh
 ./Scripts/prepare-dependencies.sh
+./Scripts/prepare-host.sh --check   # Apple silicon, requires rustfmt and Clippy
 swift test --scratch-path .build/daylight-tests
 python3 -B -m unittest discover -s Linux
 ```
@@ -254,6 +256,15 @@ exercise DNS-SD on this Mac only, add
 `-Xswiftc -DDAYLIGHT_LOCAL_DNSSD_TESTS --filter LocalBonjour`. These tests
 advertise temporary services, check removal and take a discovered computer
 through Add, server lookup, saving, reopening and forgetting.
+
+## Embedded Mac host
+
+The [Rust host library](Rust/daylight-host) is under development for Apple
+silicon. Daylight opens as a client. It does not listen for incoming connections,
+capture your screen or share files. The host tests cover session lifetime,
+GameStream metadata, two-way clipboard text and file transfers with fixtures.
+See the [architecture](docs/host-architecture.md) and
+[delivery checklist](docs/host-milestones.md).
 
 ## Mockups and plans
 

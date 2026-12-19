@@ -19,9 +19,13 @@ host stays disabled in the app until the network, permission and UX gates pass.
 
 ## 3. Embedded integration and client compatibility
 
-- [ ] Generate server metadata and a Desktop application list with anonymous access restrictions.
-- [ ] Link the Rust archive into Apple silicon builds. Test the Swift lifetime boundary, stop on sleep and quit, and keep the client unchanged.
-- [ ] Parse actual host responses with the Swift client and check debug and release builds.
+- [x] Generate server metadata and a Desktop application list with anonymous access restrictions.
+- [x] Link the Rust archive into Apple silicon builds. Test the Swift lifetime boundary, stop on sleep and quit, and keep the client unchanged.
+- [x] Parse actual host responses with the Swift client and check debug and release builds.
+
+The Rust suite checks the exact XML bytes consumed by Swift fixtures.
+The Swift tests call the real host lifecycle through the C ABI. No network
+service starts as part of this milestone.
 
 ## 4. Trusted LAN control
 

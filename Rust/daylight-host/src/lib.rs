@@ -8,6 +8,8 @@
 compile_error!("Daylight hosting requires an Apple silicon Mac");
 
 pub mod clipboard;
+pub mod control;
+mod ffi;
 pub mod files;
 mod sharing;
 pub mod wire;

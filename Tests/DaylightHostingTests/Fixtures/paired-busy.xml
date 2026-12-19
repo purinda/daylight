@@ -1,0 +1,10 @@
+<root status_code="200">
+  <hostname>Büro &amp; &lt;Lab&gt;</hostname>
+  <uniqueid>02468ace-1357-4bdf-bdef-0123456789ab</uniqueid>
+  <HttpsPort>47984</HttpsPort>
+  <PairStatus>1</PairStatus>
+  <appversion>7.1.431.-1</appversion>
+  <ServerCodecModeSupport>1</ServerCodecModeSupport>
+  <currentgame>1</currentgame>
+  <state>SUNSHINE_SERVER_BUSY</state>
+</root>

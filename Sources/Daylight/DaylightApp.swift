@@ -1,14 +1,23 @@
 import AppKit
 import DaylightClipboard
 import DaylightDesktop
+#if arch(arm64)
+import DaylightHosting
+#endif
 import SwiftUI
 
 @MainActor
 final class DaylightDelegate: NSObject, NSApplicationDelegate {
     let session = SessionModel(clipboard: SharedClipboard(), preferences: .standard,
                                workspace: NSWorkspace.shared.notificationCenter)
+    #if arch(arm64)
+    let host = EmbeddedHost(workspace: NSWorkspace.shared.notificationCenter)
+    #endif
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        #if arch(arm64)
+        host?.stop()
+        #endif
         guard session.busy else { return .terminateNow }
         session.disconnect()
         Task {

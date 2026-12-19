@@ -5,10 +5,29 @@ import PackageDescription
 // Scripts/prepare-dependencies.sh builds this static archive once for all scratch paths.
 let native = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     .appendingPathComponent(".build/daylight-deps").path
-let appModules: [Target.Dependency] = [
+var appModules: [Target.Dependency] = [
     "DaylightDiscovery", "DaylightHosts", "DaylightPairing", "DaylightStream", "DaylightDesktop",
     "DaylightClipboard"
 ]
+
+var hostingTargets: [Target] = []
+#if arch(arm64)
+let hostArchive = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent(".build/daylight-host/aarch64-apple-darwin/release").path
+appModules.append("DaylightHosting")
+hostingTargets = [
+    .target(
+        name: "CDaylightHost",
+        linkerSettings: [.unsafeFlags(["-L" + hostArchive]), .linkedLibrary("daylight_host")]
+    ),
+    .target(name: "DaylightHosting", dependencies: ["CDaylightHost"]),
+    .testTarget(
+        name: "DaylightHostingTests",
+        dependencies: ["DaylightHosting", "DaylightHosts", "DaylightPairing"],
+        resources: [.copy("Fixtures")]
+    )
+]
+#endif
 
 let package = Package(
     name: "Daylight",
@@ -36,7 +55,7 @@ let package = Package(
         .testTarget(name: "DaylightDesktopTests", dependencies: ["DaylightDesktop", "CMoonlight"]),
         .testTarget(name: "DaylightStreamTests", dependencies: ["DaylightStream", "CMoonlight"]),
         .testTarget(name: "DaylightTests", dependencies: ["Daylight"] + appModules)
-    ],
+    ] + hostingTargets,
     swiftLanguageVersions: [.v5],
     cLanguageStandard: .c11
 )
