@@ -6,6 +6,44 @@ import os
 @testable import DaylightHosts
 @testable import DaylightPairing
 
+/// Fragment and EOF tests need control of the raw socket after setup.
+/// Resolve setup errors before queuing their deliberately partial writes.
+func openLoopbackPeer(port: NWEndpoint.Port, queue: DispatchQueue,
+                      connector: TCPConnector = .system) async throws -> NWConnection {
+    do {
+        return try await connector.open(timeout: 2) { deadline, make in
+            let peer = NWConnection(host: .ipv4(.loopback), port: port, using: make(nil))
+            let (states, updates) = AsyncStream<NWConnection.State>.makeStream()
+            var ready = false
+            defer {
+                updates.finish()
+                if !ready { peer.forceCancel() }
+            }
+            peer.stateUpdateHandler = { updates.yield($0) }
+            peer.start(queue: queue)
+            queue.asyncAfter(deadline: deadline) { updates.finish() }
+            var waiting: NWError?
+            for await state in states {
+                if let conflict = TCPConnector.SourcePortConflict(state) { throw conflict }
+                switch state {
+                case .ready:
+                    try Task.checkCancellation()
+                    ready = true
+                    return peer
+                case .waiting(let error): waiting = error
+                case .failed(let error): throw error
+                case .cancelled: throw CancellationError()
+                default: break
+                }
+            }
+            try Task.checkCancellation()
+            throw waiting ?? NWError.posix(.ETIMEDOUT)
+        }
+    } catch is TCPConnector.SourcePortConflict {
+        throw NWError.posix(.EADDRINUSE)
+    }
+}
+
 /// Use a different, already listening loopback port as the client's
 /// source. Keep that bind isolated from paths warmed during pairing.
 final class OccupiedSourcePort: Sendable {

@@ -268,6 +268,38 @@ final class ControlListenerTests: LoopbackTestCase {
         XCTAssertEqual(result, Data(body.utf8))
     }
 
+    func testRawPeerResolvesPortConflictsBeforeSubmittingTheRequest() async throws {
+        let queue = DispatchQueue(label: "test.host.raw-peer")
+        let reserved = try ControlListener(queue: queue, identity: nil, verify: { _ in false }) { _, _, _ in
+            XCTFail("Request went to the reserved port")
+            return .init("")
+        }
+        defer { reserved.stop() }
+        let occupied = try await reserved.start()
+        let received = expectation(description: "Exactly one complete request")
+        let listener = try ControlListener(queue: queue, identity: nil, verify: { _ in false }) { path, _, _ in
+            XCTAssertEqual(path, "/serverinfo")
+            received.fulfill()
+            return .init("ok")
+        }
+        defer { listener.stop() }
+        let port = try await listener.start()
+        let destination = try XCTUnwrap(NWEndpoint.Port(rawValue: port))
+        let blocked = OccupiedSourcePort(occupied, always: true)
+        do {
+            let unexpected = try await openLoopbackPeer(port: destination, queue: queue, connector: blocked.connector)
+            unexpected.cancel()
+            XCTFail("Reused an occupied source port")
+        } catch let error as NWError { XCTAssertEqual(error, .posix(.EADDRINUSE)) }
+        XCTAssertEqual(blocked.attempts, 2)
+        let temporary = OccupiedSourcePort(occupied)
+        let peer = try await openLoopbackPeer(port: destination, queue: queue, connector: temporary.connector)
+        defer { peer.cancel() }
+        XCTAssertEqual(temporary.attempts, 2)
+        peer.send(content: Data("GET /serverinfo HTTP/1.0\r\n\r\n".utf8), completion: .idempotent)
+        await fulfillment(of: [received], timeout: 2)
+    }
+
     func testDeferredPINCancelledOnDisconnectTrailingBytesStopAndOversize() async throws {
         enum End: CaseIterable { case disconnect, trailingData, stop, oversized }
         for reason in End.allCases {
@@ -290,9 +322,8 @@ final class ControlListenerTests: LoopbackTestCase {
             }
             defer { listener.stop() }
             let port = try await listener.start()
-            let client = NWConnection(host: .ipv4(.loopback), port: try XCTUnwrap(.init(rawValue: port)), using: .tcp)
+            let client = try await openLoopbackPeer(port: XCTUnwrap(.init(rawValue: port)), queue: queue)
             defer { client.cancel() }
-            client.start(queue: queue)
             let request = "GET /pair?phrase=getservercert HTTP/1.1\r\nHost: localhost\r\n\r\n"
             client.send(content: Data(request.utf8), completion: .idempotent)
             await fulfillment(of: [waiting], timeout: 2)
@@ -319,11 +350,10 @@ final class ControlListenerTests: LoopbackTestCase {
             }
             defer { listener.stop() }
             let port = try await listener.start()
-            let client = NWConnection(host: .ipv4(.loopback), port: try XCTUnwrap(.init(rawValue: port)), using: .tcp)
+            let client = try await openLoopbackPeer(port: XCTUnwrap(.init(rawValue: port)), queue: queue)
             defer { client.cancel() }
             let closed = expectation(description: "Incomplete request cancelled")
             let sent = expectation(description: "Sent part of the request")
-            client.start(queue: queue)
             client.send(content: Data("GET /pair HTTP/1.1\r\n".utf8), completion: .contentProcessed { error in
                 XCTAssertNil(error)
                 sent.fulfill()

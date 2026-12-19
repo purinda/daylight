@@ -265,11 +265,10 @@ final class RTSPTests: XCTestCase {
                 }) { _ in XCTFail("Unexpected PLAY") }
             })
         }
-        func exchange(_ frame: Data, reply: UInt8? = nil) async {
-            let client = NWConnection(host: .ipv4(.loopback), port: service, using: .tcp)
+        func exchange(_ frame: Data, reply: UInt8? = nil) async throws {
+            let client = try await openLoopbackPeer(port: service, queue: queue)
             defer { client.cancel() }
             let done = expectation(description: "RTSP exchange ended")
-            client.start(queue: queue)
             client.send(content: frame, completion: .idempotent)
             client.receive(minimumIncompleteLength: 8192, maximumLength: 8192) { data, _, end, error in
                 defer { done.fulfill() }
@@ -320,10 +319,9 @@ final class RTSPTests: XCTestCase {
 
         for active in [true, false] {
             if !active { queue.sync { listener.reset(); undelivered() } }
-            let client = NWConnection(host: .ipv4(.loopback), port: service, using: .tcp)
+            let client = try await openLoopbackPeer(port: service, queue: queue)
             defer { client.cancel() }
             let done = expectation(description: "RTSP request completed")
-            client.start(queue: queue)
             let frame = try request(launch, active ? 1 : 2,
                                     active ? "OPTIONS rtsp://0.0.0.0:\(port)" : "DESCRIBE rtsp://0.0.0.0:\(port)",
                                     headers: active ? [] : ["Accept: application/sdp"])

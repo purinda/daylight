@@ -1476,3 +1476,19 @@ The loopback test cancelled once before opening a socket and then
 used that untouched invitation. Cancelling again with the grant pending
 left the one-time approval spent, kept sharing closed and preserved
 recorded input on the desktop. All 24 focused tests passed per build.
+
+## 05:47 AEDT · Observe the raw control test sockets
+
+The first full debug pass timed out on four assertions in two control
+tests. Neither the deferred PIN nor the incomplete request produced
+the expected callbacks. Both fixtures queued bytes without observing
+connection setup, so the error code was unavailable. A source port
+collision is plausible but unconfirmed.
+
+The partial HTTP and RTSP fixtures now wait for a ready loopback
+connection and report setup errors. They use the production connector
+to replace one occupied source port before sending any bytes. Their
+request deadlines and cancellation assertions are unchanged. Forced
+temporary and persistent collisions verified one delivered request
+and the original address-in-use error respectively. All 23 related
+tests passed in debug and release. Repeating the full checks.
