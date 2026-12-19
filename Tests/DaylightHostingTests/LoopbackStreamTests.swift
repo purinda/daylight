@@ -305,7 +305,12 @@ final class LoopbackStreamTests: LoopbackTestCase {
             let decoder = VideoDecoder()
             try await receivePictures(launch, from: host, stream: LoopbackVideoClock.stream(),
                                       decoder: decoder, allowHEVC: codec == .hevc, expectedCodec: codec) {
+                try await LoopbackAudio.beginMeasurement()
                 try await source.measure(decoder, duration: extended ? .seconds(30) : .milliseconds(600))
+                let sound = LoopbackAudio.timing
+                let shortfall = try XCTUnwrap(sound.shortfallMS)
+                print("Audio \(width)x\(height) blocks=\(sound.blocks) shortfallMS=\(String(format: "%.2f", shortfall)) " +
+                      "longestGapMS=\(String(format: "%.2f", sound.longestGap / .milliseconds(1)))")
                 let clock = LoopbackVideoClock.timing
                 let difference = try XCTUnwrap(clock.elapsedDifferenceMS)
                 let firstSubmit = try XCTUnwrap(clock.firstSubmitMS)

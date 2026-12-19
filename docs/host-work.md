@@ -1097,3 +1097,24 @@ checks. Sixteen fresh release processes each streamed both resolutions.
 None of those 32 streams requested a refresh or showed a frame number gap
 or a non-advancing timestamp. This covers the shared Daylight decoder on
 loopback. The existing Linux Sunshine endpoint has not been exercised.
+
+## 04:08 AEDT · Preserve audio when media polls run late
+
+The real client discarded an initial window of audio for resynchronisation,
+so the first measurement sometimes ended before two reads. The fixture
+now waits for decoded samples and measures delivery through the client’s
+memory-only stereo decoder. A controlled series of 24 short video delays
+left 454 ms of audio missing over roughly two seconds. Even unmodified
+4K H.264 motion fell 413 ms short during a brief release sample.
+
+Dispatch combined timer events while the queue was busy. Polling once
+per callback sent only one Opus packet. Processing up to 20 ms of elapsed
+packets per poll still left 51 ms missing in the controlled case. The
+final cap uses the client's 30 ms playback headroom. The host seals each
+packet separately and preserves parity boundaries.
+
+All 13 focused tests passed in debug and release. Four additional release
+runs with 24 injected delays each stayed within 50 ms. The 4K H.264
+sample was within 8 ms, although the longest gap between 10 ms reads
+was still 19.61 ms. Next isolate slow video preparation from the audio
+and input clock, then repeat the measurements.

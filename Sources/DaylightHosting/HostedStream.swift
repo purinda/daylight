@@ -129,7 +129,7 @@ final class HostedStream: @unchecked Sendable {
         network.schedule(deadline: .now(), repeating: .milliseconds(audioMs), leeway: .microseconds(200))
         let width = launch.width, height = launch.height, fps = launch.fps
         network.setEventHandler { [weak self] in
-            self?.poll(audioMs: audioMs, width: width, height: height, fps: fps)
+            self?.poll(width: width, height: height, fps: fps)
         }
         pump = network
         network.resume()
@@ -164,7 +164,7 @@ final class HostedStream: @unchecked Sendable {
         } catch { finish() }
     }
 
-    private func poll(audioMs: Int, width: Int, height: Int, fps: Int) {
+    private func poll(width: Int, height: Int, fps: Int) {
         guard let sockets, let cipher else { return }
         let now = DispatchTime.now()
         guard now < controlDeadline else { return finish() }
@@ -198,24 +198,26 @@ final class HostedStream: @unchecked Sendable {
         }
         guard authenticated, dl_media_ready(sockets, false), dl_media_ready(sockets, true) else { return }
         if source == nil { return startSource(width: width, height: height, fps: fps) }
-        guard sourceReady, let audio, let audioRecovery else { return }
+        guard sourceReady, let pump, let audio, let audioRecovery else { return }
         do {
-            let packet = try audio.packet(from: source)
-            let data = try cipher.audio(packet, sequence: audioSequence, timestamp: audioTimestamp)
-            let capacity = audioParity.count
-            let size = data.withUnsafeBytes {
-                Int(dl_audio_recovery_push(audioRecovery, $0.bindMemory(to: UInt8.self).baseAddress,
-                                           $0.count, &audioParity, capacity))
+            for _ in 0..<audio.packetsDue(elapsedTicks: pump.data) {
+                let packet = try audio.packet(from: source)
+                let data = try cipher.audio(packet, sequence: audioSequence, timestamp: audioTimestamp)
+                let capacity = audioParity.count
+                let size = data.withUnsafeBytes {
+                    Int(dl_audio_recovery_push(audioRecovery, $0.bindMemory(to: UInt8.self).baseAddress,
+                                               $0.count, &audioParity, capacity))
+                }
+                guard (0...capacity / 2).contains(size) else { throw Failure.codec }
+                desktop.sendAudio(sockets, data)
+                if size > 0 {
+                    desktop.sendAudio(sockets, Data(audioParity[..<size]))
+                    desktop.sendAudio(sockets, Data(audioParity[size..<(2 * size)]))
+                }
+                audioSequence &+= 1
+                // GameStream measures these RTP timestamps in milliseconds.
+                audioTimestamp &+= UInt32(audio.durationMs)
             }
-            guard (0...capacity / 2).contains(size) else { throw Failure.codec }
-            desktop.sendAudio(sockets, data)
-            if size > 0 {
-                desktop.sendAudio(sockets, Data(audioParity[..<size]))
-                desktop.sendAudio(sockets, Data(audioParity[size..<(2 * size)]))
-            }
-            audioSequence &+= 1
-            // GameStream measures these RTP timestamps in milliseconds.
-            audioTimestamp &+= UInt32(audioMs)
         } catch { finish() }
     }
 

@@ -14,6 +14,18 @@ final class HostAudioEncoderTests: XCTestCase {
         func stop() {}
     }
 
+    func testCoalescedPollsCatchUpByAtMostThirtyMilliseconds() throws {
+        for duration in [5, 10] {
+            let encoder = try HostAudioEncoder(durationMs: duration)
+            let limit = UInt(30 / duration)
+            XCTAssertEqual(encoder.packetsDue(elapsedTicks: 0), 0)
+            XCTAssertEqual(encoder.packetsDue(elapsedTicks: 1), 1)
+            XCTAssertEqual(encoder.packetsDue(elapsedTicks: 2), 2)
+            XCTAssertEqual(encoder.packetsDue(elapsedTicks: limit), limit)
+            XCTAssertEqual(encoder.packetsDue(elapsedTicks: .max), limit)
+        }
+    }
+
     func testNegotiatedDurationsAndStereoChannelsRoundTripThroughClient() throws {
         for duration in [5, 10] {
             let encoder = try HostAudioEncoder(durationMs: duration)

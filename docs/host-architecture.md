@@ -343,6 +343,19 @@ silence. The Opus encoder uses 48 kHz stereo and 192 kbps constant bitrate
 for fixed-size 5 or 10 ms packets. The GameStream timestamp advances in
 milliseconds. The host sends silence without an audio grant.
 
+A delayed media poll can cover several audio intervals. The host encodes
+each elapsed interval up to 30 ms per poll, the spare capacity allowed
+before the client playback queue trims old audio. The limit is six 5 ms
+packets or three 10 ms packets. Every packet retains its own sequence,
+timestamp, encryption and parity position. A longer pause can still cause
+audible loss. The host never tries to replay an unlimited backlog.
+
+Motion tests also time stereo delivery in memory after the client’s
+initial audio resynchronisation. They compare elapsed time between full
+480-frame reads with the amount of decoded audio and record the longest
+gap. This measures the arrival of decoded samples. The physical output
+device and its render clock are outside the test.
+
 ### Audio packet loss
 
 The [Rust audio packetizer](../Rust/daylight-host/src/audio.rs) groups

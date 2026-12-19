@@ -84,13 +84,52 @@ enum LoopbackVideoClock {
                 }
                 return result
             }
-            return LiStartConnection(server, config, listener, video, audio, context, flags, audioContext, audioFlags)
+            return LoopbackAudio.driver().start(server, config, listener, video, audio,
+                                                context, flags, audioContext, audioFlags)
         }
         return StreamSession(driver: driver)
     }
 }
 
 extension LoopbackStreamTests {
+    func testShortVideoDelaysDoNotAccumulateMissingAudio() async throws {
+        let (host, run, endpoint, client, der) = try await pairedHost()
+        defer { host.stop() }
+        let delayed = OSAllocatedUnfairLock<Set<UInt32>?>(initialState: nil)
+        var desktop = HostDesktop.synthetic
+        let send = desktop.sendVideo
+        desktop.sendVideo = { sockets, bytes, frame in
+            // Briefly hold the media queue once per fourth picture.
+            if frame.isMultiple(of: 4), delayed.withLock({ frames in
+                guard let count = frames?.count, count < 24 else { return false }
+                return frames?.insert(frame).inserted == true
+            }) {
+                Thread.sleep(forTimeInterval: 0.017)
+            }
+            return send(sockets, bytes, frame)
+        }
+        try run.authorize(der, desktop, [])
+        let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                                    height: 720, fps: 60, bitrateKbps: 15_000)
+        let decoder = VideoDecoder()
+        try await receivePictures(launch, from: host, stream: LoopbackAudio.stream(), decoder: decoder) {
+            try await LoopbackAudio.beginMeasurement()
+            let target = try XCTUnwrap(decoder.latest?.number) + 120
+            delayed.withLock { $0 = [] }
+            let deadline = ContinuousClock.now + .seconds(5)
+            while (decoder.latest?.number ?? 0) < target, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(decoder.latest?.number), target)
+            XCTAssertEqual(delayed.withLock { $0?.count }, 24)
+            let timing = LoopbackAudio.timing
+            XCTAssertGreaterThan(timing.blocks, 100)
+            XCTAssertLessThan(abs(try XCTUnwrap(timing.shortfallMS)), 50)
+            XCTAssertEqual(host.status, .inSession)
+        }
+        try await expectDisconnect(host)
+    }
+
     func testClientDecoderCanRequestAFreshKeyframeAndResumePlayback() async throws {
         let (host, run, endpoint, client, der) = try await pairedHost()
         defer { host.stop() }

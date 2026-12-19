@@ -8,19 +8,54 @@ import os
 /// Replace only the audio device on the real client connection. The core
 /// allows one stream and its decode callback has no context argument.
 enum LoopbackAudio {
+    /// Time full 480-frame reads on the production stereo decoder. This
+    /// measures delivered samples, independently of video or a sound device.
+    struct Timing {
+        private var first: ContinuousClock.Instant?
+        private var last: ContinuousClock.Instant?
+        private(set) var blocks = 0
+        private(set) var longestGap: Duration = .zero
+
+        mutating func record() {
+            let now = ContinuousClock.now
+            if let last { longestGap = max(longestGap, now - last) }
+            else { first = now }
+            last = now
+            blocks += 1
+        }
+
+        var shortfallMS: Double? {
+            guard let first, let last, blocks > 1 else { return nil }
+            return (last - first) / .milliseconds(1) - Double(blocks - 1) * 10
+        }
+    }
+
     private struct State {
         // The decoder and samples are always accessed under the same lock.
         var decoder: OpaquePointer?
         var packetFrames = 0
         var pending = 0
-        var blocks = 0
+        var timing = Timing()
         var latest = [Int16](repeating: 0, count: 960)
     }
 
     private static let state = OSAllocatedUnfairLock(uncheckedState: State())
     static var isActive: Bool { state.withLock { $0.decoder != nil } }
+    static var timing: Timing { state.withLock { $0.timing } }
+    static func beginMeasurement() async throws {
+        // The core discards an initial packet window for audio resync.
+        // Measure only after it has started delivering decoded samples.
+        let deadline = ContinuousClock.now + .seconds(4)
+        while timing.blocks < 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        _ = try XCTUnwrap(timing.shortfallMS, "No decoded audio after startup")
+        state.withLock { $0.timing = Timing() }
+    }
 
-    static func stream() -> StreamSession {
+    static func stream() -> StreamSession { StreamSession(driver: driver()) }
+
+    static func driver() -> StreamDriver {
         var driver = StreamDriver()
         driver.start = { server, config, listener, video, _, context, flags, _, _ in
             var audio = AUDIO_RENDERER_CALLBACKS()
@@ -49,12 +84,12 @@ enum LoopbackAudio {
                     current.pending += current.packetFrames
                     guard current.pending >= 480 else { return }
                     current.pending = 0
-                    if DLPlaybackRead(decoder, &current.latest, 480) == 480 { current.blocks += 1 }
+                    if DLPlaybackRead(decoder, &current.latest, 480) == 480 { current.timing.record() }
                 }
             }
             return LiStartConnection(server, config, listener, video, &audio, context, flags, nil, 0)
         }
-        return StreamSession(driver: driver)
+        return driver
     }
 
     static func checkStereo(_ capture: DisplayCapture) async throws {
@@ -84,14 +119,14 @@ enum LoopbackAudio {
                                     file: StaticString = #filePath, line: UInt = #line) async throws {
         let deadline = ContinuousClock.now + .seconds(3)
         var nextFeed = ContinuousClock.now
-        var last = state.withLock { $0.blocks }
+        var last = timing.blocks
         var consecutive = 0
         while ContinuousClock.now < deadline {
             if ContinuousClock.now >= nextFeed {
                 feeding()
                 nextFeed = .now + .milliseconds(30)
             }
-            let (number, samples) = state.withLock { ($0.blocks, $0.latest) }
+            let (number, samples) = state.withLock { ($0.timing.blocks, $0.latest) }
             if number != last {
                 consecutive = matches(samples) ? consecutive + 1 : 0
                 if consecutive == 5 { return }
