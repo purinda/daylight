@@ -68,6 +68,7 @@ service starts as part of this milestone.
 - [x] Pause real staging writes and final flush during a live transfer. Verify clipboard, input, video and the opposite transfer continue before releasing the disk worker.
 - [x] Revoke the active controller during a blocked reservation and a final flush. Verify input is released before storage resumes and no late file is published.
 - [x] Cancel a blocked reservation, write or flush and offer a replacement to the same destination. Check both clipboard directions and the opposite file transfer while the original worker waits.
+- [x] Resume a desktop during blocked final file flushes on both peers. Select the same destinations again and check that old workers cannot overwrite or recreate either file.
 - [x] Check clipboard, simultaneous file transfers and recorded input while the real client decodes audio and moving 4K H.264 and HEVC on loopback.
 - [x] Revoke a controller while both peers write files. Verify cleanup, input release, removal of trust and rejection of stale clipboard actions.
 - [x] Drop the sharing connection or stop sharing locally during simultaneous transfers. Retire the handle, reject another ticket and verify video, input and trust continue.

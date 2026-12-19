@@ -1345,3 +1345,18 @@ playback, the controller still sent input and both peers exchanged
 clipboard text and files. Listener checks cover an oversized reply and
 concurrent shutdown with two writes and a PIN decision outstanding.
 All 40 related tests passed in debug and release.
+
+## 05:11 AEDT · Resuming during two final file flushes
+
+Held both storage workers with a 512 KiB plus one byte file incoming
+at each end of the live desktop. The same controller resumed on a fresh
+approval and selected both destinations again. The new transfers reached
+their receipts before either old flush returned. Moving one new file
+inside the fixture left a vacant path where stale publication would
+have been visible. Both staging entries disappeared, neither new file
+changed and the vacant path stayed empty. Recorded input and private
+Unicode clipboard transfers worked across the transition. Eight focused
+tests passed per configuration.
+
+The next gap is an authenticated RTSP negotiation that cannot finish.
+Check known reply failures separately from untrusted or stale traffic.

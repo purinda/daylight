@@ -618,6 +618,12 @@ receiver signals local cancellation after its worker finishes cleanup.
 The final grant check and atomic publication still run together on the
 control queue.
 
+A [live resume](../Tests/DaylightHostingTests/ResumeSharingTests.swift)
+can start fresh transfers while the old storage workers finish. The
+receiver must select each destination again. Even when both peers pick
+the same paths, an old flush cannot replace a new file or recreate a
+file that the user has since moved.
+
 ## Verification boundaries
 
 Use deterministic Rust tests with synthetic identities, text and file
