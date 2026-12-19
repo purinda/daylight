@@ -7,7 +7,10 @@
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 compile_error!("Daylight hosting requires an Apple silicon Mac");
 
+pub mod clipboard;
+pub mod files;
 mod sharing;
+pub mod wire;
 pub use sharing::{Directions, Permissions, Sharing};
 
 use std::sync::Arc;

@@ -117,3 +117,33 @@ client parsers and app shutdown. Use loopback fixtures before opening a
 LAN listener. Require separate real-device runs for pairing, capture,
 latency, input release, pasteboard and filesystem permissions. Keep all
 diagnostics free of keys, PINs, text, names, paths and file contents.
+
+## Sharing protocol v1
+
+The initial limits are 32 KiB of plain text, a 255-byte UTF-8 display name,
+8 GiB per file and 64 KiB per chunk. Each endpoint can have one outgoing
+and one incoming file. These are protocol limits, never an automatic disk
+reservation. A receiver may decline a smaller offer.
+
+Each frame begins with version `1` and a kind (one byte each), followed by
+a four-byte tail length and an eight-byte nonzero ID. Integers are unsigned
+and big-endian. The length excludes the 14-byte header. A file ID belongs
+to its sender and increases for each offer. Clipboard sequences start at
+one per sender and must be contiguous. The [codec](../Rust/daylight-host/src/wire.rs)
+enforces the kind-specific length before reading the tail.
+
+| Kind | ID | Tail |
+| --- | --- | --- |
+| 1 | Clipboard sequence | Nonempty UTF-8 without NUL |
+| 2 | New file | Eight-byte file size and display name |
+| 3 or 4 | Offered file | Empty for accept or decline |
+| 5 | Accepted file | Eight-byte offset and nonempty chunk |
+| 6 | Streamed file | 32-byte SHA-256 of the exact advertised contents |
+| 7 | Verified file | Empty acknowledgement after local publication |
+| 8 or 9 | Active file | Empty cancellation by sender or receiver |
+
+The protocol state machines operate on synthetic peers in tests. They do
+not authenticate network traffic. Transport code must associate every
+read, queued write and completion with the original session handle, apply
+backpressure and close the channel on framing errors. Narrowing one grant
+discards only work in that direction. Restoring access requires a new session.

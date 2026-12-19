@@ -13,9 +13,9 @@ host stays disabled in the app until the network, permission and UX gates pass.
 
 ## 2. Bidirectional sharing core
 
-- [ ] Round-trip bounded UTF-8 clipboard messages in both directions and reject echoes or replay.
-- [ ] Offer, accept, decline, cancel and verify bounded streamed files in both directions.
-- [ ] Test the versioned message format, malformed input and session teardown with transfers in flight.
+- [x] Round-trip bounded UTF-8 clipboard messages in both directions and reject echoes or replay.
+- [x] Offer, accept, decline, cancel and verify bounded streamed files in both directions.
+- [x] Test the versioned message format, malformed input and session teardown with transfers in flight.
 
 ## 3. Embedded integration and client compatibility
 
