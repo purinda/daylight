@@ -294,7 +294,9 @@ final class LoopbackStreamTests: LoopbackTestCase {
         let (host, run, endpoint, client, der) = try await pairedHost(allowHEVC: codec == .hevc)
         defer { host.stop() }
         let extended = ProcessInfo.processInfo.environment["DAYLIGHT_HOST_VIDEO_LOAD_TEST"] == "1"
-        for (width, height, bitrate) in [(2560, 1440, 35_000), (3840, 2160, 60_000)] {
+        var modes = [(2560, 1440, 35_000), (3840, 2160, 60_000)]
+        if ProcessInfo.processInfo.environment["DAYLIGHT_HOST_4K_FIRST"] == "1" { modes.reverse() }
+        for (width, height, bitrate) in modes {
             let source = try MotionFixture(width: width, height: height)
             let desktop = HostDesktop { _, _, _, _ in source }
             try run.authorize(der, desktop, [])

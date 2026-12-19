@@ -1075,3 +1075,25 @@ warmup. Keep the bound of three pending frames and check both codecs
 before changing any scheduling. Also measure audio delivery while the
 media queue is busy, particularly at 4K H.264. Preserve the isolated
 loopback setup and leave installed Daylight and permissions unchanged.
+
+## 04:03 AEDT · Bound cold decoder backpressure
+
+Repeated fresh release launches with 1440p and 4K first, in both codecs.
+All eight processes requested a keyframe at picture four on the first
+stream only. A temporary local probe showed three outstanding client
+decodes, no completed surface and no decode error in all eight cases.
+The client was resetting a healthy decoder while it was warming up.
+
+Waiting only for the first completion shifted some rejections to picture
+five. The final policy starts one 16 ms budget with the first submission
+after configuration and ends it early if the queue drains. No wait is
+added while capacity is available. Errors, expired waits and steady
+overload still request a keyframe. The decoder never admits a fourth
+picture. The temporary tracing was removed.
+
+Thirteen focused tests passed in debug and release, including deadline,
+stale callback, failed completion, steady overload and explicit recovery
+checks. Sixteen fresh release processes each streamed both resolutions.
+None of those 32 streams requested a refresh or showed a frame number gap
+or a non-advancing timestamp. This covers the shared Daylight decoder on
+loopback. The existing Linux Sunshine endpoint has not been exercised.

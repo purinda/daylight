@@ -226,6 +226,14 @@ decoder submission and identifies a refresh request and the next accepted
 keyframe. A test rejects one compressed picture after playback starts
 and checks that decoding resumes over the same connection.
 
+The Daylight decoder allows three pending pictures. During a cold start,
+the first batch shares a 16 ms deadline starting with the first submission
+to VideoToolbox after configuration. If all three slots are occupied,
+only the decoder thread can wait for a completion until this deadline.
+The wait ends permanently for this configuration when the queue drains
+or the deadline passes. Decode errors and sustained overload still request
+a keyframe. The network and display threads never wait on that gate.
+
 ### Measuring moving pictures
 
 The [motion fixture](../Tests/DaylightHostingTests/MotionFixture.swift)
@@ -246,6 +254,11 @@ DAYLIGHT_HOST_VIDEO_LOAD_TEST=1 swift test -c release \
   --scratch-path .build/daylight-host-swift \
   --filter 'LoopbackStreamTests/test(HEVC)?MotionThroughEncryptedDesktopStream'
 ```
+
+To compare cold starts, run each codec in a fresh test process and repeat
+with `DAYLIGHT_HOST_4K_FIRST=1` to reverse the resolution order. The first
+submission includes setting up the client decoder. Subsequent streams
+share the same process and can have lower setup costs.
 
 The extended run stops on serious thermal pressure or a stalled stream.
 These measurements cover low-complexity motion on one Mac. Qualification

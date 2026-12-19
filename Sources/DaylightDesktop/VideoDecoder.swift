@@ -12,17 +12,60 @@ struct DecodedFrame: @unchecked Sendable {
     }
 }
 
+/// State of one VideoToolbox configuration, protected by the output lock.
+struct DecoderOutput {
+    enum Admission {
+        case accepted, rejected
+        case awaitingCapacity(DispatchSemaphore, DispatchTime)
+    }
+
+    private let firstNumber: UInt64
+    private var pending = 0
+    private var startupDeadline: DispatchTime?
+    private var waiter: DispatchSemaphore?
+    private(set) var failed = false
+    private(set) var latest: DecodedFrame?
+
+    init(firstNumber: UInt64 = 1) { self.firstNumber = firstNumber }
+
+    mutating func reserve(now: @autoclosure () -> DispatchTime = .now()) -> Admission {
+        guard !failed else { return .rejected }
+        // A cold configuration can leave several pictures in the client
+        // queue. Give the first batch a single 60 Hz interval to drain.
+        if pending == 0, latest == nil { startupDeadline = now() + .milliseconds(16) }
+        if pending < 3 {
+            pending += 1
+            return .accepted
+        }
+        guard waiter == nil, let deadline = startupDeadline, now() < deadline else { return .rejected }
+        let ready = DispatchSemaphore(value: 0)
+        waiter = ready
+        return .awaitingCapacity(ready, deadline)
+    }
+
+    mutating func complete(_ number: UInt64, pixels: CVPixelBuffer?) {
+        guard number >= firstNumber else { return }
+        pending -= 1
+        if pending == 0 { startupDeadline = nil }
+        defer {
+            waiter?.signal()
+            waiter = nil
+        }
+        guard let pixels else {
+            failed = true
+            return
+        }
+        // A slow display only ever sees the newest complete picture.
+        if !failed, number > (latest?.number ?? 0) {
+            latest = DecodedFrame(number: number, pixels: pixels)
+        }
+    }
+}
+
 /// VideoToolbox may call back inline or on another thread. Never hold the
 /// output lock across a VT call or ask a VT callback to take the submit lock.
 final class VideoDecoder: @unchecked Sendable {
-    private struct Output {
-        var firstNumber: UInt64 = 1
-        var pending = 0
-        var failed = false
-        var latest: DecodedFrame?
-    }
-
-    private let output = OSAllocatedUnfairLock(initialState: Output())
+    private let output = OSAllocatedUnfairLock(initialState: DecoderOutput())
     private let submitLock = NSLock()
     private var stopped = false
     private var number: UInt64 = 0
@@ -79,29 +122,21 @@ final class VideoDecoder: @unchecked Sendable {
                                                 numSamples: 1, sampleTimings: [],
                                                 sampleSizes: [unit.block.dataLength]) else { return false }
 
-        let accepted = output.withLock { state in
-            guard !state.failed, state.pending < 3 else { return false }
-            state.pending += 1
-            return true
+        switch output.withLock({ $0.reserve() }) {
+        case .accepted: break
+        case .rejected: return false
+        case .awaitingCapacity(let ready, let deadline):
+            // Only the decoder thread waits, outside the output lock. A
+            // failure or timeout still requests a new random access frame.
+            guard ready.wait(timeout: deadline) == .success,
+                  case .accepted = output.withLock({ $0.reserve() }) else { return false }
         }
-        guard accepted else { return false }
 
         number += 1
         let status = VTDecompressionSessionDecodeFrame(
             session, sampleBuffer: sample, flags: [._EnableAsynchronousDecompression], infoFlagsOut: nil
         ) { [output, number] status, _, pixels, _, _ in
-            output.withLock { state in
-                guard number >= state.firstNumber else { return }
-                state.pending -= 1
-                guard status == noErr, let pixels else {
-                    state.failed = true
-                    return
-                }
-                // A slow display only ever sees the newest complete picture.
-                if !state.failed, number > (state.latest?.number ?? 0) {
-                    state.latest = DecodedFrame(number: number, pixels: pixels)
-                }
-            }
+            output.withLock { $0.complete(number, pixels: status == noErr ? pixels : nil) }
         }
         return status == noErr && !output.withLock { $0.failed }
     }
@@ -134,7 +169,7 @@ final class VideoDecoder: @unchecked Sendable {
     }
 
     private func invalidate() {
-        output.withLock { $0 = Output(firstNumber: number + 1) }
+        output.withLock { $0 = DecoderOutput(firstNumber: number + 1) }
         if let session { VTDecompressionSessionInvalidate(session) }
         session = nil
         format = nil
