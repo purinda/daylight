@@ -52,6 +52,7 @@ service starts as part of this milestone.
 - [x] Bind each clipboard write to the latest authenticated delivery. Reject replay, superseded decisions and deliveries from a previous stream.
 - [x] Connect file offers to explicit URLs, bounded queues and private staging. Verify no overwrite, source changes, cancellation, receiver acknowledgement and cleanup.
 - [x] Reject delayed file actions from another session, endpoint or direction before touching the selected destination.
+- [x] Time out an unanswered offer in either direction without interrupting clipboard, the other file or the desktop.
 - [x] Inject full-disk and partial-reservation failures. Verify staging cleanup and preservation of other files.
 - [ ] Exercise a stock Moonlight client without extensions.
 - [x] Run two Daylight endpoints under load. Measure input and clipboard latency while transferring a large file in each direction.

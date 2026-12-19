@@ -669,3 +669,35 @@ tests use the same controller startup as video and live sharing tests.
 
 Next isolate an unanswered file offer. The existing timeout closes the
 whole sharing channel and can interrupt clipboard and the opposite file.
+
+## 02:23 AEDT · File timeouts preserve the rest of the session
+
+Reproduced an unanswered offer clearing all four permissions at both
+ends. With the production watchdog running, advancing the injected host
+clock by 61 seconds left neither peer able to share, and no cancellation
+event arrived. I assumed an idle transfer should expire independently
+while the shared TLS channel can still deliver control frames.
+
+The host and client now cancel only the stalled transfer and refresh the
+send deadline when an offer is accepted. A blocked TLS write or failure
+to queue cancellation still closes sharing. In both directions, the newer
+opposite offer survived, clipboard worked both ways, the file arrived
+intact, recorded input still worked and video continued.
+
+Debug and release each passed 393 Swift and 68 Rust tests. The 18 Linux
+tests, formatting, Clippy, strict C checks, diff checks and isolated arm64
+bundle checks passed. Two more release timeout runs passed. Three 4K HEVC
+runs transferred 64 MiB in each direction in 367–368 ms and measured
+36–38 complete samples apiece. Clipboard p95 was 1.78–2.29 ms and recorded
+input p95 was 5.67–5.88 ms. This was private loopback with synthetic media
+and isolated pasteboards and files. No installation or publication.
+
+A further 30 seconds at each HEVC resolution measured 60.00 fps with
+no missing pictures before the decoder and no missed submissions.
+Source-ready to observed decoded frame p50/p95 was 24.21/26.28 ms at
+1440p and 24.20/26.30 ms at 4K. Thermal state remained nominal.
+
+Next exercise source changes between offer and acceptance and a late
+destination collision in the live file exchange. The file adapter tests
+cover these failures individually. Confirm the other direction, clipboard
+and streaming survive and a new offer can complete on the same channel.

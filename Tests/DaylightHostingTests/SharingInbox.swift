@@ -25,8 +25,8 @@ final class SharingInbox {
 
     deinit { reader?.cancel() }
 
-    func take(_ event: SharingEvent) async throws {
-        _ = try await next { $0 == event }
+    func take(_ event: SharingEvent, within timeout: Duration = .seconds(5)) async throws {
+        _ = try await next(within: timeout) { $0 == event }
     }
 
     func takeText(_ expected: String) async throws -> ClipboardDelivery {
@@ -51,13 +51,14 @@ final class SharingInbox {
         return transfer
     }
 
-    private func next(matching matches: @escaping (SharingEvent) -> Bool) async throws -> SharingEvent {
+    private func next(within timeout: Duration = .seconds(5),
+                      matching matches: @escaping (SharingEvent) -> Bool) async throws -> SharingEvent {
         if let index = pending.firstIndex(where: matches) { return pending.remove(at: index) }
         // One consumer per endpoint. Resume it on delivery so measured
         // clipboard latency never includes a polling interval.
         precondition(waiting == nil)
         let timer = Task {
-            try await Task.sleep(for: .seconds(5))
+            try await Task.sleep(for: timeout)
             try Task.checkCancellation()
             let completion = waiting?.completion
             waiting = nil

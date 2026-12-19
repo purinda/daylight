@@ -28,9 +28,13 @@ final class LiveSharingTests: XCTestCase {
         try await exchange(ending: .revocation)
     }
 
+    func testIdleFileOfferExpiresWithoutClosingClipboardOrOppositeTransfer() async throws {
+        try await exchange(ending: .sleep, expireOffers: true)
+    }
+
     private enum Ending { case sleep, interfaceLoss, revocation }
 
-    private func exchange(ending: Ending, codec: HostVideoCodec = .h264) async throws {
+    private func exchange(ending: Ending, codec: HostVideoCodec = .h264, expireOffers: Bool = false) async throws {
         let workspace = NotificationCenter()
         let clock = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
         let host = try XCTUnwrap(EmbeddedHost(workspace: workspace, now: { clock.withLock { $0 } }))
@@ -134,6 +138,13 @@ final class LiveSharingTests: XCTestCase {
         XCTAssertGreaterThan(try XCTUnwrap(decoder.latest?.number), first)
         let a = LoadPeer(session: local, inbox: localInbox, board: isolated)
         let b = LoadPeer(session: remote, inbox: remoteInbox, board: second)
+        if expireOffers {
+            try await checkUnansweredOffers(a, b) { elapsed in
+                clock.withLock { $0 = $0.advanced(by: elapsed) }
+            }
+            XCTAssertEqual(host.status, .inSession)
+            try await recorder.exercise()
+        }
         switch ending {
         case .revocation:
             try await concurrentTransfers(a, b, recorder, decoder) { try run.revoke(der) }
@@ -169,6 +180,43 @@ final class LiveSharingTests: XCTestCase {
             XCTAssertThrowsError(try peer.session.sendClipboard(from: peer.board))
             XCTAssertThrowsError(try peer.session.applyClipboard(delivery, to: peer.board, ifUnchanged: before))
             XCTAssertEqual(peer.board.changeCount, before)
+        }
+    }
+
+    private func checkUnansweredOffers(_ host: LoadPeer, _ client: LoadPeer, advance: (Duration) -> Void) async throws {
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: folder) }
+        let source = folder.appendingPathComponent("item.txt")
+        let data = Data(repeating: 0x32, count: 256 * 1024 + 1)
+        try data.write(to: source)
+        for (index, (first, second)) in [(host, client), (client, host)].enumerated() {
+            let stale = try await first.session.offer(source)
+            let old = try await second.inbox.takeOffer(for: stale, source: source, size: data.count)
+            // Advance only the host's monotonic clock. The newer offer
+            // travels in the opposite direction on the same TLS connection.
+            advance(.seconds(50))
+            let fresh = try await second.session.offer(source)
+            let current = try await first.inbox.takeOffer(for: fresh, source: source, size: data.count)
+            advance(.seconds(11))
+            // The production watchdog checks every five seconds with one
+            // second of leeway. Both peers must receive cancellation.
+            do {
+                defer {
+                    XCTAssertEqual(first.session.permissions, all)
+                    XCTAssertEqual(second.session.permissions, all)
+                }
+                try await first.inbox.take(.cancelled(stale), within: .seconds(8))
+                try await second.inbox.take(.cancelled(old))
+            }
+            _ = try await first.copy(to: second, sequence: index * 2)
+            _ = try await second.copy(to: first, sequence: index * 2 + 1)
+            let target = folder.appendingPathComponent("received-\(index).txt")
+            try await first.session.accept(current, at: target)
+            try await first.inbox.take(.received(current))
+            try await second.inbox.take(.sent(fresh))
+            XCTAssertTrue(try Data(contentsOf: target) == data)
         }
     }
 

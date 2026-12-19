@@ -123,7 +123,7 @@ final class SharingGate {
             do {
                 let engine = try SharingProtocol(host: self.host, fingerprint: Array(SHA256.hash(data: der)),
                                                  local: self.grants, remote: remote)
-                let session = SharingSession(queue: self.queue, pipe: pipe, engine: engine)
+                let session = SharingSession(queue: self.queue, pipe: pipe, engine: engine, now: self.now)
                 self.session = session
                 pipe.send(Data([1, self.grants.rawValue])) { [weak session] ok in
                     if ok { session?.listen() } else { session?.close() }

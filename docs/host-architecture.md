@@ -411,7 +411,11 @@ beside its chosen destination. After verification and flush, it rechecks
 the grant and publishes atomically without overwrite. Unfinished files
 are removed on failure. The receiver never auto-opens an item. It reports
 completion only after committing the file. Directory sync and implicit file
-access are out of scope. A stalled direction times out after 60 seconds.
+access are out of scope. The watchdog checks every five seconds. After
+60 seconds without progress it cancels the affected transfer, including
+an unanswered offer. A newer transfer going the other way and clipboard
+remain available. If a TLS write itself stalls or cancellation cannot be
+sent, the sharing channel closes. The desktop continues independently.
 
 ## Verification boundaries
 

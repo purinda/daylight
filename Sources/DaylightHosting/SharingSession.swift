@@ -62,15 +62,22 @@ final class SharingSession: @unchecked Sendable {
         var destination: SharedFileDestination?
     }
     private var reservation: Reservation?
-    private var sendProgress = ContinuousClock.now
-    private var receiveProgress = ContinuousClock.now
-    private var writeProgress = ContinuousClock.now
+    private let now: HostRuntime.Clock
+    private var sendProgress: ContinuousClock.Instant
+    private var receiveProgress: ContinuousClock.Instant
+    private var writeProgress: ContinuousClock.Instant
     private var watchdog: DispatchSourceTimer?
 
-    init(queue: DispatchQueue, pipe: SharingPipe, engine: SharingProtocol) {
+    init(queue: DispatchQueue, pipe: SharingPipe, engine: SharingProtocol,
+         now: @escaping HostRuntime.Clock = { .now }) {
         self.queue = queue
         self.pipe = pipe
         self.engine = engine
+        self.now = now
+        let start = now()
+        sendProgress = start
+        receiveProgress = start
+        writeProgress = start
         (events, sink) = AsyncStream.makeStream(bufferingPolicy: .bufferingOldest(32))
     }
 
@@ -117,18 +124,30 @@ final class SharingSession: @unchecked Sendable {
         guard active else { return }
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 5, repeating: .seconds(5), leeway: .seconds(1))
-        timer.setEventHandler { [weak self] in
-            guard let self else { return }
-            let now = ContinuousClock.now
-            if (self.sending != nil && self.sendProgress.duration(to: now) > .seconds(60)) ||
-                (self.receiving != nil && self.receiveProgress.duration(to: now) > .seconds(60)) ||
-                (self.writing && self.writeProgress.duration(to: now) > .seconds(60)) {
-                self.close()
-            }
-        }
+        timer.setEventHandler { [weak self] in self?.checkProgress() }
         watchdog = timer
         timer.resume()
         readNext()
+    }
+
+    private func checkProgress() {
+        guard active else { return }
+        let instant = now()
+        let limit = Duration.seconds(60)
+        // A blocked TLS write prevents even cancellation from reaching
+        // the peer. Otherwise cancel only the stalled transfer.
+        if writing, writeProgress.duration(to: instant) >= limit { return close() }
+        do {
+            if let sending, sendProgress.duration(to: instant) >= limit {
+                try abort(sending.id, sending: true)
+            }
+            if let receiving, receiveProgress.duration(to: instant) >= limit {
+                try abort(receiving.id, sending: false)
+            }
+        } catch {
+            // The peers cannot safely continue with differing file state.
+            close()
+        }
     }
 
     @MainActor
@@ -205,7 +224,7 @@ final class SharingSession: @unchecked Sendable {
                 _ = try send(.accept, id: id)
                 receiving?.destination = io.sync { slot.destination }
                 reservation = nil
-                receiveProgress = .now
+                receiveProgress = now()
             }
         } catch {
             queue.sync {
@@ -251,7 +270,7 @@ final class SharingSession: @unchecked Sendable {
         guard pending.count < 8 else { throw SharingFailure.busy }
         let frame = try engine.apply(action, id: id, value: value, data: data)
         pending.append((frame.data, then))
-        if [.offer, .chunk, .finish].contains(action) { sendProgress = .now }
+        if [.offer, .chunk, .finish].contains(action) { sendProgress = now() }
         writeNext()
         return frame
     }
@@ -260,7 +279,7 @@ final class SharingSession: @unchecked Sendable {
         guard active, !writing, !pending.isEmpty else { return }
         let (data, next) = pending.removeFirst()
         writing = true
-        writeProgress = .now
+        writeProgress = now()
         pipe.send(data) { [weak self] success in
             guard let self, self.active else { return }
             guard success else { return self.close() }
@@ -290,11 +309,12 @@ final class SharingSession: @unchecked Sendable {
             pendingClipboard = delivery
             publish(.text(delivery))
         case .offer:
-            receiveProgress = .now
+            receiveProgress = now()
             receiving = (id, event.value, nil)
             publish(.offered(id: transfer(id, .incoming), name: String(decoding: event.data, as: UTF8.self),
                              size: event.value))
         case .accept:
+            sendProgress = now()
             readSource(id: id)
         case .decline:
             sending = nil
@@ -312,7 +332,7 @@ final class SharingSession: @unchecked Sendable {
             cancelled(id, sending: event.kind == .cancelReceiver)
         case .progress:
             guard sending?.id == id else { throw SharingFailure.malformed }
-            sendProgress = .now
+            sendProgress = now()
             if sending?.waitingForPeer == true {
                 sending?.waitingForPeer = false
                 if sending?.chunkPending == false { readSource(id: id) }
@@ -359,7 +379,7 @@ final class SharingSession: @unchecked Sendable {
                 defer { self.readNext() }
                 guard self.receiving?.destination === destination else { return }
                 do {
-                    self.receiveProgress = .now
+                    self.receiveProgress = self.now()
                     try result.get()
                     if event.kind == .finish {
                         // Rust verified the digest. Revalidate the live grant
