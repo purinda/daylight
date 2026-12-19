@@ -26,18 +26,38 @@ extension StreamSession: StreamControl {}
 struct PreparedStream: Sendable {
     typealias Video = @Sendable (Data, CMVideoCodecType) -> Bool
     typealias Termination = @Sendable (Int32) -> Void
+    typealias Invite = @Sendable () async throws -> SharingInvitation
     let control: any StreamControl
+    let invite: Invite?
     let start: @Sendable (@escaping Video, @escaping Termination) throws -> Void
+
+    init(control: any StreamControl, invite: Invite? = nil,
+         start: @escaping @Sendable (@escaping Video, @escaping Termination) throws -> Void) {
+        self.control = control
+        self.invite = invite
+        self.start = start
+    }
 }
 
 extension SunshineSessionClient: HostSessions {
     func prepare(_ computer: SavedComputer, mode: DesktopMode, preferHEVC: Bool) async throws -> PreparedStream {
+        try await prepare(computer, mode: mode, preferHEVC: preferHEVC, makeStream: { StreamSession() })
+    }
+
+    func prepare(_ computer: SavedComputer, mode: DesktopMode, preferHEVC: Bool,
+                 makeStream: @Sendable () -> StreamSession) async throws -> PreparedStream {
         let launch = try await launchDesktop(
             id: computer.id, endpoint: computer.endpoint, width: mode.width, height: mode.height,
             fps: mode.fps, bitrateKbps: mode.bitrateKbps
         )
-        let stream = StreamSession()
-        return PreparedStream(control: stream) { video, terminated in
+        // Keep only the verified request context for a later explicit
+        // invitation. The media URL, input key and IV stay in start.
+        let invite: PreparedStream.Invite?
+        if let request = launch.sharingRequest {
+            invite = { try await self.sharingInvitation(for: request) }
+        } else { invite = nil }
+        let stream = makeStream()
+        return PreparedStream(control: stream, invite: invite) { video, terminated in
             try stream.start(
                 host: launch.host, appVersion: launch.appVersion, gfeVersion: launch.gfeVersion,
                 codecSupport: launch.codecSupport, sessionURL: launch.sessionURL,

@@ -225,6 +225,8 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(model.phase, .playing)
         XCTAssertEqual(model.host, saved)
         XCTAssertNil(model.failure)
+        let invitation = try await model.sharingInvitation()
+        XCTAssertTrue(invitation == nil)
         let modes = await client.modes
         XCTAssertEqual(modes, [DesktopMode(width: 1920, height: 1080, bitrateKbps: 20_000, automaticPercent: 100)])
         model.disconnect()

@@ -59,6 +59,8 @@ final class SessionModel: ObservableObject {
     private let worker = DispatchQueue(label: "app.daylight.stream", qos: .userInitiated)
     private var control: (any StreamControl)?
     private var playingMode: DesktopMode?
+    private var invite: PreparedStream.Invite?
+    private var invitationTask: Task<SharingInvitation, Error>?
     private var powerEvents: AnyCancellable?
     private var statusRequest: UUID?
     private var attempt: UUID?
@@ -207,6 +209,7 @@ final class SessionModel: ObservableObject {
                 surface = view
                 phase = .starting
                 try await start(stream, surface: view, id: id)
+                invite = stream.invite
             } catch {
                 report("Couldn’t connect to Sunshine", error)
                 finish()
@@ -243,6 +246,22 @@ final class SessionModel: ObservableObject {
                 })
             }
         }
+    }
+
+    /// A caller must explicitly request an invitation, then separately
+    /// choose grants. Streaming alone never starts the sharing channel.
+    func sharingInvitation() async throws -> SharingInvitation? {
+        guard phase == .playing, let id = attempt, let invite, invitationTask == nil else { return nil }
+        try Task.checkCancellation()
+        let request = Task { try await invite() }
+        invitationTask = request
+        defer { if attempt == id { invitationTask = nil } }
+        let ticket = try await withTaskCancellationHandler {
+            try await request.value
+        } onCancel: { request.cancel() }
+        try Task.checkCancellation()
+        guard phase == .playing, attempt == id else { throw CancellationError() }
+        return ticket
     }
 
     func captureInput() {
@@ -380,6 +399,7 @@ final class SessionModel: ObservableObject {
             if interrupt { control?.interrupt() }
         case .playing:
             phase = .stopping
+            invitationTask?.cancel()
             releaseInput()
             stopClipboard()
             operation = Task { await stopStream() }
@@ -402,6 +422,9 @@ final class SessionModel: ObservableObject {
                 video.record(control.bitrateAdjustmentPercent, for: host, mode: mode)
             }
         }
+        // The pairing client serializes requests. Drain a cancelled
+        // invitation before making the next connection available.
+        if let invitationTask { _ = await invitationTask.result }
         finish()
     }
 
@@ -418,6 +441,8 @@ final class SessionModel: ObservableObject {
     private func finish() {
         attempt = nil
         playingMode = nil
+        invite = nil
+        invitationTask = nil
         surface?.onReleaseInput = nil
         surface?.onClipboardShortcut = nil
         surface?.onClipboardTextInterrupted = nil

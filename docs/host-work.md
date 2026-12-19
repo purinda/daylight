@@ -1727,3 +1727,26 @@ termination and lost sharing permissions.
 These are delegate checks inside XCTest. The installed app was untouched.
 A signed app exit on a real network is still pending. Next run all checks
 with the new socket and Metal color tests included.
+
+## 07:43 AEDT · Keep invitations available after app startup
+
+At `6fbf141`, 484 Swift tests including 217 host tests and 68 Rust tests
+passed in each configuration. Rust formatting, Clippy, strict C11, 18
+Linux helper tests and local arm64 app checks passed.
+
+The lower-level stream tests kept the verified Daylight request, but the
+Mac app discarded it when preparing the desktop. The session model now
+retains the ability to request a ticket for that launch until disconnect.
+It cancels outstanding requests and rejects stale results. No sharing
+starts automatically. The existing Sunshine clipboard path is unchanged.
+
+The new offscreen tests pair once through the app and reconnect from
+1440p H.264 to 4K HEVC. They check decoded frames, audio, recorded input,
+two-way Unicode copies and files, disconnect and revocation. Holding a
+real ticket reply exercised duplicate requests, cancellation and retry
+on the same desktop and after reconnect. All 37 focused tests passed
+in each build and 15 separate release runs passed.
+
+The fixture makes grant decisions and connects the sharing channel.
+Operator controls and live device permissions remain deferred. Next
+run the full checks including the new app tests.

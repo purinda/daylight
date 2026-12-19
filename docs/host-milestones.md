@@ -57,6 +57,7 @@ service starts as part of this milestone.
 
 - [x] Bind an encrypted extension to one verified controller and stream. Test expiry, ticket reuse, wrong identities, protocol confusion and a stream without extensions.
 - [x] Bind ticket requests to one launch. Reject a delayed request after resume or reconnect without displacing the replacement's ticket. Verify two-way clipboard and file exchange on the new stream.
+- [x] Retain the verified invitation request through Mac app startup. Exercise pairing, explicit sharing in both directions, cancellation, disconnect and reconnect through the app's session model with isolated data.
 - [x] Open a sharing port only for an approved ticket. Close it on expiry, replacement or successful binding. Verify failed creation, retry and unexpected listener loss.
 - [x] Withhold host sharing until its grant reply finishes. Test the first queued copy, failed and stalled writes, a delayed completion after resume and one-time approval.
 - [x] Preserve client cancellation while awaiting sharing confirmation. Keep an unsent ticket usable and a bound ticket spent without interrupting desktop input.

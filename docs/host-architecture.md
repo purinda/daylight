@@ -611,6 +611,27 @@ clipboard decisions. The host removes the closed session handle. The
 paired identity, media and input remain active. Getting another ticket
 requires a fresh authorized launch or resume.
 
+### Invitations from the Mac app
+
+The app's `PreparedStream` retains a way to request an invitation only
+when the verified peer supports Daylight sharing. It captures the pairing
+client, host ID, numeric endpoint and launch ID. The stream URL and input
+key material stay in the startup closure. An ordinary Sunshine connection
+does not offer a native invitation.
+
+`SessionModel.sharingInvitation()` accepts one explicit request at a time
+while the desktop is playing. It checks the connection again before
+returning the ticket. Disconnect cancels and drains the request before
+another desktop can start. Cancelling only the request lets the caller
+ask again on the same desktop if the ticket has not been consumed.
+Getting a ticket does not open a sharing connection or grant access.
+The user controls for choosing permissions are still pending.
+
+`ApplicationSessionTests` drives pairing, startup, the invitation and
+shutdown through the Mac app's session model. It uses an offscreen decoder,
+in-memory audio, recorded input, private pasteboards and temporary files.
+The test supplies both peers' decisions and explicitly opens the channel.
+
 ### Reconnecting on the same pairing
 
 The loopback test keeps the host and certificate pair alive. Each cycle
