@@ -279,3 +279,15 @@ Names and public addresses are still unavailable for this extension. The
 private address and redirect tests used scripted in-memory HTTP replies.
 Both builds passed 24 focused client and sharing tests, including two-way
 clipboard and files during actual loopback video playback.
+
+## 00:38 AEDT · Media interface and source restrictions
+
+Audio, video and ENet now require the selected local address and interface
+index. ENet filters source addresses before processing datagrams and
+pins the source port on a successful connection. Audio and video still
+require independent launch probes from the configured peer. The adapter
+rejects missing interfaces, invalid subnet masks and non-unicast peers.
+All active sockets in these checks used lo0. The missing-interface test
+used an invalid index with a loopback address. Nine focused debug and ten
+focused release tests passed, including 4K, deliberate packet loss and
+two-way sharing. The C adapter passed strict compilation checks.

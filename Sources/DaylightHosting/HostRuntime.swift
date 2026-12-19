@@ -256,7 +256,7 @@ final class HostRuntime: @unchecked Sendable {
             // the matching certificate may consume a pending authorization.
             service.authorization = nil
             grants = approved.grants
-            next = try HostedStream(desktop: approved.desktop)
+            next = try HostedStream(desktop: approved.desktop, route: service.network.mediaRoute)
         } else {
             grants = []
         }

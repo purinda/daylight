@@ -1,3 +1,5 @@
+import CDaylightHost
+import Darwin
 import DaylightHosts
 import Network
 
@@ -9,6 +11,10 @@ struct HostNetwork: Sendable {
 
     static let bind: Bind = { _, parameters in try NWListener(using: parameters) }
     let local = DaylightIPv4.loopback
+    var mediaRoute: DLMediaRoute {
+        DLMediaRoute(interface_index: if_nametoindex("lo0"), local_ipv4: local.number,
+                     peer_ipv4: local.number, netmask: 0xff00_0000)
+    }
     private let make: Bind
     private let failed: @Sendable () -> Void
 

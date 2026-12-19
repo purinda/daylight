@@ -32,13 +32,13 @@ final class HostedStream: @unchecked Sendable {
     private var connected: (@Sendable () -> Void)?
     private var end: (@Sendable () -> Void)?
 
-    init(desktop: HostDesktop) throws {
+    init(desktop: HostDesktop, route: DLMediaRoute) throws {
         self.desktop = desktop
         let alphabet = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
         func token() -> String { String((0..<16).map { _ in alphabet.randomElement()! }) }
         let audio = token(), video = token(), control = UInt32.random(in: 1...UInt32.max)
         var ports = DLMediaPorts()
-        guard let sockets = dl_media_create(audio, video, control, &ports) else { throw Failure.sockets }
+        guard let sockets = dl_media_create(route, audio, video, control, &ports) else { throw Failure.sockets }
         self.sockets = sockets
         endpoints = StreamEndpoints(audio: ports.audio, video: ports.video, control: ports.control,
                                     audioPing: audio, videoPing: video, connectData: control)

@@ -19,28 +19,55 @@ struct DLMedia {
     ENetHost *control;
     ENetPeer *peer;
     uint32_t connect_token;
+    in_addr_t peer_ip;
+    in_port_t control_port;
     MediaChannel video;
     MediaChannel audio;
 };
 
-static struct sockaddr_in local_address(void) {
+// A private adapter must never fall back to a public or wildcard bind,
+// including when called directly across the C boundary.
+static bool private_ipv4(uint32_t ip) {
+    return ip >> 24 == 10 || ip >> 20 == 0xac1 || ip >> 16 == 0xc0a8;
+}
+
+bool dl_media_route_valid(DLMediaRoute route) {
+    if (route.interface_index == 0) return false;
+    const uint32_t local = route.local_ipv4, peer = route.peer_ipv4;
+    if (local == INADDR_LOOPBACK) return peer == INADDR_LOOPBACK;
+
+    const uint32_t mask = route.netmask, hosts = ~mask;
+    // A contiguous subnet with at least two usable host addresses.
+    if (!mask || hosts < 3 || (hosts & (hosts + 1)) != 0) return false;
+    return private_ipv4(local) && private_ipv4(peer) && local != peer &&
+           (local & mask) == (peer & mask) &&
+           (local & hosts) != 0 && (local & hosts) != hosts &&
+           (peer & hosts) != 0 && (peer & hosts) != hosts;
+}
+
+static bool pin_interface(int fd, DLMediaRoute route) {
+    return setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &route.interface_index, sizeof(route.interface_index)) == 0;
+}
+
+static struct sockaddr_in local_address(DLMediaRoute route) {
     return (struct sockaddr_in){
         .sin_len = sizeof(struct sockaddr_in),
         .sin_family = AF_INET,
-        .sin_addr.s_addr = htonl(INADDR_LOOPBACK)
+        .sin_addr.s_addr = htonl(route.local_ipv4)
     };
 }
 
-static bool open_channel(MediaChannel *ch, const char *token, uint16_t *port) {
-    struct sockaddr_in addr = local_address();
+static bool open_channel(DLMediaRoute route, MediaChannel *ch, const char *token, uint16_t *port) {
+    struct sockaddr_in addr = local_address(route);
     socklen_t size = sizeof(addr);
     memcpy(ch->token, token, sizeof(ch->token));
     ch->fd = socket(AF_INET, SOCK_DGRAM, 0);
-    if (ch->fd < 0 || fcntl(ch->fd, F_SETFL, O_NONBLOCK) == -1 ||
+    if (ch->fd < 0 || !pin_interface(ch->fd, route) || fcntl(ch->fd, F_SETFL, O_NONBLOCK) == -1 ||
         bind(ch->fd, (struct sockaddr *)&addr, size) ||
         getsockname(ch->fd, (struct sockaddr *)&addr, &size)) return false;
     *port = ntohs(addr.sin_port);
-    return *port != 0;
+    return *port != 0 && size == sizeof(addr) && addr.sin_family == AF_INET &&
+           addr.sin_addr.s_addr == htonl(route.local_ipv4);
 }
 
 void dl_media_destroy(DLMedia *media) {
@@ -51,37 +78,55 @@ void dl_media_destroy(DLMedia *media) {
     free(media);
 }
 
-DLMedia *dl_media_create(const char *audio_token, const char *video_token,
+// The single ENet peer has an application-owned data slot, including
+// before CONNECT. Filter datagrams before ENet can allocate the slot,
+// reply to an unselected machine or change an established peer address.
+static int ENET_CALLBACK filter_control(ENetHost *host, ENetEvent *event) {
+    (void)event;
+    const DLMedia *media = host->peers[0].data;
+    const ENetAddress *from = &host->receivedPeerAddress;
+    struct sockaddr_in src;
+    if (!media || from->addressLength != sizeof(src)) return 1;
+    memcpy(&src, &from->address, sizeof(src));
+    if (src.sin_family != AF_INET || src.sin_addr.s_addr != media->peer_ip || !src.sin_port) return 1;
+    return media->control_port && src.sin_port != media->control_port;
+}
+
+DLMedia *dl_media_create(DLMediaRoute route, const char *audio_token, const char *video_token,
                          uint32_t connect_token, DLMediaPorts *ports) {
-    if (!ports || !audio_token || !video_token || strlen(audio_token) != 16 ||
-        strlen(video_token) != 16 || !connect_token) return NULL;
+    if (!dl_media_route_valid(route) || !ports || !audio_token || !video_token ||
+        strlen(audio_token) != 16 || strlen(video_token) != 16 || !connect_token) return NULL;
     DLMedia *media = calloc(1, sizeof(*media));
     if (!media) return NULL;
     media->video.fd = media->audio.fd = -1;
     media->connect_token = connect_token;
+    media->peer_ip = htonl(route.peer_ipv4);
     ENetAddress address = {0};
-    struct sockaddr_in addr = local_address();
+    struct sockaddr_in addr = local_address(route);
     address.addressLength = sizeof(addr);
     memcpy(&address.address, &addr, sizeof(addr));
     // The pinned Moonlight fork has its own address ABI. Keep it encapsulated.
     media->control = enet_host_create(AF_INET, &address, 1, 48, 0, 0);
-    if (!media->control || !open_channel(&media->audio, audio_token, &ports->audio) ||
-        !open_channel(&media->video, video_token, &ports->video)) {
+    if (!media->control || !pin_interface(media->control->socket, route) ||
+        !open_channel(route, &media->audio, audio_token, &ports->audio) ||
+        !open_channel(route, &media->video, video_token, &ports->video)) {
         dl_media_destroy(media);
         return NULL;
     }
+    media->control->peers[0].data = media;
+    media->control->intercept = filter_control;
     media->control->maximumPacketSize = 16 * 1024;
     media->control->maximumWaitingData = 256 * 1024;
     memcpy(&addr, &media->control->address.address, sizeof(addr));
     ports->control = ntohs(addr.sin_port);
-    if (!ports->control) {
+    if (!ports->control || addr.sin_addr.s_addr != htonl(route.local_ipv4)) {
         dl_media_destroy(media);
         return NULL;
     }
     return media;
 }
 
-static void poll_probe(MediaChannel *ch) {
+static void poll_probe(MediaChannel *ch, in_addr_t peer_ip) {
     // The extra byte prevents a longer datagram being treated as a valid ping.
     uint8_t packet[21];
     for (int i = 0; i < 8; ++i) {
@@ -90,7 +135,7 @@ static void poll_probe(MediaChannel *ch) {
         ssize_t n = recvfrom(ch->fd, packet, sizeof(packet), 0, (struct sockaddr *)&src, &length);
         if (n < 0) return;
         if (!ch->target.sin_port && n == 20 && src.sin_family == AF_INET &&
-            src.sin_addr.s_addr == htonl(INADDR_LOOPBACK) &&
+            length == sizeof(src) && src.sin_port && src.sin_addr.s_addr == peer_ip &&
             timingsafe_bcmp(ch->token, packet, sizeof(ch->token)) == 0) {
             ch->target = src;
         }
@@ -99,8 +144,8 @@ static void poll_probe(MediaChannel *ch) {
 
 int dl_media_poll(DLMedia *media, uint8_t *control, size_t capacity) {
     if (!media || !control) return -1;
-    poll_probe(&media->video);
-    poll_probe(&media->audio);
+    poll_probe(&media->video, media->peer_ip);
+    poll_probe(&media->audio, media->peer_ip);
     ENetEvent event;
     for (int i = 0; i < 16; ++i) {
         int result = enet_host_service(media->control, &event, 0);
@@ -108,6 +153,9 @@ int dl_media_poll(DLMedia *media, uint8_t *control, size_t capacity) {
         switch (event.type) {
             case ENET_EVENT_TYPE_CONNECT:
                 if (event.data == media->connect_token && !media->peer) {
+                    struct sockaddr_in source;
+                    memcpy(&source, &event.peer->address.address, sizeof(source));
+                    media->control_port = source.sin_port;
                     media->peer = event.peer;
                 } else {
                     enet_peer_reset(event.peer);
