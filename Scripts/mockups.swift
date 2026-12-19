@@ -115,7 +115,9 @@ final class Mockups: NSObject, WKNavigationDelegate {
                       ("stats","03-statistics"), ("debug","04-debug-statistics"),
                       ("hosting","05-hosting"), ("pin","06-pairing"), ("access","07-access"),
                       ("live","08-connected"), ("incoming","09-file"), ("lost","10-network"),
-                      ("proposed","11-proposed"), ("one-way","12-clipboard")]
+                      ("proposed","11-proposed"), ("one-way","12-clipboard"),
+                      ("current-setup","13-current-setup"), ("any-ip","14-any-ip"),
+                      ("restricted-ip","15-restricted-ip"), ("any-pin","16-any-pin")]
         let selected = CommandLine.arguments.dropFirst()
         if selected.isEmpty || selected.contains("check") {
             try await open("computers", capture: false)
