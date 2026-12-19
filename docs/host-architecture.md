@@ -671,6 +671,27 @@ receiver signals local cancellation after its worker finishes cleanup.
 The final grant check and atomic publication still run together on the
 control queue.
 
+### Quitting with an unfinished file
+
+The [host runtime](../Sources/DaylightHosting/HostRuntime.swift) tracks
+cleanup of private incoming files across sharing channels and host
+restarts. Closing a session registers its outstanding reservation or
+cancelled destination before returning. A normal app quit shuts down
+listeners, media, sharing and input immediately. If file cleanup is
+pending, the [app delegate](../Sources/Daylight/DaylightApp.swift)
+defers its reply to AppKit until the workers have finished and any
+outbound session has disconnected. The main thread stays responsive
+during that wait. An idle host with no pending work adds no delay.
+
+The [quit tests](../Tests/DaylightHostingTests/QuitSharingTests.swift)
+pause a reservation, a write after sharing closes and a final flush
+from a previous host run. They exercise the delegate's reply in memory.
+A stalled disk can delay normal quit. Forced termination, a crash or
+a filesystem refusing deletion can still leave a private partial file.
+Daylight does not scan user directories on startup.
+
+### Reusing a destination after resume
+
 A [live resume](../Tests/DaylightHostingTests/ResumeSharingTests.swift)
 can start fresh transfers while the old storage workers finish. The
 receiver must select each destination again. Even when both peers pick

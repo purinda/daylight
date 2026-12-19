@@ -12,9 +12,10 @@ import ScreenCaptureKit
 
 @MainActor
 final class LoopbackStreamTests: LoopbackTestCase {
-    func pairedHost(allowHEVC: Bool = false, sharing: Bool = false, store: IsolatedPairings = .init()) async throws
+    func pairedHost(allowHEVC: Bool = false, sharing: Bool = false, store: IsolatedPairings = .init(),
+                    using existing: EmbeddedHost? = nil) async throws
         -> (EmbeddedHost, HostRun, HostEndpoint, SunshineSessionClient, Data) {
-        let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter()))
+        let host = try XCTUnwrap(existing ?? EmbeddedHost(workspace: NotificationCenter()))
         let run = try await host.startLoopback(name: "Test Mac", streaming: true, sharing: sharing,
                                                allowHEVC: allowHEVC)
         let endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))

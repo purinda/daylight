@@ -39,6 +39,7 @@ final class SharingGate {
     private let host: OpaquePointer
     private let network: HostNetwork
     private let pairing: HostPairing
+    private let fileCleanup: DispatchGroup
     private var approval: Approval?
     private var ticket: Ticket?
     private var binding: Binding?
@@ -48,7 +49,8 @@ final class SharingGate {
     }
 
     init(queue: DispatchQueue, network: HostNetwork, host: OpaquePointer, pairing: HostPairing,
-         now: @escaping HostRuntime.Clock) {
+         fileCleanup: DispatchGroup, now: @escaping HostRuntime.Clock) {
+        self.fileCleanup = fileCleanup
         self.now = now
         self.queue = queue
         self.host = host
@@ -151,7 +153,8 @@ final class SharingGate {
                 // A successful Rust binding spends the stream's approval.
                 // Dropping a closed channel must never reopen ticket issuance.
                 self.approval = nil
-                let session = SharingSession(queue: self.queue, pipe: pipe, engine: engine, now: self.now) {
+                let session = SharingSession(queue: self.queue, pipe: pipe, engine: engine,
+                                             hostCleanup: self.fileCleanup, now: self.now) {
                     [weak self] closed in
                     if self?.binding?.session === closed { self?.binding = nil }
                 }

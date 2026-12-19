@@ -68,4 +68,10 @@ public final class EmbeddedHost {
     public func stop() {
         runtime.stop()
     }
+
+    /// Stop immediately. Only normal application exit needs to wait for
+    /// private staging files left with an asynchronous storage worker.
+    package func stopForTermination() -> Task<Void, Never>? {
+        runtime.stopForTermination()
+    }
 }

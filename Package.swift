@@ -24,7 +24,8 @@ hostingTargets = [
     .target(name: "DaylightHosting", dependencies: ["CDaylightHost", "DaylightPairing", "DaylightHosts", "DaylightClipboard"]),
     .testTarget(
         name: "DaylightHostingTests",
-        dependencies: ["DaylightHosting", "DaylightHosts", "DaylightPairing", "DaylightDesktop", "DaylightStream", "DaylightClipboard"],
+        dependencies: ["Daylight", "DaylightHosting", "DaylightHosts", "DaylightPairing",
+                       "DaylightDesktop", "DaylightStream", "DaylightClipboard"],
         resources: [.copy("Fixtures")]
     )
 ]

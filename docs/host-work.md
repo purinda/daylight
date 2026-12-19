@@ -1563,3 +1563,39 @@ accepted input and exchanged text and files in both directions. Three
 missing or malformed identifier cases still streamed and accepted
 recorded input. An in-memory fixture rejected a missing or mismatched
 echo. Running the full suite and sustained transfer checks next.
+
+## 06:36 AEDT · Launch correlation under load
+
+With 7aa434b the full run passed 467 Swift tests including 200 hosting
+tests and 68 Rust tests in each mode. Formatting, Clippy, strict C11,
+18 Linux helper tests and the isolated arm64 app checks passed.
+All 44 repeated setup failure cases passed. The same controller
+completed 32 reconnects in 23.21 seconds. Nine synthetic moving 4K
+runs exchanged 64 MiB each way in 349–354 ms. No frame number gaps
+appeared. Peak per-run p95 was 6.05 ms for input and 2.18 ms for
+clipboard. These are loopback measurements.
+
+Checking normal quit while a storage operation is still in flight.
+Closing sharing schedules staging removal and returns immediately.
+The app's exit decision currently considers the outbound session only.
+
+## 06:38 AEDT · Wait for private staging cleanup on normal quit
+
+The delegate returned terminateNow with a private partial file still
+present in three loopback tests. One paused a reservation, one closed
+sharing during a write and one stopped then restarted the host during
+a final flush. The process stayed alive in the fixture so the worker
+could finish. No termination event was sent to the desktop.
+
+The runtime now counts pending cleanup across channels and host runs.
+Quit closes the session, input and all listeners immediately. The
+delegate waits asynchronously for pending staging cleanup as well as
+outbound disconnect before replying to AppKit. Idle quit still returns
+immediately. The hosting test target links the existing app target to
+exercise this decision without adding any runtime dependency.
+
+All three tests now saw a single deferred reply after removal, intact
+sources, no published destination and no late clipboard write. All 30
+related tests passed in debug and release. A blocked drive can delay
+normal quit. Forced termination or a failed unlink can still leave a
+private file behind. Tests used generated files and isolated pasteboards.

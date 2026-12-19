@@ -15,14 +15,21 @@ final class DaylightDelegate: NSObject, NSApplicationDelegate {
     #endif
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        prepareToTerminate { sender.reply(toApplicationShouldTerminate: true) }
+    }
+
+    func prepareToTerminate(reply: @escaping @MainActor () -> Void) -> NSApplication.TerminateReply {
         #if arch(arm64)
-        host?.stop()
+        let hostCleanup = host?.stopForTermination()
+        #else
+        let hostCleanup: Task<Void, Never>? = nil
         #endif
-        guard session.busy else { return .terminateNow }
-        session.disconnect()
+        guard session.busy || hostCleanup != nil else { return .terminateNow }
+        if session.busy { session.disconnect() }
         Task {
             await session.operation?.value
-            sender.reply(toApplicationShouldTerminate: true)
+            await hostCleanup?.value
+            reply()
         }
         return .terminateLater
     }

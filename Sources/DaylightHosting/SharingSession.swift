@@ -40,6 +40,7 @@ final class SharingSession: @unchecked Sendable {
     private let reads = DispatchQueue(label: "app.daylight.sharing.reads", qos: .utility)
     private let writes = DispatchQueue(label: "app.daylight.sharing.writes", qos: .utility)
     private let engine: SharingProtocol
+    private let hostCleanup: DispatchGroup?
     private let didClose: (SharingSession) -> Void
     private let sessionID = UUID()
     private var active = true
@@ -83,10 +84,12 @@ final class SharingSession: @unchecked Sendable {
     private var watchdog: DispatchSourceTimer?
 
     init(queue: DispatchQueue, pipe: SharingChannel, engine: SharingProtocol,
+         hostCleanup: DispatchGroup? = nil,
          now: @escaping HostRuntime.Clock = { .now }, didClose: @escaping (SharingSession) -> Void = { _ in }) {
         self.queue = queue
         self.pipe = pipe
         self.engine = engine
+        self.hostCleanup = hostCleanup
         self.didClose = didClose
         self.now = now
         let start = now()
@@ -129,6 +132,13 @@ final class SharingSession: @unchecked Sendable {
         // This runs after any in-flight append or flush on the same sink.
         if let destination = file.destination {
             writes.async(group: file.cleanup) { destination.cancel() }
+        }
+        // This session may be gone before a reservation returns or a
+        // cancelled write finishes. Normal quit waits for removal in
+        // either case, without retaining the session or its permissions.
+        if let hostCleanup, file.reserving || file.destination != nil {
+            hostCleanup.enter()
+            file.cleanup.notify(queue: queue) { hostCleanup.leave() }
         }
         // A peer can observe cancellation before our filesystem returns.
         // Locally report it only once pending reservations and cleanup end.

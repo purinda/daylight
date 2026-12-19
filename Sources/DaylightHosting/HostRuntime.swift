@@ -32,6 +32,9 @@ final class HostRuntime: @unchecked Sendable {
     enum Failure: Error { case unavailable, invalidConfiguration }
     private let queue = DispatchQueue(label: "app.daylight.host.control", qos: .userInitiated)
     private let queueKey = DispatchSpecificKey<Bool>()
+    // Outlive individual connections and runs. A user can stop sharing
+    // or restart the host while the previous disk operation is pending.
+    private let fileCleanup = DispatchGroup()
     private let handle: OpaquePointer
     private var service: Service?
 
@@ -58,14 +61,15 @@ final class HostRuntime: @unchecked Sendable {
         var waitingForPlay = false
 
         init(queue: DispatchQueue, network: HostNetwork, generation: UUID, pairing: HostPairing, now: @escaping Clock,
-             streaming: Bool, host: OpaquePointer, sharingEnabled: Bool, publication: HostPublication?,
+             streaming: Bool, host: OpaquePointer, sharingEnabled: Bool, fileCleanup: DispatchGroup,
+             publication: HostPublication?,
              handle: @escaping ControlListener.Handler) throws {
             self.generation = generation
             self.publication = publication
             self.route = network.route
             self.pairing = pairing
             let gate = sharingEnabled ? SharingGate(queue: queue, network: network, host: host,
-                                                    pairing: pairing, now: now) : nil
+                                                    pairing: pairing, fileCleanup: fileCleanup, now: now) : nil
             sharing = gate
             rtsp = streaming ? try RTSPListener(queue: queue, network: network) : nil
             https = try ControlListener(queue: queue, network: network, identity: pairing.identity,
@@ -127,6 +131,18 @@ final class HostRuntime: @unchecked Sendable {
         queue.sync { shutdown() }
     }
 
+    func stopForTermination() -> Task<Void, Never>? {
+        stop()
+        // Shutdown has closed every channel on its owner queue. All
+        // pending cleanup is registered before this nonblocking check.
+        guard fileCleanup.wait(timeout: .now()) == .timedOut else { return nil }
+        return Task { [fileCleanup] in
+            await withCheckedContinuation { done in
+                fileCleanup.notify(queue: .global(qos: .utility)) { done.resume() }
+            }
+        }
+    }
+
     private func shutdown() {
         service?.stop()
         service = nil
@@ -163,6 +179,7 @@ final class HostRuntime: @unchecked Sendable {
             let publication = discovery.map { HostPublication(queue: queue, registrar: $0, lost: failed) }
             let service = try Service(queue: queue, network: network, generation: generation, pairing: pairing,
                                       now: now, streaming: streaming, host: handle, sharingEnabled: sharing,
+                                      fileCleanup: fileCleanup,
                                       publication: publication) {
                 [weak self] path, fields, peer in
                 guard let self, self.service?.generation == generation else { throw CancellationError() }
