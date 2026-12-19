@@ -1161,3 +1161,38 @@ were observed. The longest audio gap was 11.26 ms. The highest per-run
 p95 was 6.08 ms for recorded input, 2.28 ms for clipboard to the client
 and 2.14 ms to the host. The 720p load check passed too. These are
 short same-Mac measurements using temporary files and private pasteboards.
+
+## 04:21 AEDT · Identified the intermittent lookup error
+
+During the first full debug run the idle-offer test failed opening
+the authenticated sharing channel. Four more live sharing tests failed
+during lookup after about five seconds. The new diagnostics captured
+`LOOKUP`, attempt 1, Darwin POSIX 48 (`EADDRINUSE`, address already in
+use) on all four. The first sharing failure only reported a connection
+error. It could have a different cause. All 426 debug tests passed on
+the next full run without any change to code, settings or timeouts.
+
+The number identifies a local socket conflict. It does not establish
+which socket conflicted or whether a specific listener or client port
+was involved. Next exercise an intentionally occupied local endpoint
+with an isolated loopback fixture. Distinguish an unsent connection
+from a post-send failure and capture the numeric reason during sharing
+setup too. Preserve the single-send rule for pairing, launch, resume,
+cancel and sharing tickets. Avoid blanket retries and port reuse.
+
+## 04:24 AEDT · Combined verification after scheduling changes
+
+The repeat full check passed formatting, Clippy, 68 Rust and 426 Swift
+tests in each of debug and release. The Swift total includes 163 host
+tests per configuration. Strict C11 checks and 18 Linux helper tests
+passed. The local arm64 release bundle has one executable, only system
+dynamic dependencies and the host dependency notices. Its signature
+and property list verified. It was neither opened nor installed.
+
+The release client completed 32 authenticated reconnects in 23.16 s
+with fresh permissions, input, clipboard and file checks. Three extra
+blocked-video runs verified resume and revocation. Four fresh release
+processes exercised eight streams across both resolution orders and
+codecs. All eight had advancing timestamps, consecutive pictures and
+zero requests for a new keyframe. The intermittent address conflict
+above remains open. All exercises used loopback and isolated fixtures.
