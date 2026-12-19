@@ -608,3 +608,24 @@ warning scan corrected. No build or test assertion changed for that.
 Next check clipboard actions delayed across a newer delivery, a completed
 write or a change of session. The current adapter takes any string while
 the receive permission is active.
+
+## 02:05 AEDT · Clipboard approval belongs to one delivery
+
+Reproduced two unwanted writes on isolated pasteboards with the live
+client. Reapplying an already consumed message succeeded and approving
+an earlier message after its replacement also changed the board.
+Rust already rejected wire replay. The Mac adapter had discarded message
+identity and accepted arbitrary text from its caller.
+
+I assumed delayed approval should apply only to the newest pending
+delivery. The receive API now requires that exact object and a current
+pasteboard count. Local changes can be reviewed and retried. A second
+intentional copy of identical text gets its own approval. Tests cover
+the two regressions, opposite directions, identical content on resume,
+revocation, sleep and link loss. Linux clipboard behaviour is unchanged.
+
+All 13 focused tests passed in both modes. Three release runs transferred
+64 MiB each way during 4K HEVC motion in 365–381 ms. Each run collected
+36–37 complete samples. Clipboard p95 was 1.81–2.21 ms and recorded input
+p95 was 5.86–5.97 ms. Next check whether a delayed file decision can be
+applied to a transfer with the same number in another session.

@@ -370,6 +370,15 @@ uses pasteboard change counts, rejects sensitive types and ignores its
 own writes. A future iOS adapter must honour platform paste permissions.
 A file URL on the clipboard grants no file access.
 
+Each received text event carries a distinct local delivery object. The
+session keeps a weak reference to the latest one and requires it when
+the main actor applies an approved write. This keeps text out of session
+history. A successful write consumes that delivery. An explicit retry
+after a local pasteboard change must supply the new change count. If a
+new message arrives, the older action expires. For example, copying the
+same word twice creates two deliveries. Only the second can still be
+applied, even across a resume with the same controller and sequence.
+
 ### File transfer
 
 Both peers may offer a single named file in either direction. Send just a

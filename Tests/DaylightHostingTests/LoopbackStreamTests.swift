@@ -50,6 +50,11 @@ final class LoopbackStreamTests: XCTestCase {
                                                     height: 1440, fps: 60, bitrateKbps: 35_000)
         let address = try XCTUnwrap(initial.daylightEndpoint)
         var replacement: StreamLaunch?
+        let source = NSPasteboard.withUniqueName(), destination = NSPasteboard.withUniqueName()
+        defer { source.releaseGlobally(); destination.releaseGlobally() }
+        let origin = SharingPasteboard(source), target = SharingPasteboard(destination)
+        let sample = "Resume 🌅"
+        var previous: ClipboardDelivery?
         try await receivePictures(initial, from: host, allowHEVC: true, expectedCodec: .hevc) {
             let invitation = try await client.sharingInvitation(id: run.id, endpoint: address)
             let remote = try await SharingSession.connect(invitation, grants: all)
@@ -58,6 +63,10 @@ final class LoopbackStreamTests: XCTestCase {
             XCTAssertEqual(remote.permissions, all)
             XCTAssertEqual(local.permissions, all)
             try await input.exercise()
+            let inbox = SharingInbox(remote)
+            _ = try origin.write(sample, ifUnchanged: origin.changeCount)
+            try local.sendClipboard(from: origin)
+            previous = try await inbox.takeText(sample)
 
             // Resume while the original controller is still delivering
             // pictures. A fresh decision omits input and limits sharing.
@@ -88,20 +97,20 @@ final class LoopbackStreamTests: XCTestCase {
             let local = try XCTUnwrap(run.sharing())
             XCTAssertEqual(local.permissions, [.sendText])
             XCTAssertEqual(remote.permissions, [.receiveText])
-            let source = NSPasteboard.withUniqueName(), destination = NSPasteboard.withUniqueName()
-            defer { source.releaseGlobally(); destination.releaseGlobally() }
-            let origin = SharingPasteboard(source), target = SharingPasteboard(destination)
             let inbox = SharingInbox(remote)
-            let sample = "Resume 🌅"
             _ = try origin.write(sample, ifUnchanged: origin.changeCount)
             let before = target.changeCount
             try local.sendClipboard(from: origin)
-            try await inbox.take(.text(sample))
-            try remote.applyClipboard(sample, to: target, ifUnchanged: before)
+            let fresh = try await inbox.takeText(sample)
+            // Same certificate, sequence number and text, different stream.
+            let stale = try XCTUnwrap(previous)
+            XCTAssertThrowsError(try remote.applyClipboard(stale, to: target, ifUnchanged: before))
+            XCTAssertEqual(target.changeCount, before)
+            try remote.applyClipboard(fresh, to: target, ifUnchanged: before)
             XCTAssertTrue(try target.read().1 == sample)
             _ = try target.write("New local content", ifUnchanged: target.changeCount)
             XCTAssertThrowsError(try remote.sendClipboard(from: target))
-            XCTAssertThrowsError(try local.applyClipboard(sample, to: origin, ifUnchanged: origin.changeCount))
+            XCTAssertThrowsError(try local.applyClipboard(fresh, to: origin, ifUnchanged: origin.changeCount))
         }
         try await expectDisconnect(host)
         XCTAssertEqual(input.releases, 1)

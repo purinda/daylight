@@ -1,8 +1,18 @@
 import DaylightClipboard
 import Foundation
 
+/// A local decision applies to one authenticated arrival. Two copies of
+/// identical text can represent separate decisions, even within a stream.
+final class ClipboardDelivery: Sendable, Equatable, CustomStringConvertible {
+    let text: String
+    fileprivate init(_ text: String) { self.text = text }
+
+    static func == (lhs: ClipboardDelivery, rhs: ClipboardDelivery) -> Bool { lhs === rhs }
+    var description: String { "ClipboardDelivery(<redacted>)" }
+}
+
 enum SharingEvent: Sendable, Equatable {
-    case text(String)
+    case text(ClipboardDelivery)
     case offered(id: UInt64, name: String, size: UInt64)
     case declined(UInt64)
     case sent(UInt64)
@@ -20,6 +30,8 @@ final class SharingSession: @unchecked Sendable {
     private let io = DispatchQueue(label: "app.daylight.sharing.files", qos: .utility)
     private let engine: SharingProtocol
     private var active = true
+    // The consumer owns the text. Keep only the latest delivery identity.
+    private weak var pendingClipboard: ClipboardDelivery?
     private var writing = false
     private var pending: [(Data, () -> Void)] = []
     // A local send completion only means the network stack accepted the
@@ -65,6 +77,7 @@ final class SharingSession: @unchecked Sendable {
     func close() {
         guard active else { return }
         active = false
+        pendingClipboard = nil
         watchdog?.cancel()
         watchdog = nil
         engine.close()
@@ -119,11 +132,19 @@ final class SharingSession: @unchecked Sendable {
     /// Call only after explicit local approval. Reject changed pasteboards,
     /// then suppress the resulting local change count on the return path.
     @MainActor
-    func applyClipboard(_ text: String, to board: SharingPasteboard, ifUnchanged count: Int) throws {
-        guard permissions.contains(.receiveText) else { throw SharingFailure.denied }
-        let written = try board.write(text, ifUnchanged: count)
+    func applyClipboard(_ delivery: ClipboardDelivery, to board: SharingPasteboard, ifUnchanged count: Int) throws {
+        try queue.sync {
+            guard active, pipe.isReady, engine.permissions.contains(.receiveText),
+                  pendingClipboard === delivery else { throw SharingFailure.denied }
+        }
+        // Pasteboard operations are synchronous on the main actor. A local
+        // change leaves this delivery eligible for an explicit retry.
+        let written = try board.write(delivery.text, ifUnchanged: count)
         guard let change = UInt64(exactly: written) else { throw SharingFailure.malformed }
-        try queue.sync { try engine.remoteWrite(change) }
+        try queue.sync {
+            if pendingClipboard === delivery { pendingClipboard = nil }
+            try engine.remoteWrite(change)
+        }
     }
 
     private func prepare<T>(_ body: @escaping () throws -> T) async throws -> T {
@@ -243,7 +264,9 @@ final class SharingSession: @unchecked Sendable {
         let id = event.id
         switch event.kind {
         case .text:
-            publish(.text(String(decoding: event.data, as: UTF8.self)))
+            let delivery = ClipboardDelivery(String(decoding: event.data, as: UTF8.self))
+            pendingClipboard = delivery
+            publish(.text(delivery))
         case .offer:
             receiveProgress = .now
             receiving = (id, event.value, nil)
