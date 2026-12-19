@@ -17,7 +17,6 @@ final class HostedStream: @unchecked Sendable {
     private var audioRecovery: OpaquePointer?
     private var audioParity = [UInt8](repeating: 0, count: 560)
     private var sourceReady = false
-    private var firstPictureSent = false
     private var sockets: OpaquePointer?
     private var packetizer: OpaquePointer?
     private var encoder: HostVideoEncoder?
@@ -25,7 +24,11 @@ final class HostedStream: @unchecked Sendable {
     private var videoTimer: DispatchSourceTimer?
     private var pump: DispatchSourceTimer?
     private var controlBuffer = [UInt8](repeating: 0, count: 16 * 1024)
-    private var deadline = DispatchTime.now()
+    private static let timeout = DispatchTimeInterval.seconds(10)
+    private var controlDeadline = DispatchTime.now()
+    /// Starts with the first complete keyframe. Control traffic cannot
+    /// keep a stalled video sender, input device or sharing session alive.
+    private var pictureDeadline: DispatchTime?
     private var authenticated = false
     private var forceIDR = true
     private var frame: UInt64 = 0
@@ -113,7 +116,7 @@ final class HostedStream: @unchecked Sendable {
                 self?.sendFrame(bytes, keyframe: idr, timestamp: timestamp)
             }
         }
-        deadline = .now() + .seconds(10)
+        controlDeadline = .now() + Self.timeout
         let network = DispatchSource.makeTimerSource(queue: queue)
         network.schedule(deadline: .now(), repeating: .milliseconds(audioMs), leeway: .microseconds(200))
         let width = launch.width, height = launch.height, fps = launch.fps
@@ -155,7 +158,9 @@ final class HostedStream: @unchecked Sendable {
 
     private func poll(audioMs: Int, width: Int, height: Int, fps: Int) {
         guard let sockets, let cipher else { return }
-        guard DispatchTime.now() < deadline else { return finish() }
+        let now = DispatchTime.now()
+        guard now < controlDeadline else { return finish() }
+        if let pictureDeadline, now >= pictureDeadline { return finish() }
         for _ in 0..<32 {
             let count = dl_media_poll(sockets, &controlBuffer, controlBuffer.count)
             if count < 0 { return finish() }
@@ -164,14 +169,14 @@ final class HostedStream: @unchecked Sendable {
             if message.type == 0x0302 { forceIDR = true }
             if message.type == 0x0307, message.payload == Data([0]), !authenticated {
                 authenticated = true
-                deadline = .now() + .seconds(10)
+                controlDeadline = now + Self.timeout
             }
             // The controller must have a picture before it can interact.
-            if firstPictureSent {
+            if pictureDeadline != nil {
                 if message.type == 0x0206, source?.latestVideo() != nil {
                     input?.receive(message.payload)
                 }
-                deadline = .now() + .seconds(10)
+                controlDeadline = now + Self.timeout
             }
         }
         guard authenticated, dl_media_ready(sockets, false), dl_media_ready(sockets, true) else { return }
@@ -220,12 +225,13 @@ final class HostedStream: @unchecked Sendable {
             }
         }
         guard sent else { forceIDR = true; return }
-        if keyframe, !firstPictureSent, let pixels = source?.latestVideo() {
-            firstPictureSent = true
+        if pictureDeadline == nil {
+            guard keyframe, let pixels = source?.latestVideo() else { return }
             input = desktop.input?(CVPixelBufferGetWidth(pixels), CVPixelBufferGetHeight(pixels))
             connected?()
             connected = nil
         }
+        pictureDeadline = .now() + Self.timeout
     }
 
     private func sendPacket(_ packet: UnsafeRawBufferPointer, frame: UInt32) -> Bool {

@@ -289,6 +289,55 @@ final class LoopbackStreamTests: XCTestCase {
         }
     }
 
+    func testStalledVideoEndsInputAndSharingDespiteLiveControl() async throws {
+        let (host, run, endpoint, client, der) = try await pairedHost(sharing: true)
+        defer { host.stop() }
+        let input = RecordingInput()
+        let failures = OSAllocatedUnfairLock<Int?>(initialState: nil)
+        var desktop = HostDesktop(input: { _, _ in input }, open: HostDesktop.synthetic.open)
+        let send = desktop.sendVideo
+        desktop.sendVideo = { sockets, bytes, number in
+            let blocked = failures.withLock { count in
+                guard let previous = count else { return false }
+                count = previous + 1
+                return true
+            }
+            return !blocked && send(sockets, bytes, number)
+        }
+        let all: SharingPermissions = [.sendText, .receiveText, .sendFiles, .receiveFiles]
+        try run.authorize(der, desktop, all)
+        let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                                    height: 720, fps: 60, bitrateKbps: 15_000)
+        try await receivePictures(launch, from: host) {
+            let address = try XCTUnwrap(launch.daylightEndpoint)
+            let invitation = try await client.sharingInvitation(id: run.id, endpoint: address)
+            let remote = try await SharingSession.connect(invitation, grants: all)
+            defer { remote.stop() }
+            let local = try XCTUnwrap(run.sharing())
+            XCTAssertEqual(local.permissions, all)
+            try await input.exercise()
+            // The real client keeps sending authenticated control traffic.
+            // Fail every local video send without interrupting audio or ENet.
+            let start = ContinuousClock.now
+            failures.withLock { $0 = 0 }
+            let limit = start + .seconds(12)
+            while host.status == .inSession, ContinuousClock.now < limit {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertGreaterThanOrEqual(start.duration(to: .now), .seconds(9))
+            XCTAssertGreaterThan(try XCTUnwrap(failures.withLock { $0 }), 10)
+            XCTAssertEqual(host.status, .available)
+            XCTAssertEqual(input.releases, 1)
+            XCTAssertNil(run.sharing())
+            XCTAssertTrue(local.permissions.isEmpty)
+            while !remote.permissions.isEmpty, ContinuousClock.now < limit {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertTrue(remote.permissions.isEmpty)
+            XCTAssertTrue(run.pairedCertificates().contains(der))
+        }
+    }
+
     func testDisplayAdapterStreamEndsOnBlankAndReleasesControl() async throws {
         let (host, run, endpoint, client, der) = try await pairedHost()
         defer { host.stop() }

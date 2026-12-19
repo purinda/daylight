@@ -266,6 +266,14 @@ aspect ratio and captures the cursor. It supplies video-range NV12 SDR
 surfaces directly to VideoToolbox. The media clock pulls the latest
 surface, including on a static desktop. Shutdown rejects late callbacks.
 
+After the first keyframe the host checks two independent ten-second
+deadlines. Authenticated control messages renew one. Sending every
+datagram of a picture successfully renews the other. Either expiry ends
+capture, releases input and closes both sharing directions. Pairing
+survives, but another launch requires fresh local authorization. This
+bounds stalls with no local video output. It cannot distinguish a repeated
+surface from an idle desktop or confirm presentation on the receiver.
+
 Audio is an independent grant. ScreenCaptureKit excludes Daylight’s audio
 and never requests the microphone. The adapter bounds stereo PCM buffering
 at 60 ms, dropping oldest samples on overflow and padding underflow with

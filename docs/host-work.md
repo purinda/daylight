@@ -569,3 +569,23 @@ decoder, without attributing the keyframe to a particular control packet.
 
 Next check sustained local video send failure. The current lifetime
 deadline after the initial picture is renewed by control traffic alone.
+
+## 01:54 AEDT · Stop a session when local video output stalls
+
+Reproduced a live control session keeping input and both sharing
+directions active after twelve seconds of failed video sends. The client
+kept its audio and authenticated control channels open throughout.
+The host previously used one deadline, renewed by control traffic.
+
+I assumed the existing ten-second startup allowance should also apply
+to sustained loss of local video output, independently of control.
+Only a complete picture accepted by the local sender renews it. With
+that change the same test released input once, closed both ends of
+sharing and returned the host to available with pairing intact. A static
+desktop still supplies frames. Delivery beyond the UDP sender is unknown.
+
+All 18 focused tests passed in both build modes without warnings.
+The isolated arm64 app rebuilt and passed signature, plist, notice,
+executable and dependency checks. The installed app remains unchanged.
+Next exercise temporary send interruptions across more than ten seconds
+of healthy media, confirm keyframe recovery and repeat the full suites.
