@@ -1,42 +1,42 @@
-# Daylight design preview
+# Daylight mockups
 
-Open [index.html](index.html) in a desktop browser with the CSS, JavaScript
-and wallpaper beside it. No server or installation is needed.
+Open [Computers](index.html) locally. Select Studio, adjust Picture, then
+Connect. The controls below the window switch between examples. They belong
+to the prototype. All samples reset on reload. No system clipboard, files,
+network or device permissions are used.
 
-1. Select **Studio**, turn on **Shared Clipboard** and choose **Connect**.
-2. In the toolbar's clipboard menu, try **Copy to Mac** and **Paste from Mac**.
-   The latter replaces the selected line with a sample colour. You can also
-   select another line and use ⌘C and ⌘V inside the preview.
-3. Click **Statistics** or press **S** to see stream resolution, frame rate
-   and network round trip. Press **Esc** to close the panel and again to
-   return to the computers. Sharing resets on disconnect. Try **Atlas** to
-   see an unavailable network reading.
+| Entry | What to try |
+| --- | --- |
+| [Computers](index.html) | Discover or add a sample computer. Pair with Orchid, or edit Studio’s picture and connect. |
+| [Desktop](session-controls/index.html) | [Control guide](session-controls/README.md) for the pull-down bar, example clipboard and keyboard profiles. |
+| [Debug](debug.html) | Example timing trace and simulated benchmark. The ordinary prototype never loads debug.js. |
 
-This offline design study simulates the Mac window, Linux editor, clipboard
-and performance data. It never connects to a host, accesses the system
-clipboard, edits files or runs a benchmark. Reloading restores the examples.
+## Shared implementation
 
-## Developer preview
+The picker follows [ComputerPicker](../../Sources/Daylight/ComputerPicker.swift).
+The single [desktop](session.js) follows [SessionControlBar](../../Sources/Daylight/SessionControlBar.swift),
+[StreamControls](../../Sources/Daylight/StreamControls.swift) and
+[ClipboardControls](../../Sources/Daylight/ClipboardControls.swift).
+[Components](components.js) supplies icons, fields, rows, menus, sheets and the
+sharpening slider. [Appearance](daylight.css) supplies light and dark system
+colours, type and opaque surfaces. These are HTML equivalents of the native
+views. The Mac app does not load these files.
 
-Open [debug.html](debug.html) to launch the same mock with the
-`?debug=1` flag. Connect to Studio and press **S** for the detailed
-[debug inspector](04-debug-statistics.png). **Run Benchmark** opens a
-simulated test and sample result. The regular preview has no developer
-controls and loads none of that JavaScript. The planned native app will
-exclude these tools from release builds.
+## Verification
 
-## Captures
+With Xcode selected, run `swift Scripts/mockups.swift check` from the project
+root for the offscreen WebKit interactions. Run `swift Scripts/mockups.swift`
+to also regenerate the saved renders. Pass a scene name such as `desktop`
+to regenerate just one. Only the review controls and transitions are
+suppressed during rendering.
 
-[Saved computers](01-hosts.png), [active session](02-desktop.png) and
-[session statistics](03-statistics.png) were rendered at 2× in macOS WebKit
-from the regular preview. The debug capture uses the same window and scale.
-The interface, sunrise icon and chart use HTML, CSS and SVG.
-The Mac client design remains [Swift and AppKit](../architecture.md).
+[Picker](01-hosts.png) · [Desktop](02-desktop.png) ·
+[Statistics](03-statistics.png) · [Debug statistics](04-debug-statistics.png)
 
-## Wallpaper prompt
+## Wallpaper
 
 The [Alpine Dawn illustration](alpine-dawn.png) was generated with the
-built-in imagegen tool. The original PNG is used in both views.
+built-in imagegen tool. The original PNG is used across the prototypes.
 
 > Create a single original wallpaper illustration in a very wide 16:9 landscape
 > format, 2560 × 1440 or higher. A serene luminous alpine lake just as the sun

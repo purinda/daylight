@@ -1,0 +1,137 @@
+#session {
+  position: absolute; border-radius: 13px; overflow: hidden;
+  isolation: isolate; background: #050506; touch-action: none;
+  box-shadow: 0 0 0 .65px #12182c55, 0 2px 7px #16202d26, 0 17px 44px -7px #21304450;
+}
+#session:after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; box-shadow: inset 0 0 0 1px #ffffff57 }
+.edge { position: absolute }
+.edge.n, .edge.s { left: 6px; right: 6px; height: 5px; cursor: ns-resize }
+.edge.n { top: 0 }
+.edge.s { bottom: 0 }
+.edge.e, .edge.w { top: 6px; bottom: 6px; width: 5px; cursor: ew-resize }
+.edge.e { right: 0 }
+.edge.w { left: 0 }
+.edge.corner { width: 12px; height: 12px }
+.nw { top: 0; left: 0; cursor: nwse-resize }
+.ne { top: 0; right: 0; cursor: nesw-resize }
+.sw { bottom: 0; left: 0; cursor: nesw-resize }
+.se { bottom: 0; right: 0; cursor: nwse-resize }
+#session.full { border-radius: 0; box-shadow: none }
+.full .edge, .full .lights, #session.full:after, body:has(.full) #review { display: none }
+
+/* One fixed 16:9 frame. Transport controls are always separate overlays. */
+#picture {
+  position: absolute; left: 50%; top: 50%; width: 1280px; height: 720px;
+  transform: translate(-50%,-50%) scale(var(--scale)); color: #f4f5f8;
+  font-family: "Helvetica Neue", Helvetica, sans-serif;
+}
+#picture img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover }
+#editor {
+  position: absolute; left: 84px; top: 112px; width: 568px; overflow: hidden;
+  background: #22252a; border-radius: 12px;
+  box-shadow: 0 0 0 .8px #161a22ae, 0 3px 10px #08142338, 0 18px 46px #010c1d61;
+}
+#editor header, #editor footer { display: flex; align-items: center }
+#editor header {
+  position: relative; background: #34363b; height: 51px; border-bottom: 1px solid #0005;
+  padding: 0 13px 0 18px; gap: 14px; box-shadow: inset 0 1px 0 #ffffff27;
+}
+#editor .file { height: 20px; width: 20px; margin-right: auto; color: #d8dde5 }
+#editor header div { position: absolute; left: 50%; transform: translateX(-50%); text-align: center }
+#editor header strong { font-size: 14px; font-weight: 600 }
+#editor header small { display: block; margin-top: 2px; color: #bfc3ca; font-size: 11px }
+#editor header button { width: 24px; height: 24px; color: #e0e3ea; border-radius: 50% }
+#closeEditor { background: #ffffff17 }
+#editor header button:hover { background: #ffffff2c }
+#code { padding: 18px 0; font: 16px/24px Menlo, monospace; color: #dce2eb }
+#code button {
+  width: 100%; height: 24px; border-radius: 0; justify-content: start;
+  white-space: pre; cursor: text; font-weight: 400;
+}
+#code button:before {
+  content: attr(data-line); text-align: right; width: 35px;
+  margin: 0 25px 0 8px; color: #85909f; font-size: 13px;
+}
+#code button:hover, #code [aria-pressed=true] { background: #ffffff09 }
+#code [aria-pressed=true] .source { background: #2d577f; box-shadow: 1px 0 0 #e1eeff }
+#code [aria-pressed=true]:before { color: #fff }
+.comment { font-style: italic; color: #9aa9b8 }
+.selector { color: #e3b4f8 }
+.value { color: #ffd2a2 }
+.property { color: #8acaff }
+.function { color: #98d5b8 }
+.swatch { display: inline-block; width: 12px; height: 12px; margin: 0 8px 0 2px; border: 1px solid #fff5; border-radius: 3px; vertical-align: -1px }
+#editor footer { height: 31px; padding: 0 16px; gap: 19px; font-size: 12px; color: #c3c8d2; background: #2e3036; box-shadow: inset 0 1px #ffffff09 }
+#editor footer span:first-child { margin-right: auto }
+#restoreEditor { position: absolute; top: 80px; left: 35px; padding: 12px 20px; background: #111520e6 }
+
+#editor button svg { width: 15px; height: 15px }
+#session .lights { top: 0; left: 0; width: 76px; height: 32px; justify-content: center; align-items: center;
+  background: #262626; border-radius: 20px; gap: 8px; z-index: 1 }
+#session:not(.revealed) .lights { display: none }
+#session .lights button { color: #0009; font-size: 10px; font-weight: 600 }
+#session .lights:hover :first-child:after { content: "×" }
+#session .lights:hover :nth-child(2):after { content: "−" }
+#session .lights:hover :last-child:after { content: "+" }
+#handle, #bar { position: absolute; top: 0; left: 50%; translate: -50% 0; z-index: 1 }
+#handle { width: 64px; height: 20px; align-items: start; cursor: grab }
+#handle:before { content: ""; width: 46px; height: 7px; border-radius: 0 0 7px 7px;
+  background: linear-gradient(#fff,#e3e3e3); box-shadow: 0 1px 3px #0009; transition: .18s }
+#handle:hover:before { height: 10px }
+.revealed #handle:before { height: 5px; border-radius: 7px; transform: translateY(13.5px) }
+.full #handle { cursor: pointer }
+body.dragging, .dragging * { cursor: grabbing !important }
+#bar {
+  width: 316px; height: 32px; border-radius: 22px; background: linear-gradient(#3d3d3d,#222);
+  display: grid; grid-template-columns: 1fr 64px 1fr; align-items: center; color: white;
+  box-shadow: inset 0 0 0 .7px #ffffff4a,0 2px 6px #0006;
+  clip-path: inset(-10px 50% round 20px); opacity: 0; transition: clip-path .16s, opacity .15s;
+}
+.revealed #bar { clip-path: inset(-10px -10px round 20px); opacity: 1; transition: clip-path .21s .13s,opacity .1s .13s }
+#bar .tools { display: flex; justify-content: center }
+#bar .tools:last-child { grid-column: 3 }
+#bar .tool { width: 25px; height: 24px; gap: 1px }
+#bar .tools:last-child button { width: 34px }
+#bar .tool:hover, #bar .tool[aria-expanded=true], #bar .tool[aria-pressed=true] { background: #ffffff2a }
+#bar [data-action="disconnect"] { margin-left: 6px; position: relative }
+#bar [data-action="disconnect"]:before { content: ""; height: 14px; width: 1px; background: #fff4; position: absolute; left: -3px }
+#bar [data-action="overflow"] { display: none }
+#bar #clip { width: 46px }
+#clip span { display: grid; gap: 0 }
+#clip span svg { color: #fff9; stroke-width: 1.15; stroke-dasharray: 1.4 2 }
+#clip span .active { color: #42e1c8; stroke-width: 1.6; stroke-dasharray: none }
+#clip .back,.route.return svg { transform: scaleX(-1) }
+#clip > svg:last-child { color: #ffaf36 }
+.compact #bar { width: 164px }
+.compact #bar .tools { display: contents }
+.compact #bar .tools button { display: none }
+.compact #bar #clip { display: flex; grid-column: 1; grid-row: 1; justify-self: end }
+.compact #bar [data-action="sharpen"], .compact #bar [data-action="overflow"] { display: flex; width: 25px !important; grid-column: 3; grid-row: 1 }
+.compact #bar [data-action="overflow"] { justify-self: end }
+#popover, #metrics { position: absolute; z-index: 3; top: 43px; padding: 15px; font-size: 13px;
+  max-width: calc(100% - 12px); max-height: calc(100% - 50px); overflow-y: auto; touch-action: pan-y }
+#popover { width: 268px }
+#popover.keyboard, #popover.overflow { padding: 5px; width: 228px }
+#popover:is(.keyboard,.overflow) button { display: flex; width: 100%; white-space: pre; justify-content: start; padding: 6px 9px }
+#popover:is(.keyboard,.overflow) button:hover { background: var(--select) }
+#popover:is(.keyboard,.overflow) button:before { content: ""; width: 11px }
+#popover:is(.keyboard,.overflow) button[aria-pressed=true]:before { content: "✓" }
+#popover:is(.keyboard,.overflow) small { border-top: 1px solid var(--line); padding: 8px }
+#popover.clipboard { width: 354px; font-size: 12px; display: grid; gap: 11px }
+#popover.clipboard .btn { font-size: 12px }
+#popover.clipboard small { font-size: 11px }
+#user { width: 63% }
+.directions { padding: 10px; border-radius: 10px; background: var(--soft); display: grid; gap: 9px }
+.route { display: flex; align-items: center; gap: 7px }
+.route span { margin-left: auto; color: var(--detail) }
+.route svg { color: var(--link) }
+.route kbd { color: var(--detail); font: inherit }
+#metrics { z-index: 1; top: 14px; right: 14px; width: 246px; display: grid; gap: 9px; font-variant-numeric: tabular-nums }
+#metrics span { color: var(--detail) }
+.revealed #metrics { top: 46px }
+#metrics.debug { width: 325px; gap: 8px }
+#metrics.debug h3 { border-top: 1px solid var(--line); padding-top: 10px }
+#metrics.debug .delay { font-size: 23px; font-weight: 600 }
+#metrics.debug .trace { display: block; width: 100%; height: 75px; color: var(--link) }
+#capture { position: absolute; bottom: 24px; left: 50%; transform: translateX(-50%); font-weight: 600; padding: 10px 18px; border-radius: 24px }
+#session:has(#popover:not([hidden])) #capture { z-index: 0 }
