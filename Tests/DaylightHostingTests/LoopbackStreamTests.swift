@@ -1,4 +1,6 @@
+import AppKit
 import CMoonlight
+import DaylightClipboard
 import DaylightHosts
 import DaylightStream
 import XCTest
@@ -10,10 +12,11 @@ import ScreenCaptureKit
 
 @MainActor
 final class LoopbackStreamTests: XCTestCase {
-    private func pairedHost(allowHEVC: Bool = false) async throws
+    private func pairedHost(allowHEVC: Bool = false, sharing: Bool = false) async throws
         -> (EmbeddedHost, HostRun, HostEndpoint, SunshineSessionClient, Data) {
         let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter()))
-        let run = try await host.startLoopback(name: "Test Mac", streaming: true, allowHEVC: allowHEVC)
+        let run = try await host.startLoopback(name: "Test Mac", streaming: true, sharing: sharing,
+                                               allowHEVC: allowHEVC)
         let endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))
         let store = IsolatedPairings()
         let client = SunshineSessionClient(store: store)
@@ -34,6 +37,74 @@ final class LoopbackStreamTests: XCTestCase {
             try await receivePictures(launch, from: host)
             try await expectDisconnect(host)
         }
+    }
+
+    func testResumeReplacesLiveHEVCWithH264AndNarrowerSharingGrants() async throws {
+        let (host, run, endpoint, client, der) = try await pairedHost(allowHEVC: true, sharing: true)
+        defer { host.stop() }
+        let all: SharingPermissions = [.sendText, .receiveText, .sendFiles, .receiveFiles]
+        let input = RecordingInput()
+        let desktop = HostDesktop(input: { _, _ in input }, open: HostDesktop.synthetic.open)
+        try run.authorize(der, desktop, all)
+        let initial = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 2560,
+                                                    height: 1440, fps: 60, bitrateKbps: 35_000)
+        let address = try XCTUnwrap(initial.daylightEndpoint)
+        var replacement: StreamLaunch?
+        try await receivePictures(initial, from: host, allowHEVC: true, expectedCodec: .hevc) {
+            let invitation = try await client.sharingInvitation(id: run.id, endpoint: address)
+            let remote = try await SharingSession.connect(invitation, grants: all)
+            defer { remote.stop() }
+            let local = try XCTUnwrap(run.sharing())
+            XCTAssertEqual(remote.permissions, all)
+            XCTAssertEqual(local.permissions, all)
+            try await input.exercise()
+
+            // Resume while the original controller is still delivering
+            // pictures. A fresh decision omits input and limits sharing.
+            try run.authorize(der, .synthetic, [.sendText, .receiveFiles])
+            replacement = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                                         height: 720, fps: 60, bitrateKbps: 15_000)
+            XCTAssertEqual(input.releases, 1)
+            XCTAssertTrue(local.permissions.isEmpty)
+            XCTAssertNil(run.sharing())
+            let deadline = ContinuousClock.now + .seconds(3)
+            while !remote.permissions.isEmpty, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertTrue(remote.permissions.isEmpty)
+            do {
+                _ = try await client.sharingInvitation(id: run.id, endpoint: address)
+                XCTFail("Sharing started before the replacement stream delivered a picture")
+            } catch { XCTAssertEqual(error as? SessionError, .unauthorized) }
+        }
+
+        let resumed = try XCTUnwrap(replacement)
+        XCTAssertFalse(initial.inputKey == resumed.inputKey)
+        XCTAssertEqual(resumed.daylightEndpoint, address)
+        try await receivePictures(resumed, from: host) {
+            let invitation = try await client.sharingInvitation(id: run.id, endpoint: address)
+            let remote = try await SharingSession.connect(invitation, grants: [.receiveText, .sendText])
+            defer { remote.stop() }
+            let local = try XCTUnwrap(run.sharing())
+            XCTAssertEqual(local.permissions, [.sendText])
+            XCTAssertEqual(remote.permissions, [.receiveText])
+            let source = NSPasteboard.withUniqueName(), destination = NSPasteboard.withUniqueName()
+            defer { source.releaseGlobally(); destination.releaseGlobally() }
+            let origin = SharingPasteboard(source), target = SharingPasteboard(destination)
+            let inbox = SharingInbox(remote)
+            let sample = "Resume 🌅"
+            _ = try origin.write(sample, ifUnchanged: origin.changeCount)
+            let before = target.changeCount
+            try local.sendClipboard(from: origin)
+            try await inbox.take(.text(sample))
+            try remote.applyClipboard(sample, to: target, ifUnchanged: before)
+            XCTAssertTrue(try target.read().1 == sample)
+            _ = try target.write("New local content", ifUnchanged: target.changeCount)
+            XCTAssertThrowsError(try remote.sendClipboard(from: target))
+            XCTAssertThrowsError(try local.applyClipboard(sample, to: origin, ifUnchanged: origin.changeCount))
+        }
+        try await expectDisconnect(host)
+        XCTAssertEqual(input.releases, 1)
     }
 
     func testEitherPeerCanRestrictTheStreamToH264() async throws {

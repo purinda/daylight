@@ -539,3 +539,20 @@ forgotten and the host returned to available. The same clipboard denial
 checks passed after simulated sleep and link loss. All 15 focused tests
 passed in both modes plus four more release revocation runs. Next check
 a live resume with narrower grants and a fresh authenticated channel.
+
+## 01:47 AEDT · Live resume and one-way consent
+
+Resumed a live 1440p HEVC stream as a 720p H.264 stream using the
+production client, fresh credentials and a narrower local decision.
+The old input device released once. Both sides lost their original
+sharing grants and the client could obtain no sharing ticket before
+the replacement stream delivered a picture. Only host-to-client text
+had matching grants. That direction succeeded on isolated pasteboards.
+The reverse direction failed for new local content and neither side
+received file permission. Disconnect returned the host to available.
+
+Both complete suites passed 386 Swift and 68 Rust tests per mode, plus
+18 Linux tests. Clippy, formatting, strict C checks, diff checks and
+local arm64 bundle verification passed. The earlier network failures did
+not recur in the full run. Next test a complete picture loss where
+parity cannot repair the stream.

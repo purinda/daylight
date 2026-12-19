@@ -55,6 +55,7 @@ service starts as part of this milestone.
 - [x] Bound file data awaiting receiver confirmation and repeat the clipboard latency checks under load on loopback.
 - [x] Check clipboard, simultaneous file transfers and recorded input while the real client decodes moving 4K HEVC on loopback.
 - [x] Revoke a controller while both peers write files. Verify cleanup, input release, removal of trust and rejection of stale clipboard actions.
+- [x] Resume a live stream with a new codec and narrower permissions. Verify that only the freshly negotiated clipboard direction works.
 - [ ] Repeat the measurements across a real network.
 
 ## 6. Streaming and input

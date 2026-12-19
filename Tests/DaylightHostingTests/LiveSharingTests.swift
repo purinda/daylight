@@ -12,52 +12,6 @@ import os
 final class LiveSharingTests: XCTestCase {
     private let all: SharingPermissions = [.sendText, .receiveText, .sendFiles, .receiveFiles]
 
-    @MainActor
-    private final class Inbox {
-        private enum Failure: Error { case timedOut }
-        private var pending: [SharingEvent] = []
-        private var waiting: (event: SharingEvent, completion: CheckedContinuation<Void, Error>)?
-        private var reader: Task<Void, Never>?
-
-        init(_ session: SharingSession) {
-            let events = session.events
-            reader = Task { [weak self] in
-                for await event in events {
-                    guard let self else { return }
-                    if let waiting = self.waiting, waiting.event == event {
-                        self.waiting = nil
-                        waiting.completion.resume()
-                    } else {
-                        self.pending.append(event)
-                    }
-                }
-            }
-        }
-
-        deinit { reader?.cancel() }
-
-        func take(_ event: SharingEvent) async throws {
-            if let index = pending.firstIndex(of: event) {
-                pending.remove(at: index)
-                return
-            }
-            // One consumer per endpoint. Resume it on delivery so measured
-            // clipboard latency never includes a polling interval.
-            precondition(waiting == nil)
-            let timer = Task {
-                try await Task.sleep(for: .seconds(5))
-                try Task.checkCancellation()
-                let completion = waiting?.completion
-                waiting = nil
-                completion?.resume(throwing: Failure.timedOut)
-            }
-            defer { timer.cancel() }
-            try await withCheckedThrowingContinuation {
-                waiting = (event, $0)
-            }
-        }
-    }
-
     func testTwoWayClipboardAndFilesOnLiveStream() async throws {
         try await exchange(ending: .sleep)
     }
@@ -169,7 +123,7 @@ final class LiveSharingTests: XCTestCase {
             replay.stop()
             XCTFail("Ticket was accepted twice")
         } catch {}
-        let localInbox = Inbox(local), remoteInbox = Inbox(remote)
+        let localInbox = SharingInbox(local), remoteInbox = SharingInbox(remote)
         // Each endpoint has a single pasteboard counter for the whole session.
         let origin = NSPasteboard.withUniqueName(), target = NSPasteboard.withUniqueName()
         defer { origin.releaseGlobally(); target.releaseGlobally() }
@@ -257,7 +211,7 @@ final class LiveSharingTests: XCTestCase {
     }
 
     private func clipboard(_ local: SharingSession, _ remote: SharingSession,
-                           _ localInbox: Inbox, _ remoteInbox: Inbox,
+                           _ localInbox: SharingInbox, _ remoteInbox: SharingInbox,
                            _ origin: NSPasteboard, _ target: NSPasteboard) async throws {
         let a = SharingPasteboard(origin), b = SharingPasteboard(target)
         let text = "First line\r\n🌄 Sí 日本語"
@@ -283,7 +237,7 @@ final class LiveSharingTests: XCTestCase {
     }
 
     private func files(_ local: SharingSession, _ remote: SharingSession,
-                       _ localInbox: Inbox, _ remoteInbox: Inbox) async throws {
+                       _ localInbox: SharingInbox, _ remoteInbox: SharingInbox) async throws {
         let manager = FileManager.default
         let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try manager.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -336,7 +290,7 @@ final class LiveSharingTests: XCTestCase {
     @MainActor
     private struct LoadPeer {
         let session: SharingSession
-        let inbox: Inbox
+        let inbox: SharingInbox
         let board: SharingPasteboard
 
         func copy(to peer: LoadPeer, sequence: Int) async throws -> Duration {
