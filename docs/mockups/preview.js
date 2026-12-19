@@ -15,7 +15,8 @@ function reviewBar(view) {
       ['two-way','Two-way'],['stats','Statistics'],['debug','Debug statistics']],
     computers: [['computers','Computers'],['picture','Picture'],['discover','Add Computer'],['saved-connect','Saved access · Connect']]
   }[view];
-  const compare = view === 'sharing' ? 'sharing/compare.html' :
+  const compare = host.clients ? 'access/compare.html' + (view === 'sharing' ? '#saved-client' : '') :
+    view === 'sharing' ? 'sharing/compare.html' :
     view === 'hosting' && host.optionalIP ? 'sharing/compare.html#any-ip' : 'compare.html';
   review.innerHTML = `<strong>Prototype</strong><nav>${[['computers','Computers'],['desktop','Desktop'],['sharing','Sharing'],['hosting','Hosting']].map(
     ([key,label]) => button(label,'navigate','',`data-view="${key}" aria-current="${key === view}"`)).join('')}</nav>

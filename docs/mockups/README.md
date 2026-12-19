@@ -7,6 +7,8 @@ network or device permissions are used.
 
 | Entry | What to try |
 | --- | --- |
+| [Saved access per device](access/compare.html) | Compare session approvals with the proposed pairing, saved controls and direct connection. |
+| [Paired Devices](access/index.html) | Edit Orchid and Cedar independently, then switch to Sharing to connect as Orchid. |
 | [Computers](index.html) | Discover or add a sample computer. Pair with Orchid, or edit Studio’s picture and connect. |
 | [Desktop](session-controls/index.html) | [Control guide](session-controls/README.md) for the pull-down bar, example clipboard and keyboard profiles. |
 | [Clipboard, files and host access](sharing/compare.html) | Compare the current and proposed Mac controls. Each screenshot opens that step in the interactive mockup. |
@@ -17,7 +19,50 @@ network or device permissions are used.
 | [Design comparison](compare.html) | Seven side-by-side views of the original client and approved Apple silicon hosting journey. Click any image to try that screen. |
 | [Debug](debug.html) | Example timing trace and simulated benchmark. The ordinary prototype never loads debug.js. |
 
-## Proposed client and host changes
+## Proposed saved access
+
+The [interactive comparison](access/compare.html) shows the Mac host
+and Mac client together. The sample host is Harbor. The client is Orchid.
+The two sides use the same permissions in this walkthrough. Switch between
+**Hosting** and **Sharing** below the window to try both sides. Opening a
+different sample state or reloading starts that example from scratch.
+
+| Earlier session approvals | Proposed saved settings |
+| --- | --- |
+| The host pairs a device, then approves access on every connection. | On the [first pairing](index.html?view=device-pin), the host sees all seven options on. Changes are saved against the client’s certificate. The device can reconnect while hosting is on. |
+| The client chooses clipboard and file directions again. | On the [client](index.html?view=saved-connect), **Connect** opens the desktop with the saved permissions. Only new plain text syncs. Incoming files save to `Downloads/Daylight` and stay closed. |
+| The host can forget a paired device to remove access. | The host can also block a device without forgetting it. [Older pairings](index.html?view=device-upgrade) start blocked and get one review before hosting. Cancel leaves hosting off. |
+
+1. On [Harbor](index.html?view=device-setup), choose **Start Hosting**.
+   Advertising is off. Leave **Allowed Device IP** blank or specify a
+   single client. On the sample Ethernet network Orchid uses
+   `192.168.1.42` and Cedar uses `192.168.1.58`. An IP filter applies in
+   addition to pairing.
+2. Click **Pair Orchid** below the window. Check the address and expand
+   **Certificate** to see the full sample fingerprint. Enter **4826** and
+   choose **Pair & Allow**. To limit access, change any option first.
+   Turn off **Allow Connections** to pair without allowing access.
+   Decline, an incorrect PIN or a timeout leaves the device unpaired.
+3. Click **Sharing** below the window, then **Connect**. Try a sample
+   copy before opening **Clipboard & Files**. **Stop Sharing** cancels
+   unfinished transfers and pauses sharing for this connection. The next
+   connection uses the saved settings again.
+4. Switch back to **Hosting** and open **Paired Devices**. Change access
+   for Orchid. **Save & Disconnect** immediately ends the affected session
+   and cancels transfers. Reconnect to use the new permissions. Editing
+   Cedar leaves Orchid connected. To compare both devices, start from
+   [two saved clients](index.html?view=device-ready). Only one client can
+   be connected at a time.
+5. To block future connections, turn off **Allow Connections** and save.
+   To restore access, turn it back on. **Forget Device** removes the
+   pairing and its settings, so a fresh PIN is required. **End Session**
+   allows reconnection. **Stop Hosting** keeps the pairing but takes the
+   host offline. Hosting requires Daylight to stay open.
+
+[Host options](access/devices.png) · [First pairing](access/pairing.png) ·
+[Client panel](access/client.png) · [Limited permissions](36-saved-limited.png)
+
+## Earlier per-session sharing design
 
 The [review](sharing/compare.html) uses two sample Macs. Orchid is the
 client and Harbor is the host. The two examples run independently. They
@@ -126,6 +171,8 @@ for the client sharing flow and `swift Scripts/mockups.swift sharing-review`
 to rebuild the side-by-side images after rendering their source scenes.
 Use `sharing-demo` for the sample clipboard walkthrough image.
 The client detail renders focus on the toolbar and its active controls.
+Use `device-check` and `saved-check` to exercise the saved access walkthrough.
+Use `access-review` to regenerate its comparisons after rendering the scenes.
 
 [Picker](01-hosts.png) · [Desktop](02-desktop.png) ·
 [Statistics](03-statistics.png) · [Debug statistics](04-debug-statistics.png)

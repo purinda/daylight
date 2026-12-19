@@ -1,6 +1,7 @@
 const tabs = document.querySelectorAll('nav a');
-const sharing = document.body.classList.contains('sharing-review');
-check(tabs.length === (sharing ? 11 : 7), 'Compare all screens');
+const access = document.body.classList.contains('access-review');
+const sharing = !access && document.body.classList.contains('sharing-review');
+check(tabs.length === (access ? 9 : sharing ? 11 : 7), 'Compare all screens');
 for (const tab of tabs) {
   tab.click();
   await wait(60);
@@ -28,4 +29,10 @@ if (sharing) {
     'Client and host entry points');
   check(find('#proposalName').textContent === 'Incoming address' && find('#after').innerText.includes('PIN'),
     'Allow any IP keeps pairing approval');
+}
+if (access) {
+  check(find('header .primary').href.endsWith('?view=device-settings') && find('header .btn').href.endsWith('?view=saved-connect'),
+    'Both sides of the saved access walkthrough');
+  check(find('#proposal').href.endsWith('?view=device-upgrade') && find('#after').innerText.includes('start blocked'),
+    'Older pairings need deliberate review');
 }

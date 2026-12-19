@@ -93,14 +93,12 @@ final class Mockups: NSObject, WKNavigationDelegate {
         print("\(name).png, \(png.count) bytes")
     }
 
-    func renderSharingReview() async throws {
+    func renderReview(_ directory: String, scenes: [(String, String)]) async throws {
         let original = view.frame.size
         defer { view.frame.size = original }
         view.frame.size = CGSize(width: 1320, height: 1020)
-        try await load(root.appendingPathComponent("mockups/sharing/compare.html"))
-        for (key, name) in [("sharing", "client"), ("sharing-live", "directions"),
-                            ("sharing-copy", "automatic"), ("sharing-collision", "transfers"),
-                            ("auto-access", "approval"), ("any-ip", "host")] {
+        try await load(root.appendingPathComponent("mockups/\(directory)/compare.html"))
+        for (key, name) in scenes {
             _ = try await view.evaluateJavaScript("document.querySelector('nav a[href=\"#\(key)\"]').click()")
             try await Task.sleep(for: .milliseconds(350))
             try await check("""
@@ -113,8 +111,8 @@ final class Mockups: NSObject, WKNavigationDelegate {
             }
             let config = WKSnapshotConfiguration()
             config.rect = CGRect(x: 28, y: top - 20, width: view.frame.width - 56, height: height + 40).integral
-            config.snapshotWidth = NSNumber(value: config.rect.width * 0.625)
-            try await save(config, as: "sharing/\(name)")
+            config.snapshotWidth = NSNumber(value: config.rect.width * (directory == "access" ? 0.9 : 0.625))
+            try await save(config, as: "\(directory)/\(name)")
         }
     }
 
@@ -164,10 +162,16 @@ final class Mockups: NSObject, WKNavigationDelegate {
         try await open("pin", capture: false)
         try await check("sheet.open && !$('#sheet').innerText.includes('4826') && $('#simulator').innerText.includes('4826')")
         try await check("$('#simulator').getBoundingClientRect().bottom <= innerHeight")
+        try await load(base.appendingPathComponent("access/index.html"))
+        try await check("sheet.open && $('.device-options') && $('#connections',sheet).checked && sheet.scrollHeight <= sheet.clientHeight + 1")
+        try await open("saved-client", capture: false)
+        try await check("!pop.hidden && !sheet.open && $('#simulator').getBoundingClientRect().bottom <= innerHeight")
         view.appearance = NSAppearance(named: .aqua)
         try await load(base.appendingPathComponent("compare.html"))
         try await test("Comparison")
         try await load(base.appendingPathComponent("sharing/compare.html"))
+        try await test("Comparison")
+        try await load(base.appendingPathComponent("access/compare.html"))
         try await test("Comparison")
     }
 
@@ -189,7 +193,7 @@ final class Mockups: NSObject, WKNavigationDelegate {
                       ("device-upgrade","31-device-review"), ("device-ready","32-device-ready"),
                       ("device-blocked","33-device-blocked"), ("saved-connect","34-saved-connect"),
                       ("saved-client","35-saved-client"), ("saved-limited","36-saved-limited"),
-                      ("saved-ended","37-saved-ended")]
+                      ("saved-ended","37-saved-ended"), ("current-devices","38-current-devices")]
         let selected = CommandLine.arguments.dropFirst()
         if selected.isEmpty || selected.contains("check") {
             try await open("computers", capture: false)
@@ -222,7 +226,13 @@ final class Mockups: NSObject, WKNavigationDelegate {
             try await checkLinks()
         }
         if selected.isEmpty || selected.contains("sharing-review") {
-            try await renderSharingReview()
+            try await renderReview("sharing", scenes: [("sharing", "client"), ("sharing-live", "directions"),
+                ("sharing-copy", "automatic"), ("sharing-collision", "transfers"),
+                ("auto-access", "approval"), ("any-ip", "host")])
+        }
+        if selected.isEmpty || selected.contains("access-review") {
+            try await renderReview("access", scenes: [("device-settings", "devices"),
+                ("device-pin", "pairing"), ("saved-client", "client")])
         }
         if selected.isEmpty || selected.contains("sharing-demo") {
             try await renderSharingDemo()

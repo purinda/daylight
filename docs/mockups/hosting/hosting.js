@@ -4,7 +4,7 @@
 const hostScenes = [
   ['hosting','Hosting off'], ['permission','Screen recording denied'], ['waiting','Ready to pair'],
   ['pin','Pairing request'], ['paired','Paired device'], ['access','Session permissions'],
-  ['armed','Waiting for connection'], ['live','Connected'], ['incoming','Incoming file'],
+  ['armed','Waiting for connection'], ['live','Connected'], ['current-devices','Current · Paired Devices'], ['incoming','Incoming file'],
   ['receiving','Receiving a file'], ['sent','File saved'], ['failed','Transfer failed'],
   ['lost','Network disconnected'], ['expired','Approval expired'], ['moonlight','Moonlight session'],
   ['current-setup','Current · IP required'], ['any-ip','Proposed · Any IP'],
@@ -513,6 +513,7 @@ function previewHost(scene) {
   showHost();
   if (scene === 'pin' || scene === 'any-pin') pairingPrompt();
   if (scene === 'access' || scene === 'auto-access') accessPrompt();
+  if (scene === 'current-devices') devices();
   if (scene === 'incoming') fileRequest(true);
   if (['receiving','failed','sent'].includes(scene)) {
     const t = {...sampleFiles.incoming, incoming:true};
