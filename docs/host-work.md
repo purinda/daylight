@@ -966,3 +966,19 @@ input, clipboard and file checks took 22.96 seconds. The live host-side
 sharing stop also passed. No intermittent startup error occurred in
 those runs. Keep the original network deadlines and retry rules while
 gathering evidence. The diagnostics change is confined to tests.
+
+## 03:33 AEDT · Capture interrupted before the first picture
+
+Three new tests passed in debug and release with a paired Daylight
+controller and the embedded host. Held the ScreenCaptureKit start
+completion on an isolated session while injecting valid samples. Tested
+client disconnect, a start error and the real ten-second deadline.
+No pictures, audio packets, input devices or sharing tickets escaped.
+All three stopped once, cleared queued pixels and PCM, preserved pairing
+and refused to reuse the grant. An explicitly approved retry decoded
+pictures and exchanged text and files both ways despite old callbacks.
+
+The tests stub the native producer and keep the audio decoder in memory.
+No real display or pasteboard was read. Host-initiated failure took
+roughly two seconds longer than client disconnect. Next check the
+client termination callback directly when the host ends a stream.

@@ -279,6 +279,14 @@ aspect ratio and captures the cursor. It supplies video-range NV12 SDR
 surfaces directly to VideoToolbox. The media clock pulls the latest
 surface, including on a static desktop. Shutdown rejects late callbacks.
 
+The [startup tests](../Tests/DaylightHostingTests/LoopbackStartup.swift)
+hold the native capture completion while valid video and audio samples
+arrive. No samples leave the host and no input device or sharing ticket
+is available before startup succeeds. Client disconnect, capture failure
+and the ten-second deadline each stop the capture once and clear both
+queues. The tests deliver old callbacks while the next authorized stream
+is sharing text and files in both directions.
+
 After the first keyframe the host checks two independent ten-second
 deadlines. Authenticated control messages renew one. Sending every
 datagram of a picture successfully renews the other. Either expiry ends

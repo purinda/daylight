@@ -12,7 +12,7 @@ import ScreenCaptureKit
 
 @MainActor
 final class LoopbackStreamTests: LoopbackTestCase {
-    private func pairedHost(allowHEVC: Bool = false, sharing: Bool = false) async throws
+    func pairedHost(allowHEVC: Bool = false, sharing: Bool = false) async throws
         -> (EmbeddedHost, HostRun, HostEndpoint, SunshineSessionClient, Data) {
         let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter()))
         let run = try await host.startLoopback(name: "Test Mac", streaming: true, sharing: sharing,
@@ -309,7 +309,7 @@ final class LoopbackStreamTests: LoopbackTestCase {
 
     // The client disconnect must relinquish the lease without a
     // manual cancel or a restart of the host.
-    private func expectDisconnect(_ host: EmbeddedHost) async throws {
+    func expectDisconnect(_ host: EmbeddedHost) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(3))
         while host.status == .inSession, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
@@ -618,12 +618,12 @@ final class LoopbackStreamTests: LoopbackTestCase {
         }
     }
 
-    private func receivePictures(_ launch: StreamLaunch,
-                                 observe: @escaping @Sendable (Data, CMVideoCodecType) -> Void = { _, _ in },
-                                 from host: EmbeddedHost, stream: StreamSession = StreamSession(),
-                                 decoder: VideoDecoder = VideoDecoder(),
-                                 allowHEVC: Bool = false, expectedCodec: HostVideoCodec = .h264,
-                                 whileConnected: () async throws -> Void = {}) async throws {
+    func receivePictures(_ launch: StreamLaunch,
+                         observe: @escaping @Sendable (Data, CMVideoCodecType) -> Void = { _, _ in },
+                         from host: EmbeddedHost, stream: StreamSession = StreamSession(),
+                         decoder: VideoDecoder = VideoDecoder(),
+                         allowHEVC: Bool = false, expectedCodec: HostVideoCodec = .h264,
+                         whileConnected: () async throws -> Void = {}) async throws {
         let received = OSAllocatedUnfairLock(initialState: Set<CMVideoCodecType>())
         defer { decoder.shutdown() }
         try await stream.startLoopback(launch, allowHEVC: allowHEVC) { data, codec in
