@@ -1,7 +1,7 @@
 import AppKit
-import DaylightClipboard
 import SwiftUI
 import XCTest
+@testable import DaylightClipboard
 @testable import DaylightHosting
 
 /// Both ends use the real Rust protocol on the same serial queue. No ports,
@@ -51,8 +51,9 @@ final class HostSharingModelTests: XCTestCase {
         }
     }
 
-    private func exercise(_ permissions: SharingPermissions,
-                          _ test: (HostSharingModel, SharingSession, NSPasteboard, SharingPeer) async throws -> Void) async throws {
+    private func exercise(_ permissions: SharingPermissions, board shared: NSPasteboard? = nil,
+                          provider: SharingPasteboard.ReadString? = nil,
+                          _ test: (HostSharingModel, SharingSession, NSPasteboard, SharingPeer, URL) async throws -> Void) async throws {
         let queue = DispatchQueue(label: "test.daylight.sharing.controls")
         let a = LocalChannel(queue), b = LocalChannel(queue)
         a.peer = b
@@ -60,132 +61,156 @@ final class HostSharingModelTests: XCTestCase {
         let all: SharingPermissions = [.sendText, .receiveText, .sendFiles, .receiveFiles]
         let local = SharingSession(queue: queue, pipe: a, engine: try .init(local: permissions, remote: all.rawValue))
         let remote = SharingSession(queue: queue, pipe: b, engine: try .init(local: all, remote: permissions.rawValue))
-        let first = NSPasteboard.withUniqueName(), second = NSPasteboard.withUniqueName()
-        let model = HostSharingModel(board: SharingPasteboard(first))
+        let first = shared ?? NSPasteboard.withUniqueName(), second = NSPasteboard.withUniqueName()
+        let root = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        let board = provider.map { SharingPasteboard(first, readString: $0) } ?? SharingPasteboard(first)
+        let model = HostSharingModel(board: board, downloads: root)
         defer {
             model.detach()
             local.stop()
             remote.stop()
-            first.releaseGlobally()
+            try? FileManager.default.removeItem(at: root)
+            if shared == nil { first.releaseGlobally() }
             second.releaseGlobally()
         }
         queue.sync { local.listen(); remote.listen() }
         model.attach(local)
         XCTAssertEqual(model.permissions, permissions)
         try await test(model, local, first, SharingPeer(session: remote, inbox: SharingInbox(remote),
-                                                       board: SharingPasteboard(second)))
+                                                       board: SharingPasteboard(second)), root)
     }
 
-    func testApprovalIsForExactTextOnlyAndNeverReflectsAReceivedCopy() async throws {
-        try await exercise([.sendText, .receiveText]) { model, local, privateBoard, peer in
+    func testOnlyNewLocalCopiesSyncAndReceivedChangesAreNotReflected() async throws {
+        try await exercise([.sendText, .receiveText]) { model, local, privateBoard, peer, _ in
             let board = SharingPasteboard(privateBoard)
+            model.detach()
             let count = try board.write("café", ifUnchanged: board.changeCount)
             do {
                 try await local.sendClipboard(from: board, matching: (count, "cafe\u{301}"))
-                XCTFail("Equivalent Unicode with different bytes must require a new preview")
+                XCTFail("Equivalent Unicode must not satisfy byte-exact matching")
             } catch { XCTAssertEqual(error as? SharingFailure, .denied) }
-            model.previewText()
-            try await waitUntil { model.prompt != nil }
-            let stale = try XCTUnwrap(model.prompt)
-            _ = try board.write("Changed", ifUnchanged: count)
-            model.approve(stale)
-            try await waitUntil { !model.usingClipboard }
-            guard case .error = model.notice else { return XCTFail("A changed preview was accepted") }
-            model.previewText()
-            try await waitUntil { model.prompt != nil }
-            model.approve(stale)
-            model.approve(try XCTUnwrap(model.prompt))
-            _ = try await peer.inbox.takeText("Changed")
+            _ = try board.write("Already on the clipboard", ifUnchanged: count)
+            model.attach(local)
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertNil(model.notice)
+            _ = try board.write("New copy", ifUnchanged: board.changeCount)
+            _ = try await peer.inbox.takeText("New copy")
             try await waitUntil { model.notice == .textSent }
 
-            _ = try peer.board.write("Meeting at 8 🌄", ifUnchanged: peer.board.changeCount)
+            let text = "Meeting at 8 🌄"
+            _ = try peer.board.write(text, ifUnchanged: peer.board.changeCount)
             try await peer.session.sendClipboard(from: peer.board)
-            try await waitUntil { model.prompt != nil }
-            try await board.expectText("Changed")
-            model.approve(try XCTUnwrap(model.prompt))
+            try await waitUntil { model.notice == .textCopied }
+            try await board.expectText(text)
+            XCTAssertTrue(board.isRemoteCopy)
+            await local.expectClipboardFailure(from: board, SharingFailure.denied)
+            try await Task.sleep(for: .milliseconds(300))
             XCTAssertEqual(model.notice, .textCopied)
-            try await board.expectText("Meeting at 8 🌄")
-            model.previewText()
-            try await waitUntil { model.prompt != nil }
-            model.approve(try XCTUnwrap(model.prompt))
-            try await waitUntil { !model.usingClipboard }
-            guard case .error = model.notice else { return XCTFail("A remote copy was reflected") }
+            _ = try board.write(text, ifUnchanged: board.changeCount)
+            _ = try await peer.inbox.takeText(text)
+            try await waitUntil { model.notice == .textSent }
+            _ = try board.write("Final", ifUnchanged: board.changeCount)
+            _ = try await peer.inbox.takeText("Final")
+        }
+    }
+
+    func testConcurrentSessionsDoNotForwardOnePeersTextToAnother() async throws {
+        try await exercise([.receiveText]) { first, _, pasteboard, origin, _ in
+            try await self.exercise([.sendText], board: pasteboard) { second, _, _, other, _ in
+                _ = try origin.board.write("Stay on this Mac", ifUnchanged: origin.board.changeCount)
+                try await origin.session.sendClipboard(from: origin.board)
+                try await self.waitUntil { first.notice == .textCopied }
+                try await Task.sleep(for: .milliseconds(300))
+                XCTAssertNil(second.notice)
+                let local = SharingPasteboard(pasteboard)
+                _ = try local.write("Explicit local copy", ifUnchanged: local.changeCount)
+                _ = try await other.inbox.takeText("Explicit local copy")
+            }
         }
     }
 
     func testDisabledDirectionsAndSensitiveClipboardStayUnavailable() async throws {
-        try await exercise([.sendText, .receiveFiles]) { model, _, board, _ in
-            model.chooseFile()
-            XCTAssertNil(model.prompt)
+        try await exercise([.sendText, .receiveFiles]) { model, _, board, peer, _ in
+            XCTAssertFalse(model.canSendFile)
             board.declareTypes([.string, .init("org.nspasteboard.ConcealedType")], owner: nil)
             board.setString("protected", forType: .string)
-            model.previewText()
-            try await waitUntil { !model.usingClipboard }
-            XCTAssertNil(model.prompt)
-            guard case .error = model.notice else { return XCTFail("Protected text was exposed") }
+            try await waitUntil { model.notice == .error("Protected text skipped.") }
+            board.clearContents()
+            board.setString(String(repeating: "é", count: 16_385), forType: .string)
+            try await waitUntil { model.notice == .error("Text over 32 KiB skipped.") }
+            board.clearContents()
+            board.setString("Allowed", forType: .string)
+            _ = try await peer.inbox.takeText("Allowed")
         }
     }
 
-    func testLocalChangeDetachAndSessionEndRetireOldApprovals() async throws {
-        try await exercise([.receiveText]) { model, local, first, peer in
+    func testDetachAndSessionEndRetireObserversAndOldPermissions() async throws {
+        try await exercise([.receiveText]) { model, local, first, peer, _ in
             let board = SharingPasteboard(first)
             @MainActor func send(_ text: String) async throws {
                 _ = try peer.board.write(text, ifUnchanged: peer.board.changeCount)
                 try await peer.session.sendClipboard(from: peer.board)
-                try await waitUntil { model.prompt != nil }
             }
             try await send("First")
+            try await waitUntil { model.notice == .textCopied }
             _ = try board.write("Local", ifUnchanged: board.changeCount)
-            model.approve(try XCTUnwrap(model.prompt))
-            try await board.expectText("Local")
-            try await send("Second")
-            let stale = try XCTUnwrap(model.prompt)
             model.detach()
-            XCTAssertNil(model.prompt)
+            XCTAssertNil(model.notice)
             XCTAssertTrue(model.permissions.isEmpty)
             XCTAssertEqual(local.permissions, [.receiveText])
+            try await send("Second")
+            try await Task.sleep(for: .milliseconds(120))
+            try await board.expectText("Local")
             model.attach(local)
             try await send("Third")
-            model.approve(stale)
-            try await board.expectText("Local")
+            try await waitUntil { model.notice == .textCopied }
+            try await board.expectText("Third")
             local.stop()
-            try await waitUntil { model.prompt == nil && model.permissions.isEmpty }
+            try await waitUntil { model.permissions.isEmpty && model.notice == nil }
         }
     }
 
-    func testBidirectionalFilesRetryCollisionAndWaitForBothReceipts() async throws {
-        try await exercise([.sendFiles, .receiveFiles]) { model, local, _, peer in
-            let folder = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
-            let downloads = folder.appending(component: "Downloads")
-            try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: folder) }
+    func testDetachCancelsPromisedTextAndReattachingSkipsIt() async throws {
+        let pause = StoragePause()
+        defer { pause.release() }
+        try await exercise([.sendText], provider: { board in
+            let text = board.string(forType: .string)
+            if text == "Waiting for owner" { try pause.wait() }
+            return text
+        }) { model, session, pasteboard, peer, _ in
+            let board = SharingPasteboard(pasteboard)
+            _ = try board.write("Waiting for owner", ifUnchanged: board.changeCount)
+            try await pause.waitUntilBlocked()
+            model.detach()
+            model.attach(session)
+            pause.release()
+            try await Task.sleep(for: .milliseconds(250))
+            XCTAssertNil(model.notice)
+            _ = try board.write("After reattaching", ifUnchanged: board.changeCount)
+            _ = try await peer.inbox.takeText("After reattaching")
+        }
+    }
+
+    func testBidirectionalFilesKeepBothNamesAndWaitForBothReceipts() async throws {
+        try await exercise([.sendFiles, .receiveFiles]) { model, local, _, peer, folder in
             let source = folder.appending(component: "Trail guide.pdf")
-            let target = downloads.appending(component: source.lastPathComponent)
             let bytes = Data(repeating: 0x4e, count: 1_048_577)
             try bytes.write(to: source)
-            model.chooseFile()
-            let request = try XCTUnwrap(model.prompt)
-            let file = try await model.prepareFile(source, for: request)
-            XCTAssertThrowsError(try peer.session.offer(file))
+            let prepared = try await local.prepareOffer(source)
+            XCTAssertThrowsError(try peer.session.offer(prepared))
+            let saved = folder.appending(path: "Daylight/Trail guide.pdf")
+            try FileManager.default.createDirectory(at: saved.deletingLastPathComponent(), withIntermediateDirectories: false,
+                                                   attributes: [.posixPermissions: 0o700])
+            try Data([42]).write(to: saved)
             let sent = try await peer.session.offer(source)
-            model.approve(request, file: file)
+            model.sendFile(source)
+            try await waitUntil { model.outgoing != nil }
             let outgoing = try XCTUnwrap(model.outgoing)
             let incoming = try await peer.inbox.takeOffer(for: outgoing.id, source: source, size: bytes.count)
-            try await waitUntil { model.prompt != nil }
-            let offer = try XCTUnwrap(model.prompt)
-            model.approve(offer, folder: folder)
-            try await waitUntil {
-                if case .chooseFolder = model.incoming?.state { return true }
-                return false
-            }
-            XCTAssertTrue(try Data(contentsOf: source) == bytes)
             XCTAssertEqual(outgoing.state, .active)
-            let compact = HostSharingControls(model: model, deviceName: "Orchid")
-                .frame(width: 476)
-                .background(Color(nsColor: .textBackgroundColor))
-            try renderHostView(compact, named: "09-transfer-retry", width: 476, maxHeight: 265)
-            model.chooseFolder(for: try XCTUnwrap(model.incoming).id)
-            model.approve(try XCTUnwrap(model.prompt), folder: downloads)
+            XCTAssertFalse(model.canSendFile)
+
             let received = folder.appending(component: "peer.bin")
             let pause = StoragePause()
             var held = true
@@ -202,78 +227,92 @@ final class HostSharingModelTests: XCTestCase {
             try await peer.inbox.take(.sent(sent))
             try await peer.inbox.take(.received(incoming))
             try await waitUntil { model.incoming?.state == .saved && model.outgoing?.state == .sent }
-            XCTAssertTrue(try Data(contentsOf: target) == bytes)
+            XCTAssertEqual(model.incoming?.displayName, "Trail guide 2.pdf")
+            XCTAssertTrue(try Data(contentsOf: folder.appending(path: "Daylight/Trail guide 2.pdf")) == bytes)
+            XCTAssertEqual(try Data(contentsOf: saved), Data([42]))
             XCTAssertTrue(try Data(contentsOf: received) == bytes)
-            XCTAssertThrowsError(try local.offer(file))
+            let compact = HostSharingControls(model: model, deviceName: "Orchid")
+                .frame(width: 476)
+                .background(Color(nsColor: .textBackgroundColor))
+            try renderHostView(compact, named: "09-transfers-saved", width: 476, maxHeight: 265)
             model.dismissTransfer(outgoing.id)
             XCTAssertNil(model.outgoing)
             XCTAssertEqual(model.incoming?.state, .saved)
+            XCTAssertTrue(model.canSendFile)
+            let another = try local.offer(prepared)
+            let offer = try await peer.inbox.takeOffer(for: another, source: source, size: bytes.count)
+            try peer.session.decline(offer)
+            try await waitUntil { local.transferredBytes(for: another) == nil }
+            XCTAssertThrowsError(try local.offer(prepared))
         }
     }
 
     func testCancellationAndDeclineAreScopedToOneFileDirection() async throws {
-        try await exercise([.sendFiles, .receiveFiles]) { model, _, _, peer in
-            let source = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+        try await exercise([.sendFiles, .receiveFiles]) { model, _, _, peer, folder in
+            let source = folder.appending(component: "item")
             try Data([1, 2, 3]).write(to: source)
-            defer { try? FileManager.default.removeItem(at: source) }
-            model.chooseFile()
-            let request = try XCTUnwrap(model.prompt)
-            let file = try await model.prepareFile(source, for: request)
-            model.approve(request, file: file)
+            model.sendFile(source)
+            try await waitUntil { model.outgoing != nil }
             let outgoing = try XCTUnwrap(model.outgoing)
             let remote = try await peer.inbox.takeOffer(for: outgoing.id, source: source, size: 3)
-            let other = try await peer.session.offer(source)
-            try await waitUntil { model.prompt != nil }
+            let unsafe = folder.appending(component: ".hidden")
+            try Data([9]).write(to: unsafe)
+            let other = try await peer.session.offer(unsafe)
+            try await peer.inbox.take(.declined(other))
+            XCTAssertEqual(model.incoming?.state, .declined)
+            XCTAssertEqual(model.outgoing?.state, .active)
             model.cancel(outgoing.id)
             try await peer.inbox.take(.cancelled(remote))
             try await waitUntil { model.outgoing?.state == .cancelled }
-            model.dismiss(try XCTUnwrap(model.prompt))
-            try await peer.inbox.take(.declined(other))
-            XCTAssertNil(model.prompt)
 
-            let withdrawn = try await peer.session.offer(source)
-            try await waitUntil { model.prompt != nil }
+            let next = try await peer.session.prepareOffer(source)
+            let withdrawn = try peer.session.offer(next)
             try peer.session.cancel(withdrawn)
-            try await waitUntil { model.prompt == nil && model.incoming?.state == .cancelled }
+            try await waitUntil { model.incoming?.state == .cancelled }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appending(path: "Daylight/item").path))
         }
     }
 
-    func testSharingControlsAndConfirmationsFitOpaqueNativeSheets() async throws {
-        try await exercise([.sendText, .receiveText, .sendFiles, .receiveFiles]) { model, _, first, peer in
+    func testUnavailableInboxDeclinesWithoutWritingAndNextOfferCanRecover() async throws {
+        try await exercise([.receiveFiles]) { model, _, _, peer, folder in
+            let source = folder.appending(component: "data.txt")
+            let contents = Data([1, 2, 3])
+            try contents.write(to: source)
+            let inbox = folder.appending(component: "Daylight")
+            let manager = FileManager.default
+            try manager.createSymbolicLink(at: inbox, withDestinationURL: folder)
+            let first = try await peer.session.offer(source)
+            try await peer.inbox.take(.declined(first))
+            try await waitUntil { model.incoming?.state == .declined }
+            guard case .error = model.notice else { return XCTFail("Missing save failure") }
+            XCTAssertEqual(try manager.contentsOfDirectory(atPath: folder.path).sorted(), ["Daylight", "data.txt"])
+            try manager.removeItem(at: inbox)
+            let second = try await peer.session.offer(source)
+            try await peer.inbox.take(.sent(second))
+            try await waitUntil { model.incoming?.state == .saved }
+            XCTAssertNil(model.notice)
+            XCTAssertEqual(try Data(contentsOf: inbox.appending(component: "data.txt")), contents)
+        }
+    }
+
+    func testSharingControlsFitNativeHostAndCompactFileRows() async throws {
+        try await exercise([.sendText, .receiveText, .sendFiles, .receiveFiles]) { model, _, _, peer, folder in
             let controls = HostSharingControls(model: model, deviceName: "Orchid")
                 .frame(width: 636)
                 .background(Color(nsColor: .textBackgroundColor))
             try renderHostView(controls, named: "08-sharing-controls", width: 636, maxHeight: 160)
-
-            @MainActor func checkPrompt(_ name: String) async throws {
-                try await waitUntil { model.prompt != nil }
-                let prompt = try XCTUnwrap(model.prompt)
-                let sheet = HostSharingSheet(model: model, deviceName: "Orchid", prompt: prompt)
-                try renderHostView(sheet, named: name, width: 446, maxHeight: 380)
-                model.dismiss(prompt)
-            }
-
-            let folder = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-            defer { try? FileManager.default.removeItem(at: folder) }
             let source = folder.appending(component: "Trail guide.pdf")
-            try Data().write(to: source)
-            let file = try FileHandle(forWritingTo: source)
-            try file.truncate(atOffset: 18_400_000)
-            try file.close()
-            let sent = try await peer.session.offer(source)
-            try await checkPrompt("09-receive-file")
-            try await peer.inbox.take(.declined(sent))
-
-            model.chooseFile()
-            try await checkPrompt("09-send-file")
-            let board = SharingPasteboard(first)
-            _ = try board.write("Lake walk · Saturday morning", ifUnchanged: board.changeCount)
-            model.previewText()
-            try await checkPrompt("09-send-text")
-            _ = try peer.board.write("Meet at the trailhead at 8 am.", ifUnchanged: peer.board.changeCount)
-            try await peer.session.sendClipboard(from: peer.board)
-            try await checkPrompt("09-copy-text")
+            try Data([7]).write(to: source)
+            model.sendFile(source)
+            try await waitUntil { model.outgoing != nil }
+            let outgoing = try XCTUnwrap(model.outgoing)
+            let offer = try await peer.inbox.takeOffer(for: outgoing.id, source: source, size: 1)
+            let row = SharingTransferRow(model: model, file: outgoing, deviceName: "Orchid")
+                .frame(width: 326)
+                .background(Color(nsColor: .textBackgroundColor))
+            try renderHostView(row, named: "09-sending", width: 326, maxHeight: 90)
+            try peer.session.decline(offer)
+            try await waitUntil { model.outgoing?.state == .declined }
         }
     }
 }

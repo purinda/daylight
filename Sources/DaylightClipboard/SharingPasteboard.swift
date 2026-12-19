@@ -25,6 +25,15 @@ package struct SharingPasteboard {
     private static let remoteType = NSPasteboard.PasteboardType("app.daylight.remote-copy")
     package var isRemoteCopy: Bool { board.types?.contains(Self.remoteType) == true }
 
+    package static func skipReason(_ error: Error) -> String? {
+        switch error as? ClipboardFailure {
+        case .protected: "Protected text skipped."
+        case .too_large: "Text over 32 KiB skipped."
+        case .not_text, .invalid: "No shareable text."
+        default: nil
+        }
+    }
+
     package func read() async throws -> (Int, String) {
         try Task.checkCancellation()
         let before = board.changeCount

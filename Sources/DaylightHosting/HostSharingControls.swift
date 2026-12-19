@@ -12,109 +12,125 @@ struct HostSharingControls: View {
     @ObservedObject var model: HostSharingModel
     let deviceName: String
 
+    private var syncsText: Bool {
+        !model.permissions.isDisjoint(with: [.sendText, .receiveText])
+    }
+
     var body: some View {
-        let presented = model.prompt
         VStack(alignment: .leading, spacing: 0) {
-            row("Clipboard", icon: "list.clipboard", sending: .sendText, receiving: .receiveText,
-                button: "Send Text…", disabled: model.usingClipboard, action: model.previewText)
+            row("Clipboard", icon: "list.clipboard") {
+                let direction = model.permissions.direction(.sendText, .receiveText)
+                Text(syncsText ? "Automatic · \(direction)" : direction)
+                    .foregroundStyle(.secondary)
+            }
             Divider()
-            row("Files", icon: "folder", sending: .sendFiles, receiving: .receiveFiles,
-                button: "Send File…", disabled: model.outgoing?.state == .active, action: model.chooseFile)
+            row("Files", icon: "folder") {
+                Text(model.permissions.direction(.sendFiles, .receiveFiles))
+                    .foregroundStyle(.secondary)
+                if model.permissions.contains(.sendFiles) {
+                    Button { model.chooseFile() } label: { Text("Send File…").frame(minWidth: 85) }
+                        .disabled(!model.canSendFile)
+                        .padding(.leading, 8)
+                }
+            }
             VStack(alignment: .leading, spacing: 6) {
-                if let file = model.incoming { transfer(file) }
-                if let file = model.outgoing { transfer(file) }
-                message.foregroundStyle(.secondary)
+                if let file = model.incoming { SharingTransferRow(model: model, file: file, deviceName: deviceName) }
+                if let file = model.outgoing { SharingTransferRow(model: model, file: file, deviceName: deviceName) }
+                if case .error(let message) = model.notice {
+                    Label(message, systemImage: "exclamationmark.circle")
+                        .foregroundStyle(.secondary)
+                } else if model.incoming == nil && model.outgoing == nil {
+                    Text(hint).foregroundStyle(.secondary)
+                }
             }
             .padding(.top, 8)
         }
-        .sheet(item: Binding(get: { model.prompt }, set: { new in
-            if new == nil, let presented { model.dismiss(presented) }
-        })) { request in
-            HostSharingSheet(model: model, deviceName: deviceName, prompt: request)
-                .id(request.id)
-                .presentationBackground(Color(nsColor: .windowBackgroundColor))
-        }
     }
 
-    private func row(_ title: String, icon: String, sending: SharingPermissions, receiving: SharingPermissions,
-                     button: String, disabled: Bool, action: @escaping () -> Void) -> some View {
-        let send = model.permissions.contains(sending)
-        return HStack(spacing: 10) {
+    private var hint: String {
+        let grants = model.permissions
+        if grants.isEmpty { return "Both devices must use compatible versions of Daylight and allow sharing." }
+        var hints: [String] = []
+        if syncsText { hints.append("Newly copied text syncs automatically.") }
+        if grants.contains(.receiveFiles) { hints.append("Incoming files save to Downloads/Daylight and stay closed.") }
+        else if grants.contains(.sendFiles) { hints.append("Choose a file to send to \(deviceName).") }
+        return hints.joined(separator: " ")
+    }
+
+    private func row(_ title: String, icon: String, @ViewBuilder controls: () -> some View) -> some View {
+        HStack(spacing: 10) {
             Image(systemName: icon)
                 .foregroundStyle(.secondary)
                 .frame(width: 19)
                 .accessibilityHidden(true)
             Text(title)
             Spacer()
-            Text(model.permissions.direction(sending, receiving))
-                .foregroundStyle(.secondary)
-            if send {
-                Button(action: action) { Text(button).frame(minWidth: 85) }
-                    .disabled(disabled)
-                    .padding(.leading, 8)
-            }
+            controls()
         }
         .font(.body)
         .frame(minHeight: 52)
     }
+}
 
-    @ViewBuilder private var message: some View {
-        switch model.notice {
-        case .textSent:
-            Text("Text sent to \(deviceName)")
-        case .textCopied:
-            Text("Copied text from \(deviceName)")
-        case .error(let message):
-            Label(message, systemImage: "exclamationmark.circle")
-        case nil:
-            if model.incoming == nil && model.outgoing == nil {
-                Text(model.permissions.isEmpty
-                     ? "Both devices must use compatible versions of Daylight and allow sharing."
-                     : "Only approved directions are available. Nothing is sent automatically.")
-            }
-        }
-    }
+@MainActor
+struct SharingTransferRow: View {
+    @ObservedObject var model: HostSharingModel
+    let file: HostFileTransfer
+    let deviceName: String
 
-    private func status(for file: HostFileTransfer) -> String {
+    private var status: String {
         switch file.state {
-        case .active: return file.id.direction == .incoming ? "Receiving" : "Sending"
-        case .saved: return file.folder.map { "Saved to \($0.lastPathComponent)" } ?? "Saved"
-        case .sent: return "Sent to \(deviceName)"
-        case .declined: return "Declined"
-        case .cancelled: return "Cancelled"
-        case .chooseFolder(let reason): return reason
+        case .active: file.id.direction == .incoming ? "Receiving" : "Sending"
+        case .saved: "Saved to Downloads/Daylight"
+        case .sent: "Sent to \(deviceName)"
+        case .declined: "Declined"
+        case .cancelled: "Cancelled"
         }
     }
 
-    private func transfer(_ file: HostFileTransfer) -> some View {
-        let title = Text(verbatim: file.name).fontWeight(.semibold).truncationMode(.middle).lineLimit(1)
-        let detail = Text(verbatim: status(for: file)).foregroundStyle(.secondary).lineLimit(2)
-        return HStack(spacing: 10) {
-            Image(systemName: "doc.text")
+    private var progress: some View {
+        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+            ProgressView(value: model.progress(for: file))
+                .accessibilityLabel("File progress")
+        }
+    }
+
+    var body: some View {
+        let title = Text(verbatim: file.displayName).fontWeight(.semibold).truncationMode(.middle).lineLimit(1)
+        let detail = Text(verbatim: status).foregroundStyle(.secondary).lineLimit(2)
+        HStack(spacing: 10) {
+            Image(systemName: file.state == .saved || file.state == .sent ? "checkmark.circle" : "doc.text")
                 .foregroundStyle(Color.accentColor)
                 .font(.title2)
                 .accessibilityHidden(true)
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { title; detail }.fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading, spacing: 2) { title; detail }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .help(file.name)
-            switch file.state {
-            case .active:
-                TimelineView(.periodic(from: .now, by: 0.25)) { _ in
-                    ProgressView(value: model.progress(for: file))
-                        .accessibilityLabel("File progress")
+            if file.state == .active {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) { title; detail }
+                            .frame(minWidth: 180, maxWidth: .infinity, alignment: .leading)
+                        progress.frame(width: 136)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        title
+                        let size = ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file)
+                        Text(verbatim: "\(status) · \(size)").foregroundStyle(.secondary)
+                        progress
+                    }
                 }
-                .frame(minWidth: 50, idealWidth: 136, maxWidth: 136)
+                .help(file.displayName)
                 Button("Cancel") { model.cancel(file.id) }
-            case .chooseFolder:
-                Button("Cancel") { model.cancel(file.id) }
-                Button("Choose Folder…") { model.chooseFolder(for: file.id) }
-            default:
+                    .accessibilityLabel("Cancel transfer of \(file.displayName)")
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { title; detail }.fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: 2) { title; detail }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help(file.displayName)
                 Button("Dismiss", systemImage: "xmark") { model.dismissTransfer(file.id) }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
+                    .accessibilityLabel("Dismiss \(file.displayName)")
                     .help("Dismiss")
             }
         }

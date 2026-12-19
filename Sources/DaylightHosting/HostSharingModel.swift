@@ -5,30 +5,19 @@ import DaylightClipboard
 struct HostFileTransfer: Identifiable {
     enum State: Equatable {
         case active, saved, sent, declined, cancelled
-        case chooseFolder(String)
     }
 
     let id: FileTransferID
     let name: String
     let size: UInt64
-    var folder: URL?
+    var download: SharedDownload?
     var state: State = .active
+
+    var displayName: String { download?.savedName ?? name }
 }
 
-/// An approval belongs to one specific preview, even when the sender
-/// offers the same file name or clipboard text more than once.
-struct HostSharingPrompt: Identifiable {
-    enum Request {
-        case sendText(count: Int, text: String)
-        case receiveText(count: Int, delivery: ClipboardDelivery)
-        case sendFile
-        case receiveFile(HostFileTransfer)
-    }
-
-    let id = UUID()
-    let request: Request
-}
-
+/// Both roles use the negotiated permissions on one live sharing channel.
+/// The model observes the channel even when its controls are hidden.
 @MainActor
 final class HostSharingModel: ObservableObject {
     enum Notice: Equatable {
@@ -36,22 +25,24 @@ final class HostSharingModel: ObservableObject {
     }
 
     @Published private(set) var permissions: SharingPermissions = []
-    @Published private(set) var prompt: HostSharingPrompt?
     @Published private(set) var incoming: HostFileTransfer?
     @Published private(set) var outgoing: HostFileTransfer?
     @Published private(set) var notice: Notice?
-    @Published private(set) var usingClipboard = false
+    @Published private var preparing = false
+    @Published private var picker: NSOpenPanel?
 
     private let privateBoard: SharingPasteboard?
     private var board: SharingPasteboard { privateBoard ?? SharingPasteboard(.general) }
+    private let downloads: URL
     private var session: SharingSession?
     private let readers = NSHashTable<SharingSession>.weakObjects()
-    private var pending: [HostSharingPrompt] = []
     private var clipboardTask: Task<Void, Never>?
     private var reservation: Task<Void, Never>?
+    private var selection: Task<Void, Never>?
 
-    init(board: SharingPasteboard? = nil) {
+    init(board: SharingPasteboard? = nil, downloads: URL = .downloadsDirectory) {
         privateBoard = board
+        self.downloads = downloads
     }
 
     func attach(_ session: SharingSession?) {
@@ -60,6 +51,7 @@ final class HostSharingModel: ObservableObject {
         guard let session else { return }
         self.session = session
         permissions = session.permissions
+        if permissions.contains(.sendText) { observeNewCopies(session) }
 
         // AsyncStream has one consumer. Cancelling a suspended iterator
         // would finish the stream and close the channel on its next event.
@@ -69,51 +61,84 @@ final class HostSharingModel: ObservableObject {
         Task { [weak self, weak session, events = session.events] in
             for await event in events {
                 guard let self, let session, self.session === session else { continue }
-                self.receive(event)
+                self.receive(event, from: session)
             }
             if let session, self?.session === session { self?.detach() }
         }
     }
 
     func detach() {
-        session = nil
         clipboardTask?.cancel()
         clipboardTask = nil
         reservation?.cancel()
         reservation = nil
-        usingClipboard = false
+        selection?.cancel()
+        selection = nil
+        preparing = false
+        let presented = picker
+        picker = nil
+        presented?.cancel(nil)
+        if let incoming, incoming.state == .active { try? session?.cancel(incoming.id) }
+        if let outgoing, outgoing.state == .active { try? session?.cancel(outgoing.id) }
+        session = nil
         permissions = []
-        pending.removeAll()
-        prompt = nil
         incoming = nil
         outgoing = nil
         notice = nil
     }
 
-    private func enqueue(_ request: HostSharingPrompt.Request) {
-        let next = HostSharingPrompt(request: request)
-        if prompt == nil { prompt = next }
-        else { pending.append(next) }
+    private func observeNewCopies(_ session: SharingSession) {
+        // Observe the count at attach. Contents that predate permission
+        // must never be sent, even if the first poll runs much later.
+        let board = board
+        let initial = board.changeCount
+        clipboardTask = Task { [weak self, weak session] in
+            var observed = initial
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(100)) }
+                catch { return }
+                guard let session, self?.session === session else { return }
+                let count = board.changeCount
+                guard count != observed else { continue }
+                if board.isRemoteCopy {
+                    observed = count
+                    continue
+                }
+                do {
+                    try await session.sendClipboard(from: board)
+                    guard !Task.isCancelled, self?.session === session else { return }
+                    if board.changeCount == count { self?.notice = .textSent }
+                } catch SharingFailure.busy {
+                    // Backpressure has not consumed this copy. Retry only
+                    // while it is still the newest pasteboard change.
+                    continue
+                } catch {
+                    guard !Task.isCancelled, self?.session === session else { return }
+                    if board.changeCount == count, let message = SharingPasteboard.skipReason(error) {
+                        self?.notice = .error(message)
+                    }
+                }
+                observed = count
+            }
+        }
     }
 
-    private func advance() {
-        prompt = pending.isEmpty ? nil : pending.removeFirst()
-    }
-
-    private func receive(_ event: SharingEvent) {
+    private func receive(_ event: SharingEvent, from session: SharingSession) {
         switch event {
         case .text(let delivery):
             guard permissions.contains(.receiveText) else { return }
-            // Only the latest delivery can be applied. Never replace the
-            // contents of a visible sheet underneath an approval click.
-            pending.removeAll {
-                if case .receiveText = $0.request { return true }
-                return false
+            let board = board
+            do {
+                try session.applyClipboard(delivery, to: board, ifUnchanged: board.changeCount)
+                notice = .textCopied
+            } catch {
+                // Newer deliveries supersede older ones on the wire.
+                // Never retry a stale write against a fresh local copy.
+                if !session.permissions.isEmpty { notice = .error("Clipboard update skipped.") }
             }
-            enqueue(.receiveText(count: board.changeCount, delivery: delivery))
         case let .offered(id, name, size):
             guard permissions.contains(.receiveFiles) else { return }
-            enqueue(.receiveFile(HostFileTransfer(id: id, name: name, size: size)))
+            receiveFile(id: id, name: name, size: size, from: session)
         case .sent(let id):
             if outgoing?.id == id { outgoing?.state = .sent }
         case .received(let id):
@@ -123,115 +148,73 @@ final class HostSharingModel: ObservableObject {
         case .cancelled(let id):
             if outgoing?.id == id { outgoing?.state = .cancelled }
             if incoming?.id == id { incoming?.state = .cancelled }
-            pending.removeAll {
-                if case .receiveFile(let file) = $0.request { return file.id == id }
-                return false
-            }
-            if case .receiveFile(var file) = prompt?.request, file.id == id {
-                file.state = .cancelled
-                incoming = file
-                advance()
+        }
+    }
+
+    private func receiveFile(id: FileTransferID, name: String, size: UInt64, from session: SharingSession) {
+        let download = SharedDownload(downloads: downloads, name: name)
+        incoming = HostFileTransfer(id: id, name: name, size: size, download: download)
+        notice = nil
+        reservation = Task { [weak self] in
+            do {
+                try Task.checkCancellation()
+                try await session.accept(id) { try SharedFileDestination(download: download, size: $0) }
+            } catch {
+                guard !Task.isCancelled, self?.session === session,
+                      self?.incoming?.id == id, self?.incoming?.state == .active else { return }
+                // Only report a decline if the sender was still offering.
+                // Cancellation may have already won on the wire.
+                do { try session.decline(id) }
+                catch { try? session.cancel(id); return }
+                self?.incoming?.state = .declined
+                self?.notice = .error("Couldn’t save to Downloads/Daylight. Check folder access and available space.")
             }
         }
     }
 
-    func previewText() {
-        guard let session, prompt == nil, !usingClipboard, permissions.contains(.sendText) else { return }
+    var canSendFile: Bool {
+        permissions.contains(.sendFiles) && outgoing?.state != .active && !preparing && picker == nil
+    }
+
+    func chooseFile(presenting window: NSWindow? = nil) {
+        guard canSendFile, let window = window ?? NSApp?.keyWindow, window.attachedSheet == nil else { return }
+        let chooser = NSOpenPanel()
+        chooser.canChooseDirectories = false
+        chooser.canChooseFiles = true
+        chooser.allowsMultipleSelection = false
+        chooser.resolvesAliases = false
+        chooser.prompt = "Send"
+        picker = chooser
+        chooser.beginSheetModal(for: window) { [weak self, weak chooser] response in
+            guard let self, let chooser, self.picker === chooser else { return }
+            self.picker = nil
+            guard response == .OK, let url = chooser.url else { return }
+            self.sendFile(url)
+        }
+    }
+
+    /// The local file picker supplies the only outgoing path.
+    func sendFile(_ url: URL) {
+        guard canSendFile, let session else { return }
         notice = nil
-        usingClipboard = true
-        clipboardTask = Task { [weak self, board] in
+        preparing = true
+        selection = Task { [weak self] in
+            defer {
+                if !Task.isCancelled, self?.session === session { self?.preparing = false }
+            }
             do {
-                let (count, text) = try await board.read()
+                try Task.checkCancellation()
+                let selected = try await session.prepareOffer(url)
                 guard !Task.isCancelled, self?.session === session else { return }
-                self?.enqueue(.sendText(count: count, text: text))
+                let id = try session.offer(selected)
+                self?.outgoing = HostFileTransfer(id: id, name: selected.name, size: selected.size)
             } catch {
-                guard !Task.isCancelled else { return }
-                self?.notice = .error("Copy up to 32 KB of plain text first. Protected text can’t be shared.")
-            }
-            self?.usingClipboard = false
-        }
-    }
-
-    func chooseFile() {
-        guard prompt == nil, permissions.contains(.sendFiles), outgoing?.state != .active else { return }
-        notice = nil
-        enqueue(.sendFile)
-    }
-
-    func prepareFile(_ url: URL, for request: HostSharingPrompt) async throws -> SharingSession.PreparedFile {
-        guard let session, prompt?.id == request.id, case .sendFile = request.request else {
-            throw SharingFailure.denied
-        }
-        return try await session.prepareOffer(url)
-    }
-
-    func dismiss(_ request: HostSharingPrompt) {
-        guard let session, prompt?.id == request.id else { return }
-        if case .receiveFile(let file) = request.request {
-            do { try session.decline(file.id) }
-            catch { try? session.cancel(file.id) }
-            if incoming?.id == file.id { incoming = nil }
-        }
-        advance()
-    }
-
-    func approve(_ request: HostSharingPrompt, file: SharingSession.PreparedFile? = nil, folder: URL? = nil) {
-        guard let session, prompt?.id == request.id else { return }
-        notice = nil
-        switch request.request {
-        case let .receiveText(count, delivery):
-            do {
-                try session.applyClipboard(delivery, to: board, ifUnchanged: count)
-                notice = .textCopied
-            } catch {
-                notice = .error("The clipboard or offer changed. Ask the other device to send the text again.")
-            }
-        case let .sendText(count, text):
-            usingClipboard = true
-            clipboardTask = Task { [weak self, board] in
-                do {
-                    try await session.sendClipboard(from: board, matching: (count, text))
-                    guard !Task.isCancelled else { return }
-                    self?.notice = .textSent
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    self?.notice = .error("Couldn’t send that text. Check the clipboard and try again.")
-                }
-                self?.usingClipboard = false
-            }
-        case .sendFile:
-            guard let file else { return }
-            do {
-                let id = try session.offer(file)
-                outgoing = HostFileTransfer(id: id, name: file.name, size: file.size)
-            } catch {
-                notice = .error("Couldn’t offer the file. Choose it again to retry.")
-            }
-        case .receiveFile(var transfer):
-            guard let folder, folder.isFileURL else { return }
-            transfer.folder = folder
-            transfer.state = .active
-            incoming = transfer
-            // Only the local choice supplies the directory. The protocol
-            // validates a single leaf and the sink reserves without replacing.
-            let target = folder.appending(component: transfer.name, directoryHint: .notDirectory)
-            reservation = Task { [weak self, id = transfer.id] in
-                do {
-                    try await session.accept(id, at: target)
-                } catch {
-                    guard !Task.isCancelled, self?.incoming?.id == id, self?.incoming?.state == .active else { return }
-                    let message = (error as? POSIXError)?.code == .EEXIST ?
-                        "A file with this name already exists" : "Can’t save in this folder"
-                    self?.incoming?.state = .chooseFolder(message)
-                }
+                guard !Task.isCancelled, self?.session === session else { return }
+                let tooLarge = error as? SharedFileError == .tooLarge
+                self?.notice = .error(tooLarge ? "Choose a file of 8 GB or less." :
+                    "Couldn’t send this file. Choose a readable file and try again.")
             }
         }
-        advance()
-    }
-
-    func chooseFolder(for id: FileTransferID) {
-        guard let incoming, incoming.id == id, case .chooseFolder = incoming.state, prompt == nil else { return }
-        enqueue(.receiveFile(incoming))
     }
 
     func progress(for file: HostFileTransfer) -> Double {
@@ -247,10 +230,7 @@ final class HostSharingModel: ObservableObject {
     }
 
     func dismissTransfer(_ id: FileTransferID) {
-        if let incoming, incoming.id == id, incoming.state != .active {
-            if case .chooseFolder = incoming.state { return }
-            self.incoming = nil
-        }
-        if outgoing?.id == id, outgoing?.state != .active { outgoing = nil }
+        if let incoming, incoming.id == id, incoming.state != .active { self.incoming = nil }
+        if let outgoing, outgoing.id == id, outgoing.state != .active { self.outgoing = nil }
     }
 }

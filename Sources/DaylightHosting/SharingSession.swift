@@ -212,6 +212,9 @@ final class SharingSession: @unchecked Sendable {
         defer { readingClipboard = false }
         if let preview, board.changeCount != preview.count { throw SharingFailure.denied }
         let (count, text) = try await board.read()
+        // Another active Daylight session may own this exact pasteboard
+        // change. Never relay its arrival to a different device.
+        guard !board.isRemoteCopy, board.changeCount == count else { throw SharingFailure.denied }
         // A promised representation can change even without a new owner.
         // Compare the exact bytes the user reviewed, not Unicode equivalence.
         if let preview, count != preview.count || !text.utf8.elementsEqual(preview.text.utf8) {
