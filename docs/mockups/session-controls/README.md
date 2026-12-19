@@ -11,7 +11,8 @@ used by the picker, screenshots, clipboard examples and debug display.
   Close the panel and click the picture to recapture input.
 - Choose [Sharing](../sharing/index.html) for the proposed Daylight-to-Daylight
   session. The same clipboard button shows per-session permissions for
-  clipboard text and files. [Compare the designs](../sharing/compare.html).
+  clipboard text and files. Try **Copy sample** below either Mac to check
+  automatic sync. [Compare the designs](../sharing/compare.html).
 - Select a sample line, press ⌘C, select another line and press ⌘V. The
   curved arrow restores the sample. Editor and Terminal change the shortcut
   profile. No keystrokes leave the page.

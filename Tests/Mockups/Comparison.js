@@ -1,6 +1,6 @@
 const tabs = document.querySelectorAll('nav a');
 const sharing = document.body.classList.contains('sharing-review');
-check(tabs.length === (sharing ? 9 : 7), 'Compare all screens');
+check(tabs.length === (sharing ? 11 : 7), 'Compare all screens');
 for (const tab of tabs) {
   tab.click();
   await wait(60);
@@ -13,6 +13,14 @@ for (const tab of tabs) {
       'Correct image proportions on ' + tab.hash);
   }
   check(find('#proposal').href.endsWith(tab.hash.slice(1)), 'Matching scene');
+  if (tab.hash === '#sharing-copy') {
+    check(find('#after').innerText.includes('automatically') && find('#before').innerText.includes('next copy'),
+      'Clipboard comparison explains session sync');
+  }
+  if (tab.hash === '#auto-access') {
+    check(find('#current').href.endsWith('view=access') && find('#after').innerText.includes('Allow Once'),
+      'Host permission comparison retains the current baseline');
+  }
   check(document.documentElement.scrollWidth <= innerWidth, 'Comparison fits');
 }
 if (sharing) {

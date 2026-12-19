@@ -99,7 +99,8 @@ final class Mockups: NSObject, WKNavigationDelegate {
         view.frame.size = CGSize(width: 1320, height: 1020)
         try await load(root.appendingPathComponent("mockups/sharing/compare.html"))
         for (key, name) in [("sharing", "client"), ("sharing-live", "directions"),
-                            ("sharing-collision", "transfers"), ("any-ip", "host")] {
+                            ("sharing-copy", "automatic"), ("sharing-collision", "transfers"),
+                            ("auto-access", "approval"), ("any-ip", "host")] {
             _ = try await view.evaluateJavaScript("document.querySelector('nav a[href=\"#\(key)\"]').click()")
             try await Task.sleep(for: .milliseconds(350))
             try await check("""
