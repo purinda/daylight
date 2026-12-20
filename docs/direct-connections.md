@@ -104,8 +104,11 @@ on an explicit unprivileged port at 127.0.0.1. It refuses redirects.
    applies the same saved access, one-controller rule and Rust session state
    as a LAN launch. It answers with the configuration it will use, or refuses
    with a reason: blocked, busy, invalid request, unsupported version or
-   unavailable. Capture and input start only once the client's receiver is
-   reading and it asks to play.
+   unavailable. Capture starts only once the client's receiver is reading
+   and it asks to play. As on LAN, input reaches the desktop only once
+   capture runs, and input sent before then is dropped rather than replayed.
+   A capture that has not started ten seconds after the client asked to play
+   ends the desktop as a media failure and frees it.
 7. Video and audio travel as paced datagrams carrying the existing GameStream
    packets and parity. A lost picture brings a rate-limited keyframe. The
    client puts audio back in order, waits for a missing packet only until it

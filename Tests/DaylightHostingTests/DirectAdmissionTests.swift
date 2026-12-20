@@ -5,6 +5,35 @@ import os
 @testable import DaylightHosting
 @testable import DaylightPairing
 
+/// Holds fake capture starts until the test lets them finish or fail.
+final class DirectStartGate: Sendable {
+    private struct State {
+        var result: Result<Void, Error>?
+        var waiting: [CheckedContinuation<Void, Error>] = []
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    func wait() async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let result: Result<Void, Error>? = state.withLock { state in
+                if state.result == nil { state.waiting.append(continuation) }
+                return state.result
+            }
+            if let result { continuation.resume(with: result) }
+        }
+    }
+
+    /// Finish every waiting and later start with `result`.
+    func release(_ result: Result<Void, Error> = .success(())) {
+        let waiting = state.withLock { state in
+            state.result = result
+            defer { state.waiting.removeAll() }
+            return state.waiting
+        }
+        waiting.forEach { $0.resume(with: result) }
+    }
+}
+
 /// Records the media pipeline's calls without capturing or encoding.
 final class FakeDirectMedia: DirectHostMedia, @unchecked Sendable {
     struct Calls: Equatable {
@@ -15,28 +44,39 @@ final class FakeDirectMedia: DirectHostMedia, @unchecked Sendable {
     let configuration: DirectMediaConfiguration
     let sendControl: @Sendable (Data) -> Void
     let failed: @Sendable (Error) -> Void
+    private let gate: DirectStartGate?
     private let state = OSAllocatedUnfairLock(initialState: Calls())
     var calls: Calls { state.withLock { $0 } }
 
-    init(_ configuration: DirectMediaConfiguration, sendControl: @escaping @Sendable (Data) -> Void,
-         failed: @escaping @Sendable (Error) -> Void) {
+    /// With a gate, each start waits for it after counting.
+    init(_ configuration: DirectMediaConfiguration, gate: DirectStartGate? = nil,
+         sendControl: @escaping @Sendable (Data) -> Void, failed: @escaping @Sendable (Error) -> Void) {
         self.configuration = configuration
+        self.gate = gate
         self.sendControl = sendControl
         self.failed = failed
     }
 
-    func start() async throws { state.withLock { $0.started += 1 } }
+    func start() async throws {
+        state.withLock { $0.started += 1 }
+        try await gate?.wait()
+    }
     func receiveControl(_ message: Data) { state.withLock { $0.controls.append(message) } }
     func stop() { state.withLock { $0.stopped += 1 } }
 }
 
 final class FakeDirectMediaFactory: Sendable {
     private let made = OSAllocatedUnfairLock(initialState: [FakeDirectMedia]())
+    private let gate: DirectStartGate?
     var media: [FakeDirectMedia] { made.withLock { $0 } }
 
+    init(gate: DirectStartGate? = nil) {
+        self.gate = gate
+    }
+
     var factory: DirectHostMediaFactory {
-        { [made] configuration, _, _, sendControl, failed in
-            let media = FakeDirectMedia(configuration, sendControl: sendControl, failed: failed)
+        { [made, gate] configuration, _, _, sendControl, failed in
+            let media = FakeDirectMedia(configuration, gate: gate, sendControl: sendControl, failed: failed)
             made.withLock { $0.append(media) }
             return media
         }
@@ -93,25 +133,33 @@ final class DirectAdmissionTests: LoopbackTestCase {
         let media: FakeDirectMediaFactory
         let input: RecordingInput
         let granted: OSAllocatedUnfairLock<[HostAccess]>
+        /// Input devices the desktop opened.
+        let opened: OSAllocatedUnfairLock<Int>
     }
 
-    private func startHosting(directMedia: Bool = true) async throws -> Hosting {
+    private func startHosting(directMedia: Bool = true, gate: DirectStartGate? = nil) async throws -> Hosting {
         let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter(),
                                               store: HostIdentityStore(storage: MemoryHostIdentityStorage())))
-        let media = FakeDirectMediaFactory()
+        let media = FakeDirectMediaFactory(gate: gate)
         let input = RecordingInput()
         let granted = OSAllocatedUnfairLock(initialState: [HostAccess]())
+        let opened = OSAllocatedUnfairLock(initialState: 0)
         let pipeline: DirectHostMediaFactory? = directMedia ? media.factory : nil
         let desktop: @Sendable (HostAccess) -> HostDesktop = { access in
             granted.withLock { $0.append(access) }
             let factory: HostInputFactory?
-            if access.input { factory = { _, _ in input } } else { factory = nil }
+            if access.input {
+                factory = { _, _ in
+                    opened.withLock { $0 += 1 }
+                    return input
+                }
+            } else { factory = nil }
             return HostDesktop(input: factory, open: HostDesktop.synthetic.open)
         }
         let settings = HostRuntime.SavedHosting(inputReady: true, directMedia: pipeline, desktop: desktop)
         let run = try await host.start(name: "Studio", on: .loopback, streaming: true, sharing: true,
                                        savedHosting: settings)
-        return Hosting(host: host, run: run, media: media, input: input, granted: granted)
+        return Hosting(host: host, run: run, media: media, input: input, granted: granted, opened: opened)
     }
 
     private func pair(_ run: HostRun) async throws -> (SunshineSessionClient, Data) {
@@ -208,6 +256,37 @@ final class DirectAdmissionTests: LoopbackTestCase {
         _ = try await lanClient.launchDesktop(id: hosting.run.id,
                                               endpoint: HostEndpoint(host: "127.0.0.1", port: Int(hosting.run.port)),
                                               width: 1280, height: 720, fps: 60, bitrateKbps: 15_000)
+    }
+
+    func testInputDuringACaptureStartNeverReachesTheDesktop() async throws {
+        let gate = DirectStartGate()
+        let hosting = try await startHosting(gate: gate)
+        defer { hosting.host.stop() }
+        let (_, peer) = try await pair(hosting.run)
+        let (_, controller) = try await connect(hosting.run, peer)
+        defer { controller.close() }
+        controller.channel.send(.launch(request))
+        guard case .launched = try await controller.message() else { return XCTFail("Not launched") }
+        let media = try XCTUnwrap(hosting.media.media.first)
+        controller.channel.send(.play)
+        try await wait { media.calls.started == 1 }
+
+        // Capture is still starting. The stream is ordered, so once the
+        // media message after the input arrives, the input has been handled.
+        controller.channel.send(.input(keyA))
+        controller.channel.send(.media(Data([5])))
+        try await wait { media.calls.controls == [Data([5])] }
+        XCTAssertEqual(hosting.input.count, 0, "Input reached the desktop before capture ran")
+        XCTAssertEqual(hosting.opened.withLock { $0 }, 0, "The input device opened before capture ran")
+        let starting = await session(hosting.run)
+        XCTAssertEqual(starting?.phase, .starting)
+
+        gate.release()
+        try await wait { await self.session(hosting.run)?.phase == .streaming(width: 2560, height: 1440, fps: 60) }
+        XCTAssertEqual(hosting.input.count, 0, "Input from before capture ran was replayed")
+        controller.channel.send(.input(keyA))
+        try await wait { hosting.input.count == 1 }
+        XCTAssertEqual(hosting.opened.withLock { $0 }, 1)
     }
 
     func testReconnectResumesTheSamePeersDesktopAndReplacesTheOldLink() async throws {
@@ -409,8 +488,8 @@ final class DirectAdmissionTests: LoopbackTestCase {
         let link = try DirectSession.attach(lease, host)
         let controller = DirectTestController(client)
         defer { controller.close() }
-        let session = DirectHostSession(link: link, peer: peer, launchTimeout: .milliseconds(200),
-                                        playTimeout: .milliseconds(200))
+        let session = DirectHostSession(link: link, peer: peer,
+                                        timeouts: .init(launch: .milliseconds(200), play: .milliseconds(200)))
         let ended = OSAllocatedUnfairLock<DirectEndReason?>(initialState: nil)
         session.start(admit: { _, _, decide in decide(.failure(.busy)) }, streaming: { _, _, _ in },
                       ended: { _, reason in ended.withLock { $0 = reason } })

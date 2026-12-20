@@ -4,7 +4,9 @@ import Network
 
 /// Host media for one direct desktop, supplied by the media pipeline.
 protocol DirectHostMedia: AnyObject, Sendable {
-    /// Opens the desktop source. The first picture is a keyframe.
+    /// Opens the desktop source and returns once capture runs. The first
+    /// picture is a keyframe. Input reaches the desktop only after this
+    /// returns. Throws `CancellationError` if `stop` runs meanwhile.
     func start() async throws
     func receiveControl(_ message: Data)
     /// Idempotent. No callbacks follow its return.
@@ -31,7 +33,22 @@ struct DirectAdmission: Sendable {
 /// The session calls the runtime only asynchronously, so the runtime may end
 /// it synchronously from its own queue. Once `end` returns, no further input
 /// reaches the desktop and media has stopped.
+///
+/// As on LAN, input reaches the desktop only once capture runs, and a
+/// desktop whose capture does not start in time ends.
 final class DirectHostSession: @unchecked Sendable {
+    /// How long each step of a desktop may wait before it ends.
+    struct Timeouts: Sendable {
+        /// A link must ask for a desktop promptly. It holds no host resources until then.
+        var launch: DispatchTimeInterval = .seconds(10)
+        /// Matches the LAN wait for PLAY. The desktop stays reserved meanwhile.
+        var play: DispatchTimeInterval = .seconds(20)
+        /// Matches the LAN wait for a first picture after PLAY.
+        var start: DispatchTimeInterval = .seconds(10)
+
+        static let standard = Timeouts()
+    }
+
     typealias Decision = Result<DirectAdmission, DirectRefusal>
     typealias Admit = @Sendable (DirectLaunchRequest, DirectHostSession,
                                  _ decide: @escaping @Sendable (Decision) -> Void) -> Void
@@ -40,10 +57,7 @@ final class DirectHostSession: @unchecked Sendable {
 
     private enum Phase { case idle, awaitingLaunch, admitting, awaitingPlay, starting, running, ended }
 
-    /// A link must ask for a desktop promptly. It holds no host resources until then.
-    private let launchTimeout: DispatchTimeInterval
-    /// Matches the LAN wait for PLAY. The desktop stays reserved meanwhile.
-    private let playTimeout: DispatchTimeInterval
+    private let timeouts: Timeouts
     /// An ending is best effort. The link closes after this delay regardless.
     static let endingGrace: DispatchTimeInterval = .milliseconds(300)
 
@@ -61,12 +75,10 @@ final class DirectHostSession: @unchecked Sendable {
     private var streaming: Streaming?
     private var ended: Ended?
 
-    init(link: DirectSession, peer: Data, launchTimeout: DispatchTimeInterval = .seconds(10),
-         playTimeout: DispatchTimeInterval = .seconds(20)) {
+    init(link: DirectSession, peer: Data, timeouts: Timeouts = .standard) {
         self.link = link
         self.peer = peer
-        self.launchTimeout = launchTimeout
-        self.playTimeout = playTimeout
+        self.timeouts = timeouts
         channel = DirectControlChannel(connection: link.transport.connection, queue: queue)
         queue.setSpecific(key: queueKey, value: true)
     }
@@ -87,7 +99,7 @@ final class DirectHostSession: @unchecked Sendable {
             self.streaming = streaming
             self.ended = ended
             channel.start { [weak self] result in self?.handle(result, admit: admit) }
-            schedule(after: launchTimeout) { [weak self] in
+            schedule(after: timeouts.launch) { [weak self] in
                 guard let self, self.phase == .awaitingLaunch else { return }
                 self.finish(.protocolError, notify: true)
             }
@@ -128,14 +140,16 @@ final class DirectHostSession: @unchecked Sendable {
             }
         case .success(.play) where phase == .awaitingPlay:
             play()
-        case .success(.input(let payload)) where phase == .starting || phase == .running:
+        case .success(.input(let payload)) where phase == .running:
             guard let sink = input else { return }
             // A lost macOS permission or local takeover retires the device.
             guard sink.isAuthorized else { return retireInput() }
             sink.receive(payload)
-        case .success(.input) where phase == .awaitingPlay, .success(.media) where phase == .awaitingPlay:
-            // A client may send these as soon as it presents. Nothing reaches
-            // the desktop or the encoder before capture starts.
+        case .success(.input) where phase == .awaitingPlay || phase == .starting,
+             .success(.media) where phase == .awaitingPlay:
+            // A client may send these as soon as it presents. As on LAN,
+            // nothing reaches the desktop before capture runs, and nothing is
+            // kept to replay later.
             break
         case .success(.media(let message)) where phase == .starting || phase == .running:
             media?.receiveControl(message)
@@ -176,7 +190,7 @@ final class DirectHostSession: @unchecked Sendable {
         }
         phase = .awaitingPlay
         channel.send(.launched(granted.reply))
-        schedule(after: playTimeout) { [weak self] in
+        schedule(after: timeouts.play) { [weak self] in
             guard let self, self.phase == .awaitingPlay else { return }
             self.finish(.timedOut, notify: true)
         }
@@ -185,6 +199,29 @@ final class DirectHostSession: @unchecked Sendable {
     private func play() {
         guard let granted = admission, let media else { return finish(.protocolError, notify: true) }
         phase = .starting
+        let id = granted.id
+        // A start that never completes would otherwise hold the desktop and
+        // its link indefinitely, since keepalives continue.
+        schedule(after: timeouts.start) { [weak self] in
+            guard let self, self.phase == .starting else { return }
+            self.finish(.mediaFailed, notify: true)
+        }
+        Task { [weak self] in
+            do {
+                try await media.start()
+                self?.queue.async { self?.running(id) }
+            } catch {
+                self?.fail(.mediaFailed)
+            }
+        }
+    }
+
+    /// Capture runs. Only now does the desktop open its input device. A start
+    /// that completes after the desktop ended changes nothing.
+    private func running(_ id: UUID) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard phase == .starting, let granted = admission, granted.id == id else { return }
+        phase = .running
         let configuration = granted.reply.media
         if granted.reply.inputAllowed {
             input = granted.desktop.input?(configuration.width, configuration.height)
@@ -195,19 +232,7 @@ final class DirectHostSession: @unchecked Sendable {
                 self.retireInput()
             }
         }
-        let id = granted.id
-        Task { [weak self] in
-            do {
-                try await media.start()
-                self?.queue.async {
-                    guard let self, self.phase == .starting, self.admission?.id == id else { return }
-                    self.phase = .running
-                    self.streaming?(self, id, configuration)
-                }
-            } catch {
-                self?.fail(.mediaFailed)
-            }
-        }
+        streaming?(self, id, configuration)
     }
 
     private func retireInput() {

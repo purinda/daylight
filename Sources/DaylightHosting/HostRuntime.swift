@@ -90,6 +90,7 @@ final class HostRuntime: @unchecked Sendable {
 
     typealias Clock = @Sendable () -> ContinuousClock.Instant
     private let now: Clock
+    private let directTimeouts: DirectHostSession.Timeouts
     private let probeHEVC: @Sendable () async -> HEVCOffer?
     private let store: HostIdentityStore?
     private var pendingRevocation: Data?
@@ -222,10 +223,11 @@ final class HostRuntime: @unchecked Sendable {
 
     init?(store: HostIdentityStore?, probeHEVC: @escaping @Sendable () async -> HEVCOffer? = {
         await HEVCOffer.probe()
-    }, now: @escaping Clock) {
+    }, now: @escaping Clock, directTimeouts: DirectHostSession.Timeouts = .standard) {
         self.store = store
         self.probeHEVC = probeHEVC
         self.now = now
+        self.directTimeouts = directTimeouts
         guard let handle = daylight_host_create() else { return nil }
         self.handle = handle
         queue.setSpecific(key: queueKey, value: true)
@@ -517,7 +519,7 @@ final class HostRuntime: @unchecked Sendable {
     }
 
     private func serveDirect(_ link: DirectSession, peer: Data, generation: UUID) throws {
-        let session = DirectHostSession(link: link, peer: peer)
+        let session = DirectHostSession(link: link, peer: peer, timeouts: directTimeouts)
         do {
             try queue.sync {
                 // Only the live lease this run issued for this peer's latest
