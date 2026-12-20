@@ -5,9 +5,11 @@ import os
 
 /// Receives one direct desktop's media datagrams: rebuilds pictures with
 /// the existing parity, hands them to the decoder in order and asks the host
-/// for a keyframe when loss or the decoder leaves no way forward. One serial
-/// queue owns the receive loop and its state. The owner's callbacks run on a
-/// separate delivery queue, so a slow decoder never stalls the link.
+/// for a keyframe when loss or the decoder leaves no way forward. Audio, when
+/// the launch allows it, plays on an output opened by the first packet. One
+/// serial queue owns the receive loop, its state and the audio output. The
+/// owner's callbacks run on a separate delivery queue, so a slow decoder
+/// never stalls the link.
 final class DirectMediaReceiver: @unchecked Sendable {
     struct Statistics: Equatable, Sendable {
         var datagrams = 0
@@ -20,6 +22,15 @@ final class DirectMediaReceiver: @unchecked Sendable {
         var recoveredPackets = 0
         var skippedPictures = 0
         var keyframeRequests = 0
+        /// Opus packets accepted, parity excluded.
+        var audioPackets = 0
+        var concealedAudio = 0
+        /// Packets of concealment added to grow the audio buffer.
+        var stretchedAudio = 0
+        var lateAudio = 0
+        var droppedAudio = 0
+        /// Times audio started or resumed after the output drained.
+        var audioFills = 0
     }
 
     /// Repeat an unanswered keyframe request no sooner than this.
@@ -29,6 +40,7 @@ final class DirectMediaReceiver: @unchecked Sendable {
     static let firstMediaTimeout: UInt64 = 10_000_000_000
     static let mediaTimeout: UInt64 = 5_000_000_000
     private static let checkInterval = DispatchTimeInterval.milliseconds(250)
+    private static let audioInterval = DispatchTimeInterval.milliseconds(DirectAudioPacket.duration)
     private static let invalidLimit = 256
 
     let configuration: DirectMediaConfiguration
@@ -42,6 +54,11 @@ final class DirectMediaReceiver: @unchecked Sendable {
     private enum Phase { case idle, running, stopped }
     private var phase = Phase.idle
     private let video: DirectVideoReceiver
+    private let audio: DirectAudioReceiver?
+    private let openAudio: DirectAudioOutputFactory?
+    private var audioOutput: (any DirectAudioOutput)?
+    private var audioOpened = false
+    private var audioTimer: DispatchSourceTimer?
     private var checks: DispatchSourceTimer?
     private var started: UInt64 = 0
     private var lastDatagram: UInt64?
@@ -54,14 +71,18 @@ final class DirectMediaReceiver: @unchecked Sendable {
     private var videoSinceRequest = 0
     private var consecutiveInvalid = 0
 
+    /// `audio` opens the output when the launch allows audio. Without it,
+    /// audio is checked and counted but not played.
     init(configuration: DirectMediaConfiguration, link: any DirectDatagramLink,
-         video: @escaping @Sendable (Data, CMVideoCodecType) -> Bool,
+         video: @escaping @Sendable (Data, CMVideoCodecType) -> Bool, audio: DirectAudioOutputFactory? = nil,
          sendControl: @escaping @Sendable (Data) -> Void, failed: @escaping @Sendable (Error) -> Void) throws {
         guard link.maximumDatagramLength >= DirectMediaDatagram.headerSize + DirectMediaDatagram.videoStride
         else { throw DirectError.unavailable }
         self.configuration = configuration
         self.link = link
         self.video = DirectVideoReceiver(codec: configuration.codec)
+        self.audio = configuration.audio ? DirectAudioReceiver() : nil
+        openAudio = configuration.audio ? audio : nil
         queue.setSpecific(key: key, value: true)
         delivery = DirectMediaDelivery(codec: configuration.codec, decode: video, control: sendControl,
                                        failure: failed) { [weak self] frame in
@@ -119,6 +140,10 @@ final class DirectMediaReceiver: @unchecked Sendable {
         phase = .stopped
         checks?.cancel()
         checks = nil
+        audioTimer?.cancel()
+        audioTimer = nil
+        audioOutput?.stop()
+        audioOutput = nil
     }
 
     private func fail(_ error: Error) {
@@ -157,7 +182,7 @@ final class DirectMediaReceiver: @unchecked Sendable {
         }
         switch datagram.channel {
         case .video: receiveVideo(datagram.payload, at: time)
-        case .audio: consecutiveInvalid = 0
+        case .audio: receiveAudio(datagram.payload, at: time)
         }
     }
 
@@ -191,6 +216,51 @@ final class DirectMediaReceiver: @unchecked Sendable {
         }
         if video.needsKeyframe { requestKeyframe(at: time) }
     }
+
+    // MARK: Audio
+
+    private func receiveAudio(_ packet: Data, at time: UInt64) {
+        // Only a launch that allows audio carries it.
+        guard let audio else { return invalid() }
+        do {
+            try audio.receive(packet, at: time)
+        } catch {
+            return invalid()
+        }
+        consecutiveInvalid = 0
+        if !audioOpened { openAudioOutput() }
+        serviceAudio()
+    }
+
+    /// The first packet opens the output and the timer that tops it up
+    /// between arrivals.
+    private func openAudioOutput() {
+        audioOpened = true
+        guard let output = openAudio?() else { return }
+        audioOutput = output
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + Self.audioInterval, repeating: Self.audioInterval,
+                       leeway: .microseconds(500))
+        timer.setEventHandler { [weak self] in self?.serviceAudio() }
+        audioTimer = timer
+        timer.resume()
+    }
+
+    private func serviceAudio() {
+        guard phase == .running, let audio else { return }
+        if let audioOutput { audio.play(to: audioOutput, at: now) }
+        let statistics = audio.statistics
+        counters.withLock {
+            $0.audioPackets = statistics.packets
+            $0.concealedAudio = statistics.concealed
+            $0.stretchedAudio = statistics.stretched
+            $0.lateAudio = statistics.late
+            $0.droppedAudio = statistics.dropped
+            $0.audioFills = statistics.fills
+        }
+    }
+
+    // MARK: Video recovery
 
     private func decoderRefused(_ frame: UInt32) {
         guard phase == .running else { return }
@@ -234,8 +304,9 @@ final class DirectMediaReceiver: @unchecked Sendable {
 
 extension DirectMediaReceiver: DirectClientMedia {
     /// The pipeline a direct client session reads before it asks to play.
+    /// Audio plays on the system's default output.
     static let make: DirectClientMediaFactory = { configuration, transport, video, sendControl, failed in
         try DirectMediaReceiver(configuration: configuration, link: transport, video: video,
-                                sendControl: sendControl, failed: failed)
+                                audio: DirectAudioDevice.open, sendControl: sendControl, failed: failed)
     }
 }

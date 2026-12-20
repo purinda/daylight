@@ -328,11 +328,12 @@ final class DirectMediaToneSource: HostMediaSource, @unchecked Sendable {
     func latestVideo() -> CVPixelBuffer? { video?.latestVideo() }
 
     func drainStereo(into buffer: UnsafeMutableBufferPointer<Float>) {
-        for i in 0..<(buffer.count / 2) {
+        let frames = buffer.count / 2
+        for i in 0..<frames {
             buffer[2 * i] = 0.5 * sin(2 * .pi * Float(i) / 48)
             buffer[2 * i + 1] = 0.5 * sin(2 * .pi * Float(i) / 24)
         }
-        drained.withLock { $0 += buffer.count / 2 }
+        drained.withLock { $0 += frames }
     }
 
     func stop() { video?.stop() }
@@ -367,6 +368,86 @@ final class DirectMediaTapLink: DirectDatagramLink, @unchecked Sendable {
             completion(data, error)
         }
     }
+}
+
+/// An output device simulated in real time: a reader takes a quantum of
+/// frames from a real playback queue every quantum interval, as a render
+/// callback would, and records reads that ran short once playback began.
+final class DirectAudioTestDevice: DirectAudioOutput, @unchecked Sendable {
+    struct Counts: Equatable {
+        var played = 0
+        var concealed = 0
+        var reads = 0
+        /// Reads that found less audio than requested after the first full read.
+        var shortReads = 0
+        var audioFrames = 0
+    }
+
+    let quantum: Int
+    private let playback: DirectAudioPlayback
+    private let reader = DispatchQueue(label: "test.direct.audio.device", qos: .userInteractive)
+    private let timer: DispatchSourceTimer
+    private let state = OSAllocatedUnfairLock(initialState: (counts: Counts(), started: false, last: [Int16]()))
+
+    /// The factory a receiver opens, and the device it opened.
+    static func factory(quantum: Int = 512) -> (DirectAudioOutputFactory, OSAllocatedUnfairLock<DirectAudioTestDevice?>) {
+        let opened = OSAllocatedUnfairLock<DirectAudioTestDevice?>(initialState: nil)
+        let factory: DirectAudioOutputFactory = {
+            let device = DirectAudioTestDevice(quantum: quantum)
+            opened.withLock { $0 = device }
+            return device
+        }
+        return (factory, opened)
+    }
+
+    init?(quantum: Int = 512) {
+        guard let playback = DirectAudioPlayback() else { return nil }
+        self.quantum = quantum
+        self.playback = playback
+        timer = DispatchSource.makeTimerSource(flags: .strict, queue: reader)
+        timer.schedule(deadline: .now(), repeating: .nanoseconds(quantum * 1_000_000_000 / 48_000),
+                       leeway: .microseconds(100))
+        timer.setEventHandler { [playback, state] in
+            var pcm = [Int16](repeating: 0, count: quantum * 2)
+            let count = pcm.withUnsafeMutableBufferPointer { playback.read(into: $0) }
+            let samples = pcm
+            state.withLock { state in
+                state.counts.reads += 1
+                state.counts.audioFrames += count
+                if count == quantum {
+                    state.started = true
+                    state.last = samples
+                } else if state.started {
+                    state.counts.shortReads += 1
+                }
+            }
+        }
+        timer.resume()
+    }
+
+    var counts: Counts { state.withLock { $0.counts } }
+    /// The newest full read, interleaved.
+    var lastRead: [Int16] { state.withLock { $0.last } }
+
+    var queuedFrames: Int { playback.queuedFrames }
+    var quantumFrames: Int { playback.quantumFrames }
+
+    func play(_ opus: Data) {
+        playback.play(opus)
+        state.withLock { $0.counts.played += 1 }
+    }
+
+    func conceal() {
+        playback.conceal()
+        state.withLock { $0.counts.concealed += 1 }
+    }
+
+    func stop() {
+        timer.cancel()
+        reader.sync {}
+    }
+
+    deinit { stop() }
 }
 
 /// A desktop source whose start waits until the sender stops it.
@@ -420,17 +501,19 @@ final class DirectMediaTestSession {
 
     convenience init(_ configuration: DirectMediaConfiguration, desktop: HostDesktop = .synthetic,
                      host: any DirectDatagramLink, client: any DirectDatagramLink,
-                     decoder: DirectMediaTestDecoder = DirectMediaTestDecoder()) throws {
+                     decoder: DirectMediaTestDecoder = DirectMediaTestDecoder(),
+                     audio: DirectAudioOutputFactory? = nil) throws {
         try self.init(decoder: decoder) { sendControl, failed in
             try DirectMediaSender(configuration: configuration, desktop: desktop, link: host,
                                   sendControl: sendControl, failed: failed)
         } receiver: { video, sendControl, failed in
-            try DirectMediaReceiver(configuration: configuration, link: client, video: video,
+            try DirectMediaReceiver(configuration: configuration, link: client, video: video, audio: audio,
                                     sendControl: sendControl, failed: failed)
         }
     }
 
-    /// Through the factories the direct host and client sessions use.
+    /// Through the factories the direct host and client sessions use. Keep
+    /// audio off here: the client's factory plays on the real output device.
     convenience init(_ configuration: DirectMediaConfiguration, desktop: HostDesktop = .synthetic,
                      host: DirectTransport, client: DirectTransport,
                      decoder: DirectMediaTestDecoder = DirectMediaTestDecoder()) throws {

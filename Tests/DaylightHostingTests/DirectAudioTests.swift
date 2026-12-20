@@ -1,3 +1,4 @@
+import AudioToolbox
 import CDaylightHost
 import CMoonlight
 import XCTest
@@ -128,5 +129,373 @@ final class DirectAudioTests: XCTestCase {
         XCTAssertLessThanOrEqual(audio.count, sent.audioPackets)
         XCTAssertGreaterThanOrEqual(audio.count, sent.audioPackets - 8)
         session.assertNoFailures()
+    }
+
+    // MARK: Receiving
+
+    private static func opus(_ packet: Data) -> Data {
+        DirectAudioPacket.opus(fromPayload: packet.dropFirst(DirectAudioPacket.rtpHeader))!
+    }
+
+    func testReceiverRefusesMalformedPacketsAndCountsLateOnes() throws {
+        let sender = try DirectAudioSender()
+        var packets = [Data]()
+        for _ in 0..<12 { packets += try sender.next(from: nil) }
+        let data = packets[0], parity = packets[4]
+        func changed(_ packet: Data, _ index: Int, _ value: UInt8) -> Data {
+            var copy = packet
+            copy[index] = value
+            return copy
+        }
+        let receiver = DirectAudioReceiver()
+        for invalid in [Data(), Data(data.prefix(11)), changed(data, 0, 0x90), changed(data, 1, 96),
+                        Data(data.dropLast()), data + Data([0]), changed(data, data.count - 1, 0),
+                        changed(parity, 12, 2), changed(parity, 13, 96), changed(parity, 15, 1),
+                        Data(parity.dropLast())] {
+            XCTAssertThrowsError(try receiver.receive(invalid, at: 0))
+        }
+        XCTAssertEqual(receiver.statistics, .init())
+
+        let levels = DirectAudioReceiver.Levels(quantum: 512)
+        for packet in packets { try receiver.receive(packet, at: 0) }
+        try receiver.receive(packets[1], at: 0)
+        XCTAssertEqual(receiver.statistics.packets, 12)
+        XCTAssertEqual(receiver.statistics.parity, 6)
+        XCTAssertEqual(receiver.statistics.late, 1, "A duplicate is never played twice")
+        let played = receiver.service(queued: 0, levels: levels, at: 0)
+        let opus = packets.filter { $0[1] == DirectAudioPacket.dataType }.map(Self.opus)
+        // The prefill, without the stale start of what was held.
+        XCTAssertEqual(played, opus.suffix(levels.prefill).map(DirectAudioReceiver.Output.opus))
+        XCTAssertEqual(receiver.statistics.dropped, 12 - levels.prefill)
+        try receiver.receive(packets[0], at: 0)
+        XCTAssertEqual(receiver.statistics.late, 2, "A packet already skipped is late")
+    }
+
+    func testLevelsKeepTheOutputFedBelowWherePlaybackDiscardsAudio() {
+        for quantum in [64, 128, 256, 512, 557, 1024] {
+            let levels = DirectAudioReceiver.Levels(quantum: quantum)
+            // Every read within one 5 ms service interval and 1 ms of slack is covered.
+            let reads = Int((6.0 * 48 / Double(quantum)).rounded(.up))
+            XCTAssertGreaterThanOrEqual(levels.low, reads * quantum, "quantum \(quantum)")
+            // The playback queue discards audio beyond a read plus 1,440 frames.
+            XCTAssertLessThan(levels.high + DirectAudioPacket.frames - 1, quantum + 1440, "quantum \(quantum)")
+            // Wherever in the output's cycle playback starts, the least
+            // buffered settles within the steering band.
+            let prefill = levels.prefill * DirectAudioPacket.frames, read = min(quantum, 1024)
+            XCTAssertGreaterThanOrEqual(prefill - read - DirectAudioPacket.frames, levels.least, "quantum \(quantum)")
+            XCTAssertGreaterThanOrEqual(levels.most, prefill + DirectAudioPacket.frames, "quantum \(quantum)")
+            // Without wasting more than a packet on rounding.
+            XCTAssertLessThan(prefill - read - DirectAudioPacket.frames, levels.least + DirectAudioPacket.frames)
+        }
+        // On common outputs, a late packet has about 12 ms after a read before it is concealed.
+        for quantum in [256, 512, 557] {
+            let levels = DirectAudioReceiver.Levels(quantum: quantum)
+            XCTAssertGreaterThanOrEqual(levels.high - quantum - levels.low, 11 * 48, "quantum \(quantum)")
+        }
+        XCTAssertEqual(DirectAudioReceiver.Levels(quantum: 4096), DirectAudioReceiver.Levels(quantum: 1024))
+    }
+
+    /// The host, a path, the receiver and an output that reads a quantum at
+    /// a time, in virtual time, with the real encoder, receiver and playback.
+    private struct Simulation {
+        var seconds = 5.0
+        /// Host packets per 5 ms of output time. Above one, the host's clock runs fast.
+        var hostRate = 1.0
+        var quantum = 512
+        /// Milliseconds of output time before its first read.
+        var firstRead = 0.0
+        /// Milliseconds from sending to arrival, by send order and send time.
+        var delay: (Int, Double) -> Double = { _, _ in 20 }
+        /// Whether the path loses a packet, by send order and send time.
+        var lose: (Int, Double) -> Bool = { _, _ in false }
+        /// Milliseconds to keep running after the last arrival.
+        var tail = 10.0
+
+        struct Result {
+            var statistics = DirectAudioReceiver.Statistics()
+            var lostData = 0
+            /// When reads ran short after playback first began, in milliseconds.
+            var shortReads = [Double]()
+            var maximumQueued = 0
+            /// The last 1,024 frames of full reads, enough to tell the tones apart.
+            var recent = [Int16]()
+            var levels = DirectAudioReceiver.Levels(quantum: 512)
+        }
+
+        func run() throws -> Result {
+            let sender = try DirectAudioSender()
+            let tones = DirectMediaToneSource()
+            var arrivals = [(time: Double, order: Int, packet: Data)]()
+            var result = Result(levels: .init(quantum: quantum))
+            var order = 0
+            for index in 0..<Int(seconds * 200 * hostRate) {
+                let sent = Double(index) * Double(DirectAudioPacket.duration) / hostRate
+                for packet in try sender.next(from: tones) {
+                    defer { order += 1 }
+                    guard !lose(order, sent) else {
+                        if packet[1] == DirectAudioPacket.dataType { result.lostData += 1 }
+                        continue
+                    }
+                    arrivals.append((sent + delay(order, sent), order, packet))
+                }
+            }
+            arrivals.sort { ($0.time, $0.order) < ($1.time, $1.order) }
+
+            let receiver = DirectAudioReceiver()
+            let playback = try XCTUnwrap(DirectAudioPlayback())
+            var pcm = [Int16](repeating: 0, count: quantum * 2)
+            var started = false
+            let end = (arrivals.last?.time ?? 0) + tail
+            var next = 0, tick = 0.0, read = firstRead
+            func service(_ now: Double) {
+                receiver.play(to: playback, at: UInt64(now * 1_000_000))
+                result.maximumQueued = max(result.maximumQueued, playback.queuedFrames)
+            }
+            while true {
+                let arrival = next < arrivals.count ? arrivals[next].time : .infinity
+                let now = min(arrival, tick, read)
+                guard now <= end else { break }
+                if now == arrival {
+                    try receiver.receive(arrivals[next].packet, at: UInt64(now * 1_000_000))
+                    next += 1
+                    service(now)
+                } else if now == tick {
+                    tick += Double(DirectAudioPacket.duration)
+                    service(now)
+                } else {
+                    read += Double(quantum) / 48
+                    let count = pcm.withUnsafeMutableBufferPointer { playback.read(into: $0) }
+                    if count == quantum {
+                        started = true
+                        result.recent = Array((result.recent + pcm).suffix(2048))
+                    } else if started {
+                        result.shortReads.append(now)
+                    }
+                }
+            }
+            result.statistics = receiver.statistics
+            return result
+        }
+    }
+
+    private func assertTones(_ samples: [Int16], file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertFalse(samples.isEmpty, "Nothing played", file: file, line: line)
+        guard !samples.isEmpty else { return }
+        for channel in 0...1 {
+            let wanted = StereoSignal.magnitude(samples, channel: channel, frequency: 1000 * (1 + channel))
+            let other = StereoSignal.magnitude(samples, channel: channel, frequency: 1000 * (2 - channel))
+            XCTAssertGreaterThan(wanted, 5000, file: file, line: line)
+            XCTAssertGreaterThan(wanted, 5 * other, file: file, line: line)
+        }
+    }
+
+    func testSteadyPathPlaysEveryPacketWithoutRunningShort() throws {
+        // Wherever the output's reads and the arrivals fall against the
+        // service timer, steady audio is neither stretched nor skipped.
+        for quantum in [64, 256, 480, 512, 557, 1024] {
+            for (cycle, offset) in [(0.0, 0.0), (0.13, 2.7), (0.5, 4.9), (0.77, 1.3), (0.99, 3.1)] {
+                let firstRead = cycle * Double(quantum) / 48
+                let result = try Simulation(quantum: quantum, firstRead: firstRead,
+                                            delay: { _, _ in 20 + offset }).run()
+                let label = "quantum \(quantum) first read \(firstRead) ms arrivals \(offset) ms"
+                XCTAssertEqual(result.shortReads, [], label)
+                XCTAssertEqual(result.statistics, .init(packets: 1000, parity: 500, fills: 1), label)
+                XCTAssertLessThan(result.maximumQueued, result.levels.high + DirectAudioPacket.frames, label)
+                assertTones(result.recent)
+            }
+        }
+    }
+
+    func testJitterAndReorderingWithinTheWaitAreAbsorbed() throws {
+        var random = SplitMix(seed: 7)
+        // Up to 10 ms of jitter puts many packets behind later ones.
+        let jitter = (0..<1500).map { _ in random.next() * 10 }
+        let result = try Simulation(delay: { order, _ in 20 + jitter[order] }).run()
+        XCTAssertEqual(result.shortReads, [])
+        XCTAssertEqual(result.statistics.concealed, 0)
+        XCTAssertEqual(result.statistics.late, 0)
+        XCTAssertEqual(result.statistics.dropped, 0)
+        XCTAssertLessThanOrEqual(result.statistics.stretched, 2, "10 ms of jitter needs at most two packets more")
+        assertTones(result.recent)
+    }
+
+    func testLostPacketsAreConcealedInTurn() throws {
+        var random = SplitMix(seed: 11)
+        let losses = (0..<1500).map { _ in random.next() < 0.03 }
+        // Losses stay clear of the first and last 100 ms.
+        let result = try Simulation(lose: { order, sent in losses[order] && (100..<4900).contains(sent) }).run()
+        XCTAssertGreaterThan(result.lostData, 10)
+        XCTAssertEqual(result.statistics.concealed, result.lostData)
+        XCTAssertEqual(result.statistics.late, 0)
+        // A gap still to be concealed counts as buffered, so loss never steers.
+        XCTAssertEqual(result.statistics.stretched, 0)
+        XCTAssertEqual(result.statistics.dropped, 0)
+        XCTAssertEqual(result.shortReads, [])
+        assertTones(result.recent)
+    }
+
+    func testStallDrainsTheOutputAndRefillsBeforeResuming() throws {
+        // Nothing arrives for 200 ms.
+        let result = try Simulation(lose: { _, sent in (2000..<2200).contains(sent) }).run()
+        XCTAssertEqual(result.statistics.fills, 2)
+        XCTAssertEqual(result.statistics.concealed, DirectAudioReceiver.concealLimit)
+        XCTAssertEqual(result.statistics.late, 0)
+        XCTAssertFalse(result.shortReads.isEmpty)
+        XCTAssertTrue(result.shortReads.allSatisfy { (2020...2280).contains($0) }, "\(result.shortReads)")
+        assertTones(result.recent)
+    }
+
+    func testDelaySpikeSkipsStaleAudioInsteadOfKeepingTheDelay() throws {
+        // Packets sent during 120 ms queue behind a stall and arrive together.
+        let result = try Simulation(delay: { _, sent in
+            20 + ((2000..<2120).contains(sent) ? 2120 - sent : 0)
+        }).run()
+        XCTAssertEqual(result.statistics.fills, 2)
+        XCTAssertEqual(result.statistics.concealed, DirectAudioReceiver.concealLimit)
+        XCTAssertEqual(result.statistics.late, DirectAudioReceiver.concealLimit,
+                       "Concealed packets that arrive later are not played")
+        XCTAssertGreaterThan(result.statistics.dropped, 10)
+        XCTAssertTrue(result.shortReads.allSatisfy { (2020...2180).contains($0) }, "\(result.shortReads)")
+        XCTAssertLessThan(result.maximumQueued, result.levels.high + DirectAudioPacket.frames)
+        assertTones(result.recent)
+    }
+
+    func testClockDriftIsAbsorbedAPacketAtATime() throws {
+        // A host clock 0.2% slow leaves the output 5 ms short every 2.5 s.
+        let slow = try Simulation(seconds: 20, hostRate: 0.998).run()
+        XCTAssertEqual(slow.shortReads, [])
+        XCTAssertEqual(slow.statistics.concealed, 0)
+        XCTAssertEqual(slow.statistics.dropped, 0)
+        XCTAssertTrue((3...9).contains(slow.statistics.stretched), "\(slow.statistics)")
+        // A stretch waits until the output has room for it.
+        XCTAssertLessThan(slow.maximumQueued, slow.levels.high + DirectAudioPacket.frames)
+        // A host clock 0.2% fast fills it as quickly.
+        let fast = try Simulation(seconds: 20, hostRate: 1.002).run()
+        XCTAssertEqual(fast.shortReads, [])
+        XCTAssertEqual(fast.statistics.concealed, 0)
+        XCTAssertEqual(fast.statistics.stretched, 0)
+        XCTAssertTrue((3...9).contains(fast.statistics.dropped), "\(fast.statistics)")
+        XCTAssertLessThan(fast.maximumQueued, fast.levels.high + DirectAudioPacket.frames)
+    }
+
+    // MARK: Playing
+
+    func testPlaybackCountsWhatTheRenderCallbackTakes() throws {
+        let playback = try XCTUnwrap(DirectAudioPlayback())
+        XCTAssertEqual(playback.queuedFrames, 0)
+        XCTAssertEqual(playback.quantumFrames, 0, "Unknown until the first read")
+        var pcm = [Int16](repeating: 7, count: 600 * 2)
+        var flags = AudioUnitRenderActionFlags()
+        var time = AudioTimeStamp()
+        func render(_ frames: UInt32, capacity: Int? = nil) -> OSStatus {
+            pcm.withUnsafeMutableBytes { raw in
+                var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+                    mNumberChannels: 2, mDataByteSize: UInt32(capacity ?? raw.count), mData: raw.baseAddress))
+                return renderDirectAudio(playback.context, &flags, &time, 0, frames, &list)
+            }
+        }
+        // Silence until the playback queue holds its preroll.
+        XCTAssertEqual(render(512), noErr)
+        XCTAssertTrue(flags.contains(.unitRenderAction_OutputIsSilence))
+        XCTAssertTrue(pcm.prefix(1024).allSatisfy { $0 == 0 })
+        XCTAssertEqual(playback.quantumFrames, 512)
+
+        let sender = try DirectAudioSender()
+        let tones = DirectMediaToneSource()
+        for _ in 0..<8 {
+            for packet in try sender.next(from: tones) where packet[1] == DirectAudioPacket.dataType {
+                playback.play(Self.opus(packet))
+            }
+        }
+        XCTAssertEqual(playback.queuedFrames, 8 * DirectAudioPacket.frames)
+        flags = []
+        XCTAssertEqual(render(480), noErr)
+        XCTAssertFalse(flags.contains(.unitRenderAction_OutputIsSilence))
+        XCTAssertEqual(playback.queuedFrames, 8 * DirectAudioPacket.frames - 480)
+        XCTAssertEqual(playback.quantumFrames, 480)
+        playback.conceal()
+        XCTAssertEqual(playback.queuedFrames, 9 * DirectAudioPacket.frames - 480)
+
+        // A buffer smaller than the request is refused and nothing is taken.
+        XCTAssertEqual(render(512, capacity: 512 * 4 - 1), kAudio_ParamError)
+        XCTAssertEqual(playback.queuedFrames, 9 * DirectAudioPacket.frames - 480)
+        XCTAssertEqual(render(600), noErr)
+        XCTAssertEqual(playback.queuedFrames, 9 * DirectAudioPacket.frames - 1080)
+    }
+
+    func testPlaybackWaitsForTheOutputsFirstRead() throws {
+        let sender = try DirectAudioSender()
+        let receiver = DirectAudioReceiver()
+        let playback = try XCTUnwrap(DirectAudioPlayback())
+        for _ in 0..<12 {
+            for packet in try sender.next(from: nil) { try receiver.receive(packet, at: 0) }
+        }
+        // How much the output takes at a time decides how much to hand it.
+        receiver.play(to: playback, at: 0)
+        XCTAssertEqual(playback.queuedFrames, 0)
+        XCTAssertEqual(receiver.statistics.fills, 0)
+
+        var pcm = [Int16](repeating: 0, count: 256 * 2)
+        XCTAssertEqual(pcm.withUnsafeMutableBufferPointer { playback.read(into: $0) }, 0)
+        receiver.play(to: playback, at: 0)
+        let levels = DirectAudioReceiver.Levels(quantum: 256)
+        XCTAssertEqual(receiver.statistics.fills, 1)
+        XCTAssertEqual(receiver.statistics.dropped, 12 - levels.prefill)
+        // The output gets up to its high level and the rest of the prefill waits.
+        XCTAssertGreaterThanOrEqual(playback.queuedFrames, levels.high)
+        XCTAssertLessThan(playback.queuedFrames, levels.high + DirectAudioPacket.frames)
+    }
+
+    func testSessionPlaysAudioThroughAnImpairedPath() async throws {
+        let impaired = DirectMediaTestLink.Path(loss: 0.02, reorder: 0.02, delay: .milliseconds(15))
+        let (host, client) = DirectMediaTestLink.pair(toClient: impaired)
+        let (factory, opened) = DirectAudioTestDevice.factory()
+        let source = DirectMediaToneSource(video: try DirectMediaNoiseSource(width: 640, height: 360))
+        let session = try DirectMediaTestSession(.test(width: 640, height: 360, start: 2_000, audio: true),
+                                                 desktop: HostDesktop { _, _, _, _ in source },
+                                                 host: host, client: client, audio: factory)
+        defer { session.stop() }
+        try await session.start()
+        try await Task.sleep(for: .seconds(2))
+        session.stop()
+        let device = try XCTUnwrap(opened.withLock { $0 })
+        let counts = device.counts, received = session.receiver.statistics
+        print("Direct audio session played=\(counts.played) concealed=\(counts.concealed) " +
+              "stretched=\(received.stretchedAudio) reads=\(counts.reads) shortReads=\(counts.shortReads) " +
+              "late=\(received.lateAudio) " +
+              "dropped=\(received.droppedAudio) fills=\(received.audioFills) " +
+              "pathDropped=\(host.counters.dropped)")
+        XCTAssertGreaterThan(received.audioPackets, 300)
+        // Every packet accepted was played, skipped or still held at the end.
+        XCTAssertTrue((0...16).contains(received.audioPackets - counts.played - received.droppedAudio),
+                      "\(received)")
+        XCTAssertGreaterThan(received.concealedAudio, 0, "Two percent of packets were lost")
+        XCTAssertEqual(counts.concealed, received.concealedAudio + received.stretchedAudio)
+        XCTAssertEqual(received.audioFills, 1)
+        XCTAssertEqual(counts.shortReads, 0)
+        assertTones(device.lastRead)
+        session.assertNoFailures()
+    }
+
+    func testAudioALaunchDidNotAllowIsInvalid() async throws {
+        let (host, client) = DirectMediaTestLink.pair()
+        let decoder = DirectMediaTestDecoder()
+        let toHost = DirectMediaTestControl(), failures = DirectMediaTestFailures()
+        let sender = try DirectMediaSender(configuration: .test(audio: true), desktop: .synthetic, link: host,
+                                           sendControl: { _ in }, failed: failures.record)
+        let receiver = try DirectMediaReceiver(configuration: .test(audio: false), link: client,
+                                               video: decoder.submit, sendControl: toHost.send,
+                                               failed: failures.record)
+        toHost.connect { sender.receiveControl($0) }
+        defer {
+            sender.stop()
+            receiver.stop()
+        }
+        receiver.start()
+        try await sender.start()
+        try await eventually { receiver.statistics.invalid >= 20 && decoder.accepted > 0 }
+        XCTAssertEqual(receiver.statistics.audioPackets, 0)
+        XCTAssertGreaterThan(decoder.accepted, 0, "Video still plays")
+        XCTAssertTrue(failures.errors.isEmpty)
     }
 }
