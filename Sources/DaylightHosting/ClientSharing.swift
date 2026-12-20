@@ -10,11 +10,21 @@ package final class ClientSharing: ObservableObject {
         case connecting, connected, denied, unavailable, ended
     }
 
+    /// Where this desktop's sharing channel comes from. Each is single-use.
+    private enum Source {
+        /// A ticket for the LAN launch, from its authenticated pairing client.
+        case invitation(@MainActor () async throws -> SharingInvitation?)
+        /// The one extra stream of a direct desktop's own connection, once
+        /// `ready` confirms that its picture plays.
+        case direct(DirectClientSession, ready: @MainActor () async throws -> Bool)
+    }
+
     @Published package private(set) var state: State = .connecting
     let model: HostSharingModel
+    private static let grants: SharingPermissions = [.sendText, .receiveText, .sendFiles, .receiveFiles]
     private let cleanup = DispatchGroup()
     private var channel: SharingSession?
-    private var request: (@MainActor () async throws -> SharingInvitation?)?
+    private var source: Source?
     private var pending: Task<Void, Never>?
     private var observation: AnyCancellable?
 
@@ -39,7 +49,21 @@ package final class ClientSharing: ObservableObject {
 
     package func start(_ request: @escaping @MainActor () async throws -> SharingInvitation?) {
         guard state == .connecting, pending == nil else { return }
-        self.request = request
+        source = .invitation(request)
+        join()
+    }
+
+    /// Share over a direct desktop's own connection, which already
+    /// authenticated both Macs for this launch. `ready` returns false if the
+    /// desktop's picture did not start in time, which leaves a retry.
+    package func start(direct desktop: DirectDesktop, when ready: @escaping @MainActor () async throws -> Bool) {
+        guard state == .connecting, pending == nil else { return }
+        // The host's saved access offers this device no direction.
+        guard !desktop.session.reply.sharing.isEmpty else {
+            state = .denied
+            return
+        }
+        source = .direct(desktop.session, ready: ready)
         join()
     }
 
@@ -49,20 +73,31 @@ package final class ClientSharing: ObservableObject {
     }
 
     private func join() {
-        guard let request else { return }
+        guard let source else { return }
         state = .connecting
         pending = Task { [weak self] in
             defer { self?.pending = nil }
             do {
-                guard let invitation = try await request() else { throw SharingFailure.unavailable }
-                try Task.checkCancellation()
-                guard let self else { return }
-                // The ticket is single-use. Never reopen a channel that
-                // either device has ended during this desktop session.
-                self.request = nil
-                let session = try await SharingSession.connect(
-                    invitation, grants: [.sendText, .receiveText, .sendFiles, .receiveFiles], cleanup: cleanup
-                )
+                let session: SharingSession
+                switch source {
+                case .invitation(let request):
+                    guard let invitation = try await request() else { throw SharingFailure.unavailable }
+                    try Task.checkCancellation()
+                    guard let self else { return }
+                    // The ticket is single-use. Never reopen a channel that
+                    // either device has ended during this desktop session.
+                    self.source = nil
+                    session = try await SharingSession.connect(invitation, grants: Self.grants, cleanup: cleanup)
+                case .direct(let desktop, let ready):
+                    guard try await ready() else { throw SharingFailure.unavailable }
+                    try Task.checkCancellation()
+                    guard let self else { return }
+                    // The connection carries one sharing stream, which an
+                    // attempt to open it uses up.
+                    self.source = nil
+                    session = try await SharingSession.connect(direct: desktop, grants: Self.grants, cleanup: cleanup)
+                }
+                guard let self else { return session.stop() }
                 guard !Task.isCancelled, state == .connecting, !session.permissions.isEmpty else {
                     session.stop()
                     if state == .connecting { state = .ended }
@@ -74,10 +109,10 @@ package final class ClientSharing: ObservableObject {
             } catch {
                 guard let self, !Task.isCancelled, state == .connecting else { return }
                 if SharingInvitation.wasDenied(error) {
-                    self.request = nil
+                    self.source = nil
                     state = .denied
                 } else {
-                    state = self.request == nil ? .ended : .unavailable
+                    state = self.source == nil ? .ended : .unavailable
                 }
             }
         }
@@ -85,7 +120,7 @@ package final class ClientSharing: ObservableObject {
 
     package func stop() {
         state = .ended
-        request = nil
+        source = nil
         pending?.cancel()
         channel?.stop()
         channel = nil
