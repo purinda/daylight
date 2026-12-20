@@ -6,15 +6,26 @@ configuration=release
 case "${1-}" in
   debug|release) configuration=$1; shift ;;
 esac
-if [ "$#" -eq 1 ] && [ "$1" = --local ]; then
+identity=-
+if [ "${1-}" = --local ]; then
+  shift
   scratch=${DAYLIGHT_SCRATCH_PATH:-.build/daylight-host-swift}
   app=.build/daylight-host-app/$configuration/Daylight.app
+  if [ "$#" -eq 0 ]; then
+    # Resolve before building so a missing private key can't replace a
+    # previously signed app with a build that loses its privacy grants.
+    identities=$(security find-identity -v -p codesigning)
+    identity=$(printf '%s\n' "$identities" | awk -f Scripts/development-identity.awk)
+  elif [ "$#" -eq 1 ] && [ "$1" = --adhoc ]; then
+    shift
+  fi
 elif [ "$#" -eq 0 ]; then
   scratch=${DAYLIGHT_SCRATCH_PATH:-.build/app}
   version=$(plutil -extract CFBundleShortVersionString raw Packaging/Info.plist)
   app=build/$version/Daylight.app
-else
-  echo "Usage: $0 [debug|release] [--local]" >&2
+fi
+if [ "$#" -ne 0 ]; then
+  echo "Usage: $0 [debug|release] [--local [--adhoc]]" >&2
   exit 2
 fi
 
@@ -41,7 +52,15 @@ if [ "$(uname -m)" = arm64 ]; then
   install -m 644 .build/daylight-host/notices.txt "$app/Contents/Resources/Licenses/daylight-host-dependencies.txt"
 fi
 plutil -lint "$app/Contents/Info.plist"
-codesign --force --sign - --timestamp=none "$app"
-codesign --verify --strict "$app"
+codesign --force --sign "$identity" --timestamp=none "$app"
+if [ "$identity" = - ]; then
+  codesign --verify --strict "$app"
+else
+  # Check the exact leaf and Apple chain without changing the designated
+  # requirement macOS uses to recognize future builds.
+  requirement="anchor apple generic and identifier \"app.daylight.mac\" and certificate leaf = H\"$identity\""
+  codesign --verify --strict -R="$requirement" "$app"
+  echo "Verified Apple Development signing."
+fi
 
 echo "Built $PWD/$app"

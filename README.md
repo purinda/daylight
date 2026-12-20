@@ -73,11 +73,37 @@ The first build uses [the dependency script](Scripts/prepare-dependencies.sh)
 to download and verify pinned source archives, then builds the static
 streaming libraries under `.build/daylight-deps`. Subsequent builds reuse
 them. See the [dependency list](Scripts/dependencies.md) for details.
-The build script signs the app locally for this Mac. It does
-not install or notarize it. Run `./Scripts/build-app.sh debug` for a debug
+The versioned build and ZIP use ad hoc signing. These scripts do
+not install or notarize the app. Run `./Scripts/build-app.sh debug` for a debug
 build or `./Scripts/package-app.sh` for a ZIP and checksum. Third-party
 notices are in the bundle under `Contents/Resources/Licenses`. Review
 [licensing and source obligations](docs/architecture.md) before distribution.
+
+### Sign local builds with Apple Development
+
+For repeated host tests, use the same Apple Development certificate on
+this Mac. In Xcode, open **Settings → Apple Accounts**, select your team
+and open **Manage Certificates**. Use an existing Apple Development
+identity or create one with **+**. A certificate marked **Not in Keychain**
+is missing its local signing identity.
+
+```sh
+security find-identity -v -p codesigning
+./Scripts/build-app.sh release --local
+open .build/daylight-host-app/release/Daylight.app
+```
+
+With one valid Apple Development identity the build selects it automatically.
+With several, set `DAYLIGHT_DEVELOPMENT_IDENTITY` to the full 40-character
+fingerprint printed by `security`. The build stops if the selected identity
+is unavailable. To explicitly test without a certificate, use
+`./Scripts/build-app.sh release --local --adhoc`. Ad hoc builds can require
+new permissions after every change.
+
+Quit other copies before testing. macOS may request Screen Recording,
+input or Keychain access once when the signature changes. After a restart,
+make sure the same build reopened. Keep using the same signed copy for
+the [two-Mac test](#test-from-another-mac).
 
 ## Add a computer
 
@@ -214,8 +240,8 @@ host key stay on this Mac. Reconnecting never transfers text by itself.
 - If macOS asks for local network access, allow Daylight. If the alert
   shows `LOOKUP-LAN`, check **System Settings → Privacy & Security →
   Local Network** and try again. Manual entry also requires access. macOS
-  may ask again after an update because these local builds use ad hoc
-  signatures.
+  may ask again after an update if the signing identity changes. For repeated
+  tests, [sign local builds with Apple Development](#sign-local-builds-with-apple-development).
   [Apple’s TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)
   explains how macOS tracks app identity. If access is allowed, check the
   saved address and HTTP port.
@@ -246,6 +272,7 @@ With the same Xcode environment, run
 
 ```sh
 ./Scripts/prepare-dependencies.sh
+./Tests/development-identity.sh
 ./Scripts/prepare-host.sh --check   # Apple silicon, requires rustfmt and Clippy
 swift test --scratch-path .build/daylight-tests
 python3 -B -m unittest discover -s Linux
@@ -262,7 +289,7 @@ through Add, server lookup, saving, reopening and forgetting.
 
 The Apple silicon source build includes **Host This Mac**. Hosting starts off
 and runs inside Daylight. The published 1.2.1 download predates these controls.
-Run `./Scripts/build-app.sh release --local` and open
+Follow [local signing setup](#sign-local-builds-with-apple-development) and open
 `.build/daylight-host-app/release/Daylight.app`. The build uses the same settings
 and saved computers as the installed app. It leaves the installed copy in place.
 
