@@ -25,6 +25,13 @@ void dl_video_destroy(DLVideo *video);
 bool dl_fec_encode(uint8_t *shards, size_t length, uint32_t data_count,
                    uint32_t parity_count, uint32_t stride);
 
+// Same layout as dl_fec_encode. Recover missing data packets in place,
+// leaving parity untouched. Supply a separate, read-only byte per shard
+// (data then parity), with 1 for missing and 0 for present.
+bool dl_fec_reconstruct(uint8_t *shards, size_t length, uint32_t data_count,
+                        uint32_t parity_count, uint32_t stride,
+                        const uint8_t *missing, size_t missing_length);
+
 // Serial, synchronous calls only. Begin with Annex B SPS/PPS/IDR, preceded
 // by VPS for HEVC. Each callback borrows one complete clear RTP packet until it
 // returns. Do not re-enter or destroy this handle from the callback.
