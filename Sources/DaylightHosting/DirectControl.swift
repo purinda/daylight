@@ -7,6 +7,9 @@ enum DirectControlMessage: Equatable, Sendable {
     case launch(DirectLaunchRequest)
     case launched(DirectLaunchReply)
     case refused(DirectRefusal)
+    /// The client is ready to present. The host opens capture only after this,
+    /// so the first picture is never sent to a receiver that is not reading.
+    case play
     /// One GameStream input payload (control type 0x0206). The host parses it
     /// with the same decoder as a LAN stream before any native event.
     case input(Data)
@@ -139,7 +142,7 @@ enum DirectControlFrame {
     static let maximumMedia = 1024
 
     enum Kind: UInt8 {
-        case launch = 0x01, launched = 0x02, refused = 0x03
+        case launch = 0x01, launched = 0x02, refused = 0x03, play = 0x04
         case input = 0x10, media = 0x20, ping = 0x30, pong = 0x31, end = 0x7f
 
         var payload: ClosedRange<Int> {
@@ -147,7 +150,7 @@ enum DirectControlFrame {
             // Any version byte is accepted here so it can be refused explicitly.
             case .launch: 1...64
             case .launched: DirectLaunchReply.size...DirectLaunchReply.size
-            case .refused, .end: 1...1
+            case .refused, .end, .play: 1...1
             case .input: 1...DirectControlFrame.maximumInput
             case .media: 1...DirectControlFrame.maximumMedia
             case .ping, .pong: 8...8
@@ -160,6 +163,7 @@ enum DirectControlFrame {
         case .launch(let request): (.launch, request.wire)
         case .launched(let reply): (.launched, reply.wire)
         case .refused(let reason): (.refused, Data([reason.rawValue]))
+        case .play: (.play, Data([0]))
         case .input(let payload): (.input, payload)
         case .media(let payload): (.media, payload)
         case .ping(let nonce): (.ping, Data(bigEndian: nonce))
@@ -195,6 +199,10 @@ enum DirectControlFrame {
         case .end:
             guard let reason = DirectEndReason(rawValue: payload[0]) else { throw DirectControlError.malformed }
             return .end(reason)
+        case .play:
+            // Reserved for a later version. Version 1 sends zero.
+            guard payload[0] == 0 else { throw DirectControlError.malformed }
+            return .play
         case .input: return .input(payload)
         case .media: return .media(payload)
         case .ping: return .ping(payload.big(UInt64.self, at: 0))

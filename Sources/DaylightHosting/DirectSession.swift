@@ -6,7 +6,8 @@ import Network
 /// The authenticated link is independent of desktop launch, which owns
 /// media, user input and sharing. Establishing a link grants none of those.
 final class DirectSession: Sendable {
-    private let lease: DirectPeerLease
+    /// The runtime checks that a served link carries the lease it issued.
+    let lease: DirectPeerLease
     let transport: DirectTransport
     var connection: NWConnection { transport.connection }
 
@@ -60,14 +61,23 @@ final class DirectSession: Sendable {
             } onCancel: {
                 attempt.cancel()
             }
-            try lease.onRevoke { [weak transport] in transport?.stop() }
+            let session = try attach(lease, transport)
             try Task.checkCancellation()
-            return DirectSession(lease: lease, transport: transport)
+            return session
         } catch {
             lease.revoke()
             throw error
         }
     }
+
+    /// Bind an authenticated transport to its pairing lease. Revoking the
+    /// lease stops the transport, including one that is already revoked.
+    static func attach(_ lease: DirectPeerLease, _ transport: DirectTransport) throws -> DirectSession {
+        try lease.onRevoke { [weak transport] in transport?.stop() }
+        return DirectSession(lease: lease, transport: transport)
+    }
+
+    var isRevoked: Bool { lease.isRevoked }
 
     func stop() { lease.revoke() }
     deinit { stop() }

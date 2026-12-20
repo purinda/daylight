@@ -51,6 +51,10 @@ struct HostRun: Sendable {
     /// Locally authorize the next launch or resume by this paired controller.
     let authorize: @Sendable (Data, HostDesktop, SharingPermissions) throws -> Void
     let revoke: @Sendable (Data) throws -> Void
+    /// Serve the desktop over an authenticated direct link this run issued
+    /// for the peer. The link gains nothing until a launch passes the same
+    /// saved access and single-controller rules as a LAN launch.
+    let serveDirect: @Sendable (DirectSession, Data) throws -> Void
     let sharing: @Sendable () -> SharingSession?
     let activity: @Sendable () async -> HostActivity?
     let endSession: @Sendable (UUID) -> Void
@@ -65,6 +69,15 @@ final class HostRuntime: @unchecked Sendable {
     struct SavedHosting: Sendable {
         let inputReady: Bool
         let desktop: @Sendable (HostAccess) -> HostDesktop
+        /// Encodes and sends a direct desktop. Without it, direct launches are refused.
+        let directMedia: DirectHostMediaFactory?
+
+        init(inputReady: Bool, directMedia: DirectHostMediaFactory? = nil,
+             desktop: @escaping @Sendable (HostAccess) -> HostDesktop) {
+            self.inputReady = inputReady
+            self.directMedia = directMedia
+            self.desktop = desktop
+        }
     }
 
     enum SetupRequired: Error {
@@ -104,6 +117,10 @@ final class HostRuntime: @unchecked Sendable {
         var authorization: Authorization?
         var savedHosting: SavedHosting?
         var directPeers = [Data: DirectPeerLease]()
+        /// Every served direct link, launched or not, until it ends.
+        var directSessions = [ObjectIdentifier: DirectHostSession]()
+        /// The admitted direct controller. It is also `current`.
+        var direct: DirectHostSession?
         var blockedAttempt: UUID?
         var current: HostActivity.Session?
         let sharing: SharingGate?
@@ -135,7 +152,7 @@ final class HostRuntime: @unchecked Sendable {
             monitor = network.watch(on: queue)
         }
 
-        func endStream() {
+        func endStream(_ reason: DirectEndReason = .endedByHost) {
             authorization = nil
             current = nil
             sharing?.invalidate()
@@ -143,9 +160,16 @@ final class HostRuntime: @unchecked Sendable {
             rtsp?.reset()
             transport?.stop()
             transport = nil
+            // Input and media have stopped when this returns.
+            direct?.end(reason)
+            direct = nil
         }
 
         func stop() {
+            // Stop desktops before the links so the reason can be sent.
+            direct = nil
+            directSessions.values.forEach { $0.end(.hostStopped) }
+            directSessions.removeAll()
             directPeers.values.forEach { $0.revoke() }
             directPeers.removeAll()
             publication?.stop()
@@ -338,6 +362,12 @@ final class HostRuntime: @unchecked Sendable {
                 }, revoke: { [weak self] der in
                     guard let self else { throw CancellationError() }
                     try self.revoke(der: der, for: generation)
+                }, serveDirect: { [weak self] link, peer in
+                    guard let self else {
+                        link.stop()
+                        throw CancellationError()
+                    }
+                    try self.serveDirect(link, peer: peer, generation: generation)
                 }, sharing: { [weak self] in
                     guard let self else { return nil }
                     return self.queue.sync {
@@ -399,12 +429,12 @@ final class HostRuntime: @unchecked Sendable {
                 throw CancellationError()
             }
             guard service.pairing.accessList == expected else { throw HostIdentityError.conflict }
+            if let peer = service.current?.peer, expected.permissions[peer] != permissions[peer] {
+                service.endStream(.revoked)
+                _ = daylight_host_revoke(handle, Array(SHA256.hash(data: peer)))
+            }
             for peer in expected.certificates where expected.permissions[peer] != permissions[peer] {
                 service.directPeers.removeValue(forKey: peer)?.revoke()
-            }
-            if let peer = service.current?.peer, expected.permissions[peer] != permissions[peer] {
-                service.endStream()
-                _ = daylight_host_revoke(handle, Array(SHA256.hash(data: peer)))
             }
             do {
                 let saved = try service.pairing.updateAccess(permissions, expected: expected)
@@ -435,8 +465,8 @@ final class HostRuntime: @unchecked Sendable {
         try queue.sync {
             guard let service, service.generation == generation else { throw CancellationError() }
             if service.authorization?.peer == der { service.authorization = nil }
+            if daylight_host_revoke(handle, Array(SHA256.hash(data: der))) { service.endStream(.revoked) }
             service.directPeers.removeValue(forKey: der)?.revoke()
-            if daylight_host_revoke(handle, Array(SHA256.hash(data: der))) { service.endStream() }
             do { try service.pairing.revoke(der) }
             catch {
                 // Stop immediately and retry before opening any new listener.
@@ -446,6 +476,100 @@ final class HostRuntime: @unchecked Sendable {
                 throw error
             }
         }
+    }
+
+    private func serveDirect(_ link: DirectSession, peer: Data, generation: UUID) throws {
+        let session = DirectHostSession(link: link, peer: peer)
+        do {
+            try queue.sync {
+                // Only the live lease this run issued for this peer can serve it.
+                guard let service, service.generation == generation, service.savedHosting != nil,
+                      let lease = service.directPeers[peer], lease === link.lease, !lease.isRevoked
+                else { throw CancellationError() }
+                service.directSessions[ObjectIdentifier(session)] = session
+            }
+        } catch {
+            link.stop()
+            throw error
+        }
+        // The session never waits for this queue, so the runtime can end it synchronously.
+        session.start(admit: { [weak self] request, session, decide in
+            guard let self else { return decide(.failure(.unavailable)) }
+            self.queue.async { decide(self.admitDirect(request, from: session, generation: generation)) }
+        }, streaming: { [weak self] session, id, media in
+            self?.queue.async { self?.directStreaming(session, id: id, media: media, generation: generation) }
+        }, ended: { [weak self] session, _ in
+            self?.queue.async { self?.directEnded(session, generation: generation) }
+        })
+    }
+
+    /// The same saved access, controller rule and Rust session state as a LAN
+    /// launch. The random key only satisfies the shared launch validation:
+    /// QUIC protects direct media and input, so nothing uses it.
+    private func admitDirect(_ request: DirectLaunchRequest, from session: DirectHostSession,
+                             generation: UUID) -> DirectHostSession.Decision {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard let service, service.generation == generation, let saved = service.savedHosting,
+              service.directSessions[ObjectIdentifier(session)] === session, !session.isRevoked,
+              daylight_host_status(handle) != DL_HOST_STOPPED else { return .failure(.unavailable) }
+        let peer = session.peer
+        guard let access = service.pairing.accessList.permissions[peer], access.connections else {
+            service.blockedAttempt = UUID()
+            return .failure(.blocked)
+        }
+        // One controller at a time. A peer can resume only its own direct desktop.
+        let resuming = request.resume && service.direct != nil && service.current?.peer == peer
+        if service.current != nil && !resuming { return .failure(.busy) }
+        guard let directMedia = saved.directMedia else { return .failure(.unavailable) }
+        // Bitrates are preferences. Size and rate must match exactly, as on LAN.
+        let bitrates = DirectMediaConfiguration.bitrates
+        let maximum = min(max(request.maximumBitrateKbps, bitrates.lowerBound), bitrates.upperBound)
+        guard let requested = DirectMediaConfiguration(
+            width: request.width, height: request.height, fps: request.fps,
+            codec: request.hevc && service.hevc != nil ? .hevc : .h264,
+            startBitrateKbps: min(max(request.startBitrateKbps, bitrates.lowerBound), maximum),
+            maximumBitrateKbps: maximum,
+            audio: request.audio && access.audio) else { return .failure(.invalidRequest) }
+        let fingerprint = Array(SHA256.hash(data: peer))
+        let rikey = SymmetricKey(size: .bits128).withUnsafeBytes { $0.map { String(format: "%02x", $0) }.joined() }
+        var activation = DLStreamLaunch()
+        let accepted: Bool = fingerprint.withUnsafeBufferPointer { bytes in
+            guard let response = DLHostRespond(handle, bytes.baseAddress, resuming ? "/resume" : "/launch",
+                                               "1", "\(requested.width)x\(requested.height)x\(requested.fps)",
+                                               rikey, String(UInt32.random(in: 0...UInt32.max)),
+                                               &activation) else { return false }
+            daylight_host_free_response(response)
+            return MediaLaunch(activation) != nil
+        }
+        guard accepted else { return .failure(.busy) }
+        // A resume replaces this peer's previous direct desktop.
+        service.endStream()
+        let id = UUID()
+        service.current = HostActivity.Session(id: id, peer: peer, phase: .starting, source: nil)
+        service.direct = session
+        let desktop = saved.desktop(access)
+        // Clipboard and file sharing are not carried on direct links yet.
+        let reply = DirectLaunchReply(media: requested, inputAllowed: access.input && desktop.input != nil,
+                                      sharing: [])
+        return .success(DirectAdmission(id: id, reply: reply, desktop: desktop, media: directMedia))
+    }
+
+    private func directStreaming(_ session: DirectHostSession, id: UUID, media: DirectMediaConfiguration,
+                                 generation: UUID) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard let service, service.generation == generation, service.direct === session,
+              let current = service.current, current.id == id, current.phase == .starting else { return }
+        service.current?.phase = .streaming(width: media.width, height: media.height, fps: media.fps)
+    }
+
+    private func directEnded(_ session: DirectHostSession, generation: UUID) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard let service, service.generation == generation else { return }
+        service.directSessions.removeValue(forKey: ObjectIdentifier(session))
+        guard service.direct === session else { return }
+        service.direct = nil
+        service.endStream()
+        _ = daylight_host_revoke(handle, Array(SHA256.hash(data: session.peer)))
     }
 
     private func respond(path: String, fields: [String: String],

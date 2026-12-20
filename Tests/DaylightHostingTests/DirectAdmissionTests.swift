@@ -1,0 +1,375 @@
+import DaylightHosts
+import Network
+import XCTest
+import os
+@testable import DaylightHosting
+@testable import DaylightPairing
+
+/// Records the media pipeline's calls without capturing or encoding.
+final class FakeDirectMedia: DirectHostMedia, @unchecked Sendable {
+    struct Calls: Equatable {
+        var started = 0
+        var stopped = 0
+        var controls: [Data] = []
+    }
+    let configuration: DirectMediaConfiguration
+    let sendControl: @Sendable (Data) -> Void
+    let failed: @Sendable (Error) -> Void
+    private let state = OSAllocatedUnfairLock(initialState: Calls())
+    var calls: Calls { state.withLock { $0 } }
+
+    init(_ configuration: DirectMediaConfiguration, sendControl: @escaping @Sendable (Data) -> Void,
+         failed: @escaping @Sendable (Error) -> Void) {
+        self.configuration = configuration
+        self.sendControl = sendControl
+        self.failed = failed
+    }
+
+    func start() async throws { state.withLock { $0.started += 1 } }
+    func receiveControl(_ message: Data) { state.withLock { $0.controls.append(message) } }
+    func stop() { state.withLock { $0.stopped += 1 } }
+}
+
+final class FakeDirectMediaFactory: Sendable {
+    private let made = OSAllocatedUnfairLock(initialState: [FakeDirectMedia]())
+    var media: [FakeDirectMedia] { made.withLock { $0 } }
+
+    var factory: DirectHostMediaFactory {
+        { [made] configuration, _, _, sendControl, failed in
+            let media = FakeDirectMedia(configuration, sendControl: sendControl, failed: failed)
+            made.withLock { $0.append(media) }
+            return media
+        }
+    }
+}
+
+/// The client end of a direct control stream, speaking the protocol directly.
+final class DirectTestController: Sendable {
+    let transport: DirectTransport
+    let channel: DirectControlChannel
+    private let received = OSAllocatedUnfairLock(initialState: [Result<DirectControlMessage, Error>]())
+
+    init(_ transport: DirectTransport) {
+        self.transport = transport
+        channel = DirectControlChannel(connection: transport.connection,
+                                       queue: DispatchQueue(label: "app.daylight.test.direct.controller"))
+        channel.start { [received] result in received.withLock { $0.append(result) } }
+    }
+
+    /// The next delivery, in order. Fails the test after the timeout.
+    func next(timeout: Duration = .seconds(3), file: StaticString = #filePath,
+              line: UInt = #line) async throws -> Result<DirectControlMessage, Error> {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if let first = received.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) { return first }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTFail("No control message arrived", file: file, line: line)
+        throw CancellationError()
+    }
+
+    func message(file: StaticString = #filePath, line: UInt = #line) async throws -> DirectControlMessage {
+        try await next(file: file, line: line).get()
+    }
+
+    /// Ends delivery and the connection, as a failed or closed peer would.
+    func close() {
+        channel.close()
+        transport.stop()
+    }
+}
+
+@MainActor
+final class DirectAdmissionTests: LoopbackTestCase {
+    private let request = DirectLaunchRequest(resume: false, width: 2560, height: 1440, fps: 60, hevc: true,
+                                              audio: true, startBitrateKbps: 30_000, maximumBitrateKbps: 40_000,
+                                              sharing: [.sendText, .receiveText, .sendFiles])
+    /// One key down for VK_A, exactly as the GameStream client encodes it.
+    private let keyA = Data([0, 0, 0, 10, 3, 0, 0, 0, 0, 0x41, 0x80, 0, 0, 0])
+
+    private struct Hosting {
+        let host: EmbeddedHost
+        let run: HostRun
+        let media: FakeDirectMediaFactory
+        let input: RecordingInput
+        let granted: OSAllocatedUnfairLock<[HostAccess]>
+    }
+
+    private func startHosting(directMedia: Bool = true) async throws -> Hosting {
+        let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter(),
+                                              store: HostIdentityStore(storage: MemoryHostIdentityStorage())))
+        let media = FakeDirectMediaFactory()
+        let input = RecordingInput()
+        let granted = OSAllocatedUnfairLock(initialState: [HostAccess]())
+        let pipeline: DirectHostMediaFactory? = directMedia ? media.factory : nil
+        let desktop: @Sendable (HostAccess) -> HostDesktop = { access in
+            granted.withLock { $0.append(access) }
+            let factory: HostInputFactory?
+            if access.input { factory = { _, _ in input } } else { factory = nil }
+            return HostDesktop(input: factory, open: HostDesktop.synthetic.open)
+        }
+        let settings = HostRuntime.SavedHosting(inputReady: true, directMedia: pipeline, desktop: desktop)
+        let run = try await host.start(name: "Studio", on: .loopback, streaming: true, sharing: true,
+                                       savedHosting: settings)
+        return Hosting(host: host, run: run, media: media, input: input, granted: granted)
+    }
+
+    private func pair(_ run: HostRun) async throws -> (SunshineSessionClient, Data) {
+        let store = IsolatedPairings()
+        let client = SunshineSessionClient(store: store)
+        let endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))
+        try await client.pair(id: run.id, endpoint: endpoint) { pin in
+            do { try run.approve(pin) } catch { XCTFail("Local approval failed") }
+        }
+        let der = try ClientCredentials.certificateDER(XCTUnwrap(store.load(run.id)).client.certificate)
+        return (client, der)
+    }
+
+    /// Serve a fresh authenticated loopback link exactly as a rendezvous would.
+    private func connect(_ run: HostRun, _ peer: Data) async throws -> (DirectSession, DirectTestController) {
+        let (lease, _) = try run.directPeer(peer)
+        let (host, client) = try await DirectLoopbackPeers().connect()
+        let link = try DirectSession.attach(lease, host)
+        try run.serveDirect(link, peer)
+        return (link, DirectTestController(client))
+    }
+
+    private func session(_ run: HostRun) async -> HostActivity.Session? {
+        await run.activity()?.session
+    }
+
+    private func wait(_ condition: @escaping () async -> Bool, file: StaticString = #filePath,
+                      line: UInt = #line) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if await condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("Condition not reached", file: file, line: line)
+        throw CancellationError()
+    }
+
+    func testSavedAccessAdmitsOneDirectDesktopAndInputStartsOnlyWithCapture() async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        let (lanClient, peer) = try await pair(hosting.run)
+        let (link, controller) = try await connect(hosting.run, peer)
+        defer { controller.close() }
+        XCTAssertNil(hosting.granted.withLock { $0.first }, "An authenticated link alone must not open a desktop")
+
+        controller.channel.send(.launch(request))
+        guard case .launched(let reply) = try await controller.message() else { return XCTFail("Not launched") }
+        // No hardware probe ran for this run, so the host keeps H.264.
+        XCTAssertEqual(reply.media, DirectMediaConfiguration(width: 2560, height: 1440, fps: 60, codec: .h264,
+                                                             startBitrateKbps: 30_000, maximumBitrateKbps: 40_000,
+                                                             audio: true))
+        XCTAssertTrue(reply.inputAllowed)
+        XCTAssertEqual(reply.sharing, [], "Sharing is not offered until direct links carry it")
+        let admittedActivity = await session(hosting.run)
+        let admitted = try XCTUnwrap(admittedActivity)
+        XCTAssertEqual(admitted.peer, peer)
+        XCTAssertEqual(admitted.phase, .starting)
+        XCTAssertNil(admitted.address, "A direct desktop has no LAN source")
+        XCTAssertEqual(hosting.granted.withLock { $0 }, [.all])
+        let media = try XCTUnwrap(hosting.media.media.first)
+        XCTAssertEqual(media.calls.started, 0, "Capture waits for the client to play")
+
+        // Input sent before play never reaches the desktop.
+        controller.channel.send(.input(keyA))
+        controller.channel.send(.play)
+        try await wait { await self.session(hosting.run)?.phase == .streaming(width: 2560, height: 1440, fps: 60) }
+        XCTAssertEqual(media.calls.started, 1)
+        XCTAssertEqual(hosting.input.count, 0)
+        controller.channel.send(.input(keyA))
+        try await wait { hosting.input.count == 1 }
+        controller.channel.send(.media(Data([1, 2, 3])))
+        try await wait { media.calls.controls == [Data([1, 2, 3])] }
+        media.sendControl(Data([9]))
+        guard case .media(let feedback) = try await controller.message() else { return XCTFail("No media control") }
+        XCTAssertEqual(feedback, Data([9]))
+
+        // The single-controller rule holds across LAN and direct launches.
+        do {
+            _ = try await lanClient.launchDesktop(id: hosting.run.id,
+                                                  endpoint: HostEndpoint(host: "127.0.0.1", port: Int(hosting.run.port)),
+                                                  width: 1280, height: 720, fps: 60, bitrateKbps: 15_000)
+            XCTFail("A LAN launch displaced the direct desktop")
+        } catch is StartupFailure {}
+        do { let still = await session(hosting.run); XCTAssertEqual(still?.id, admitted.id) }
+
+        // The client's ending releases the desktop for the next controller.
+        controller.channel.finish(.end(.disconnected))
+        try await wait { await self.session(hosting.run) == nil }
+        XCTAssertEqual(media.calls.stopped, 1)
+        XCTAssertEqual(hosting.input.releases, 1)
+        try await wait { link.isRevoked }
+        _ = try await lanClient.launchDesktop(id: hosting.run.id,
+                                              endpoint: HostEndpoint(host: "127.0.0.1", port: Int(hosting.run.port)),
+                                              width: 1280, height: 720, fps: 60, bitrateKbps: 15_000)
+    }
+
+    func testReconnectResumesTheSamePeersDesktopAndReplacesTheOldLink() async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        let (_, peer) = try await pair(hosting.run)
+        let (first, controller) = try await connect(hosting.run, peer)
+        defer { controller.close() }
+        controller.channel.send(.launch(request))
+        _ = try await controller.message()
+        controller.channel.send(.play)
+        try await wait { await self.session(hosting.run)?.phase != .starting }
+        let initialActivity = await session(hosting.run)
+        let initial = try XCTUnwrap(initialActivity)
+
+        // A new rendezvous for the same peer retires the previous link at once.
+        var resume = request
+        resume.resume = true
+        resume.width = 3840
+        resume.height = 2160
+        // Bitrates are clamped preferences, unlike the picture size.
+        resume.startBitrateKbps = 500
+        resume.maximumBitrateKbps = 900_000
+        let (second, reconnected) = try await connect(hosting.run, peer)
+        defer { reconnected.close() }
+        XCTAssertTrue(first.isRevoked)
+        reconnected.channel.send(.launch(resume))
+        guard case .launched(let reply) = try await reconnected.message() else { return XCTFail("Not resumed") }
+        XCTAssertEqual(reply.media.width, 3840)
+        XCTAssertEqual(reply.media.startBitrateKbps, 1_000)
+        XCTAssertEqual(reply.media.maximumBitrateKbps, 150_000)
+        let resumedActivity = await session(hosting.run)
+        let resumed = try XCTUnwrap(resumedActivity)
+        XCTAssertNotEqual(resumed.id, initial.id)
+        XCTAssertEqual(resumed.peer, peer)
+        XCTAssertEqual(hosting.media.media.first?.calls.stopped, 1)
+        XCTAssertFalse(second.isRevoked)
+    }
+
+    func testInvalidVersionedOrUnsupportedLaunchesAreRefusedWithoutReservingTheDesktop() async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        let (_, peer) = try await pair(hosting.run)
+
+        var odd = request
+        odd.width = 2561
+        let (_, first) = try await connect(hosting.run, peer)
+        first.channel.send(.launch(odd))
+        do { let reply = try await first.message(); XCTAssertEqual(reply, .refused(.invalidRequest)) }
+
+        // A future version is refused explicitly, before any field is read.
+        let (_, second) = try await connect(hosting.run, peer)
+        var future = DirectControlFrame.encode(.launch(request))
+        future[DirectControlFrame.headerSize] = 2
+        second.transport.connection.send(content: future, completion: .idempotent)
+        do { let reply = try await second.message(); XCTAssertEqual(reply, .refused(.unsupportedVersion)) }
+
+        // Anything but a launch first is a protocol error.
+        let (_, third) = try await connect(hosting.run, peer)
+        third.channel.send(.input(keyA))
+        do { let reply = try await third.message(); XCTAssertEqual(reply, .end(.protocolError)) }
+        do { let ended = await session(hosting.run); XCTAssertNil(ended) }
+        XCTAssertTrue(hosting.media.media.isEmpty)
+        XCTAssertTrue(hosting.granted.withLock { $0 }.isEmpty)
+
+        // Without a media pipeline the host refuses rather than half-starting.
+        let unequipped = try await startHosting(directMedia: false)
+        defer { unequipped.host.stop() }
+        let (_, other) = try await pair(unequipped.run)
+        let (_, fourth) = try await connect(unequipped.run, other)
+        fourth.channel.send(.launch(request))
+        do { let reply = try await fourth.message(); XCTAssertEqual(reply, .refused(.unavailable)) }
+        do { let ended = await session(unequipped.run); XCTAssertNil(ended) }
+    }
+
+    func testOnlyALinkThisRunIssuedForThePeerCanBeServed() async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        let (_, peer) = try await pair(hosting.run)
+        let (_, other) = try await pair(hosting.run)
+        let (lease, _) = try hosting.run.directPeer(peer)
+        let (host, client) = try await DirectLoopbackPeers().connect()
+        defer { client.stop() }
+        let link = try DirectSession.attach(lease, host)
+        XCTAssertThrowsError(try hosting.run.serveDirect(link, other))
+        XCTAssertTrue(link.isRevoked, "A refused link is closed")
+        let (stale, _) = try hosting.run.directPeer(peer)
+        _ = try hosting.run.directPeer(peer)
+        let (replacedHost, replacedClient) = try await DirectLoopbackPeers().connect()
+        defer { replacedClient.stop() }
+        XCTAssertThrowsError(try DirectSession.attach(stale, replacedHost))
+    }
+
+    func testAccessChangeRevocationEndsTheDesktopBeforeTheSettingIsSaved() async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        let (_, peer) = try await pair(hosting.run)
+        let (link, controller) = try await connect(hosting.run, peer)
+        defer { controller.close() }
+        controller.channel.send(.launch(request))
+        _ = try await controller.message()
+        controller.channel.send(.play)
+        try await wait { await self.session(hosting.run)?.phase != .starting }
+        controller.channel.send(.input(keyA))
+        try await wait { hosting.input.count == 1 }
+        let devicesActivity = await hosting.run.activity()
+        let devices = try XCTUnwrap(devicesActivity).devices
+        let media = try XCTUnwrap(hosting.media.media.first)
+
+        _ = try hosting.run.updateAccess([peer: .review], devices)
+        // Synchronous: the desktop has stopped once the change returns.
+        XCTAssertEqual(media.calls.stopped, 1)
+        XCTAssertEqual(hosting.input.releases, 1)
+        XCTAssertTrue(link.isRevoked)
+        do { let ended = await session(hosting.run); XCTAssertNil(ended) }
+        controller.channel.send(.input(keyA))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(hosting.input.count, 1)
+        XCTAssertThrowsError(try hosting.run.directPeer(peer))
+    }
+
+    func testOperatorEndingAndHostStopEndTheDesktopWithTheirReasons() async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        let (_, peer) = try await pair(hosting.run)
+        let (_, controller) = try await connect(hosting.run, peer)
+        defer { controller.close() }
+        controller.channel.send(.launch(request))
+        _ = try await controller.message()
+        let idActivity = await session(hosting.run)
+        let id = try XCTUnwrap(idActivity?.id)
+        hosting.run.endSession(id)
+        XCTAssertEqual(hosting.media.media.first?.calls.stopped, 1)
+        do { let reply = try await controller.message(); XCTAssertEqual(reply, .end(.endedByHost)) }
+        do { let ended = await session(hosting.run); XCTAssertNil(ended) }
+
+        let (_, next) = try await connect(hosting.run, peer)
+        defer { next.close() }
+        next.channel.send(.launch(request))
+        _ = try await next.message()
+        next.channel.send(.play)
+        try await wait { await self.session(hosting.run)?.phase != .starting }
+        hosting.host.stop()
+        XCTAssertEqual(hosting.media.media.last?.calls.stopped, 1)
+        // The ending is best effort once the host has stopped every link.
+        if case .success(let message) = try await next.next() { XCTAssertEqual(message, .end(.hostStopped)) }
+    }
+
+    func testDirectLinksExpireWithoutALaunchOrPlay() async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        let (_, peer) = try await pair(hosting.run)
+        let (lease, _) = try hosting.run.directPeer(peer)
+        let (host, client) = try await DirectLoopbackPeers().connect()
+        let link = try DirectSession.attach(lease, host)
+        let controller = DirectTestController(client)
+        defer { controller.close() }
+        let session = DirectHostSession(link: link, peer: peer, launchTimeout: .milliseconds(200),
+                                        playTimeout: .milliseconds(200))
+        let ended = OSAllocatedUnfairLock<DirectEndReason?>(initialState: nil)
+        session.start(admit: { _, _, decide in decide(.failure(.busy)) }, streaming: { _, _, _ in },
+                      ended: { _, reason in ended.withLock { $0 = reason } })
+        do { let reply = try await controller.message(); XCTAssertEqual(reply, .end(.protocolError)) }
+        XCTAssertEqual(ended.withLock { $0 }, .protocolError)
+        try await wait { link.isRevoked }
+    }
+}

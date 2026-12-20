@@ -28,6 +28,9 @@ package final class DirectPeerLease: Sendable {
         }
     }
 
+    /// Once true, never false again. Admission checks it on the host's queue.
+    package var isRevoked: Bool { state.withLock { $0.revoked } }
+
     package func revoke() {
         let stop = state.withLock { value in
             value.revoked = true

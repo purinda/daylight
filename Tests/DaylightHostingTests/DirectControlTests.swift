@@ -24,7 +24,7 @@ final class DirectControlTests: XCTestCase {
 
     func testEveryMessageKindRoundTripsExactly() throws {
         let messages: [DirectControlMessage] = [
-            .launch(request), .launched(try reply()), .refused(.busy), .input(Data([0, 0, 0, 0x06, 2, 0, 0, 0, 1])),
+            .launch(request), .launched(try reply()), .refused(.busy), .play, .input(Data([0, 0, 0, 0x06, 2, 0, 0, 0, 1])),
             .media(Data(repeating: 7, count: DirectControlFrame.maximumMedia)), .ping(.max), .pong(1), .end(.revoked)
         ]
         for message in messages {
@@ -39,7 +39,7 @@ final class DirectControlTests: XCTestCase {
             XCTAssertEqual($0 as? DirectControlError, .malformed)
         }
         for (kind, length) in [(0x10, 0), (0x10, DirectControlFrame.maximumInput + 1), (0x20, 1025),
-                               (0x30, 9), (0x03, 2), (0x01, 65)] {
+                               (0x30, 9), (0x03, 2), (0x01, 65), (0x04, 0), (0x04, 2)] {
             let header = Data([UInt8(kind), UInt8(length >> 16), UInt8(length >> 8 & 255), UInt8(length & 255)])
             XCTAssertThrowsError(try DirectControlFrame.header(header)) {
                 XCTAssertEqual($0 as? DirectControlError, .oversized)
@@ -51,6 +51,7 @@ final class DirectControlTests: XCTestCase {
         XCTAssertThrowsError(try DirectControlFrame.decode(.launch, future)) {
             XCTAssertEqual($0 as? DirectRefusal, .unsupportedVersion)
         }
+        XCTAssertThrowsError(try DirectControlFrame.decode(.play, Data([1])))
         var flags = request.wire
         flags[1] = 8
         XCTAssertThrowsError(try DirectControlFrame.decode(.launch, flags))
