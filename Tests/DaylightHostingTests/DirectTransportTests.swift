@@ -135,6 +135,22 @@ final class DirectTransportTests: XCTestCase {
         try await assertTheNextAcceptTakesTheClientsStream(host, client, on: queue)
     }
 
+    func testAStreamReadyForACallerCancelledSinceIsCancelledRatherThanLeftOpen() async throws {
+        let (host, client) = try await DirectLoopbackPeers().connect()
+        defer { host.stop(); client.stop() }
+        let queue = DispatchQueue(label: "test.daylight.direct.stream")
+        let stream = try await client.openStream(on: queue)
+        // The step after a start, for a caller cancelled once its stream was
+        // ready and too late for the start's cancellation handler.
+        let claiming = StreamCall(cancelledFirst: true) { try DirectTransport.claim(.success(stream), of: stream) }
+        try await until(.seconds(1), "The claim kept going") { claiming.ending != nil }
+        assertCancelled(claiming)
+        try await until(.seconds(1), "The ready stream was left open for a cancelled caller") {
+            if case .cancelled = stream.state { return true }
+            return false
+        }
+    }
+
     func testCancellingOneAcceptNeverEndsAnotherOrTakesItsStream() async throws {
         let (host, client) = try await DirectLoopbackPeers().connect()
         defer { host.stop(); client.stop() }

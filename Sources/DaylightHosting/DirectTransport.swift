@@ -181,7 +181,21 @@ final class DirectTransport: @unchecked Sendable {
         } onCancel: {
             queue.async { stream.forceCancel() }
         }
-        try Task.checkCancellation()
+        return try claim(result, of: stream)
+    }
+
+    /// What a start hands its caller once the stream has settled. A caller
+    /// cancelled after the stream became ready, too late for the start's
+    /// cancellation handler, gets CancellationError, and the stream is
+    /// cancelled rather than left open with no owner. Internal so that tests
+    /// can reach that window.
+    static func claim(_ result: Result<NWConnection, Error>, of stream: NWConnection) throws -> NWConnection {
+        do {
+            try Task.checkCancellation()
+        } catch {
+            stream.forceCancel()
+            throw error
+        }
         return try result.get()
     }
 
