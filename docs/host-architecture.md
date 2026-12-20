@@ -47,7 +47,9 @@ path requires a host identity store, an explicitly selected Ethernet or
 Wi-Fi interface and its private IPv4 address. Leaving the device IP blank
 allows any unicast IPv4 source that can reach that interface, including
 sources on routed networks. Entering a single numeric IPv4 address limits
-connections to that source. Invalid entries prevent hosting from starting.
+local connections to that source. Invalid entries prevent hosting from starting.
+The [direct internet path](direct-connections.md#retry-a-connection) uses
+the paired device identity and its saved access regardless of public IP.
 HTTP uses port 47989 on that interface. HTTPS and RTSP use ephemeral
 ports on the same address. Sharing uses a temporary port per ticket.
 The launch URL, server metadata and SDP origin use only those local

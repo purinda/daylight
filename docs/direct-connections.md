@@ -1,12 +1,12 @@
 # Direct connections and account discovery
 
 This branch adds opt-in account discovery to the Mac debug build. It also
-implements a direct desktop between two paired Apple silicon Macs: a signed
-wake request, the host's normal admission with saved access, continuous video,
-host audio, input, and clipboard and file sharing, all on one authenticated
-QUIC connection. So far it has run only between two endpoints on one Mac.
-**Connect still starts the existing LAN session**, and the app does not yet
-answer wake requests, until the walkthrough for routing Connect is approved.
+lets two paired Apple silicon Macs open a direct desktop. After a signed
+wake request, the host checks the device's saved access. The Macs carry
+video, audio, input, clipboard and files on one authenticated QUIC
+connection. So far this has run only between two endpoints on one Mac.
+**Connect always tries the local network first.** When a saved Mac is
+unreachable locally, Daylight can offer a direct internet connection.
 Users of the release build keep their existing saved computers and pairing flow.
 No account is created, no coordinator address is built in, and there is no
 migration of saved devices or credentials.
@@ -24,7 +24,8 @@ Daylight's embedded host still runs only while the app is open.
 | Start Hosting enables the selected local interface and optional Bonjour advertising. | After a successful start, Daylight also publishes this Mac’s name and host UUID to its account. This works independently of Bonjour. |
 | Saved computers stay in the sidebar. Add Computer can discover local hosts. | The same list marks saved Macs **Online** by UUID and shows additional online Macs under **On your account**. A host’s name from the directory never replaces the saved name or address. |
 | First pairing uses the existing PIN flow. | **Pair on Local Network…** opens Add Computer. Select the intended local Mac, add it and pair by PIN. An account listing grants no permissions. |
-| Saved connections remain local. | A directory error clears online status and offers **Retry**. Adding, pairing and connecting over the LAN continue to work. |
+| The local address does not answer. | With a rendezvous endpoint configured, a paired Daylight Mac online on this account can offer **Try Over the Internet**. **Cancel** leaves the saved address and pairing unchanged. |
+| The account directory is unavailable. | Online status clears and **Retry** refreshes the list. Adding, pairing and connecting over the LAN continue to work. |
 
 Each device uses a different temporary token. The server resolves that
 credential to an account. The device cannot choose an account by name.
@@ -32,6 +33,28 @@ Publishing runs about every ten seconds. Stop Hosting asks the directory to
 remove the listing. A failed withdrawal, crash or abrupt quit leaves at most
 a 30-second lease from the last update. Clients refresh while the picker is
 visible, so an expired entry can remain on screen until their next refresh.
+
+## Retry a connection
+
+The prompt is specific to a failed initial reachability check. A timeout,
+missing local name or unreachable address can qualify. An explicit permission
+denial, a changed certificate, a rejected launch or an interrupted stream
+cannot. Ordinary Sunshine hosts and unpaired listings have no internet retry.
+
+Choosing **Try Over the Internet** checks the pairing and online listing
+again, then sends a signed request to the paired host.
+The host must still be running and the directory must accept the request for
+that account. Cancelling while connecting stops the attempt. A temporary
+connection failure can offer **Retry Over the Internet**. The next new
+connection starts locally again.
+
+**Allowed Local IP** filters local pairing and connections. An authenticated
+internet connection can come from any public IP address. A paired device on
+a mobile network can reconnect after an address change. This does not
+guarantee that an active stream survives a network change. To block a device
+on both routes, disable its connection access in **Paired Devices**.
+The host labels an active internet session **Direct internet connection**.
+It never shows the local IP filter as the remote device's address.
 
 ## Check the integration locally
 
@@ -64,14 +87,26 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
   IFS= read -rs DAYLIGHT_DEVICE_TOKEN
   printf '\\n'
   export DAYLIGHT_DEVICE_TOKEN DAYLIGHT_DISCOVERY_URL=http://127.0.0.1:47992
+  # For internet retry, set this on both Macs to the same reachable UDP
+  # endpoint. The example works only for tests on one Mac.
+  export DAYLIGHT_RENDEZVOUS=127.0.0.1:47990
   .build/daylight-host-app/debug/Daylight.app/Contents/MacOS/Daylight
 )
 ```
 
 Start Hosting on one Mac and check the other Mac’s sidebar. Stop Hosting and
-check that the indicator disappears. Start without the two environment
-variables to return to local-only mode. Production sign-in and secure token
-provisioning are still needed. The debug app accepts HTTPS origins or HTTP
+check that the indicator disappears. For a test across networks, use the
+coordinator's public IPv4 address and UDP port instead of the loopback
+example. The UDP listener must be reachable from both Macs. An SSH tunnel
+for the directory does not forward UDP. Start hosting again, pair on the
+LAN, then move the client off that LAN, check the saved Mac is online
+and choose **Connect**. Verify that **Cancel** returns to the picker. Repeat
+and choose **Try Over the Internet**. The host should show the direct
+connection, and ending it should leave hosting available.
+
+Omitting `DAYLIGHT_RENDEZVOUS` keeps account discovery only. Omitting the
+directory credentials returns to local-only mode. Production sign-in and
+secure token provisioning are still needed. The debug app accepts HTTPS origins or HTTP
 on an explicit unprivileged port at 127.0.0.1. It refuses redirects.
 
 ## Direct connection lifecycle
@@ -90,8 +125,9 @@ on an explicit unprivileged port at 127.0.0.1. It refuses redirects.
    rendezvous attempts run at once and further requests are dropped until the
    client retries. A newer request from the same device replaces its older one.
 2. A paired client and active host each acquire a cancellable lease. The
-   host checks its current pairing, connection permission and source
-   restriction. The coordinator cannot enroll or approve a device. The client
+   host checks its current pairing and connection permission. The local
+   address filter applies only to the LAN path. The coordinator cannot
+   enroll or approve a device. The client
    takes its lease and starts the attempt's 12-second deadline before it
    sends the wake request. The deadline, forgetting the host, a newer attempt
    or cancelling the attempt ends it at once, without waiting for the wake
@@ -234,7 +270,7 @@ crossed a real network or router.**
 | --- | --- |
 | 1440p H.264, 35 Mb/s | 59.9–60.0 fps decoded, 41 Mb/s on the wire, first picture 0.46–0.50 s after Connect |
 | 4K HEVC, 60 Mb/s | 53–54 fps decoded (48 with builds running), 79–82 Mb/s on the wire, first picture 0.64–0.72 s |
-| 1440p through the real coordinator | 59.9 fps, first picture 1.6 s including the signed UDP rendezvous |
+| 1440p with the real directory and UDP coordinator | 59.8–60.0 fps, first picture 0.98–1.79 s from the direct attempt, excluding the local lookup and prompt |
 | 2% random loss each way, 1440p at 20 Mb/s | 60 fps; parity rebuilt 156–177 packets in 3 s with no keyframe request |
 | 3 s of silence | Desktop kept; pictures resumed 1.1 s after the path returned, after one keyframe request |
 | Network lost | Client ended with a lost link after 5.2 s, the host after 11.5–11.7 s; a new connection then opened normally |
@@ -247,20 +283,19 @@ Client audio playback is tested in virtual time over steady, jittery, lossy,
 stalled and drifting paths, and through an impaired in-memory link into a
 simulated output device that reads from 256 to 8,192 frames at a time, or
 changes its read size while it plays. Nothing plays on a real device in tests.
-`./Scripts/test-direct.py` runs every direct suite against the local
-coordinator.
+`./Scripts/test-direct.py` runs the direct suites, including tests with the
+local Rust coordinator. `DirectRetryJourneyTests` connects the native client
+and host models with separate device credentials. It checks that cancelling
+leaves the host idle, a stale prompt cannot connect, and a fresh acceptance
+opens a view-only desktop without changing the saved local endpoint.
 
 ## Remaining work
 
 - [ ] Provision and revoke per-device credentials through sign-in. Use a
   protected directory service for deployment. No public deployment exists.
-- [ ] Queue connection requests in the coordinator. The Mac client and host
-  sides are done: the directory client, signed requests, host verification
-  and the wake service. The coordinator change awaits approval.
-- [ ] Route Connect over the internet when the local address does not answer,
-  show the connection on the host, and explain failures and endings. The
-  walkthrough and prototype await approval. Until then the app neither sends
-  nor answers wake requests.
+- [x] Queue signed connection requests in the account directory.
+- [x] Offer an internet retry for an unreachable local Mac and label the
+  direct session on its host.
 - [x] Adapt the bitrate during a direct session from loss and delay, capped by
   the user's choice.
 - [x] Find a policer slower than the starting rate, with a bounded probe
@@ -273,10 +308,8 @@ coordinator.
 - [ ] Stop one device from exhausting the host core's launch-key history.
   After 65,536 launches in one app run, LAN or direct, every launch fails
   until the app restarts. The fix awaits a decision.
-- [ ] Decide how blocked devices and an Allowed Device IP apply over the
-  internet. Today the host ignores wake requests from a device without
-  connection access, so that device finds the host unreachable rather than
-  refused. An Allowed Device IP also stops every internet connection.
+- [x] Apply **Allowed Local IP** only on the LAN. A blocked device's wake
+  request gets no response, so the device sees an unreachable host.
 - [ ] Test separate Macs and routers, blocked UDP, port-dependent NATs and
   the oldest supported macOS. The current IPv4 path has no relay fallback.
 - [ ] Measure sustained frame rate and latency across real networks.
