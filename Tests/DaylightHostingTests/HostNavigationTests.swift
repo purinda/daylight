@@ -50,7 +50,8 @@ final class HostNavigationTests: LoopbackTestCase {
         let list = try XCTUnwrap(sidebar(in: host))
         try await fixture.wait { list.selectedRow == 2 }
         try await fixture.wait { session.pairing[id] == .daylight }
-        try renderHostView(picker, named: "00-saved-client", width: 944, maxHeight: 650)
+        let detail = picker.frame(width: 700, alignment: .trailing).clipped()
+        try renderHostView(detail, named: "00-saved-client", width: 700, maxHeight: 650)
         XCTAssertFalse(library.destination == .hosting)
         XCTAssertGreaterThan(list.numberOfRows, 3)
         let hostRow = list.numberOfRows - 1

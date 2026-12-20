@@ -6,7 +6,7 @@ extension ClientSharing {
         case .connecting: "Checking sharing permissions…"
         case .connected:
             "Clipboard · \(model.permissions.direction(.sendText, .receiveText))\nFiles · \(model.permissions.direction(.sendFiles, .receiveFiles))"
-        case .denied: "Sharing is off on the host."
+        case .denied: "Sharing is off for this Mac."
         case .unavailable: "Couldn’t reach sharing. Try again."
         case .ended: "Sharing stopped. Reconnect to share again."
         }
@@ -37,19 +37,21 @@ package struct ClientSharingPanel: View {
                 Text("Clipboard & Files").font(.system(size: 15, weight: .semibold))
                     .fixedSize()
                 Spacer()
-                Circle().fill(sharing.state == .connected ? .green : Color.secondary)
-                    .frame(width: 8, height: 8).accessibilityHidden(true)
-                Text(verbatim: host).foregroundStyle(Color.hostDetail)
-                    .lineLimit(1).truncationMode(.middle).help(host)
+                if sharing.state == .connected {
+                    Circle().fill(.green).frame(width: 8, height: 8).accessibilityHidden(true)
+                    Text(verbatim: host).foregroundStyle(Color.hostDetail)
+                        .lineLimit(1).truncationMode(.middle).help(host)
+                }
                 Button(action: close) { Image(systemName: "xmark").frame(width: 20, height: 20) }
                     .buttonStyle(.plain).keyboardShortcut(.cancelAction).accessibilityLabel("Close")
             }
             content.fixedSize(horizontal: false, vertical: true)
             if sharing.state == .connected {
                 HStack {
-                    Label("This session only", systemImage: "lock").foregroundStyle(Color.hostDetail)
+                    Label("Saved on \(host)", systemImage: "lock").foregroundStyle(Color.hostDetail)
+                        .lineLimit(1).truncationMode(.middle).help(host)
                     Spacer()
-                    Button("Stop Sharing…") { confirmingStop = true }
+                    Button("Stop Sharing…") { confirmingStop = true }.fixedSize()
                 }
             }
         }
@@ -62,7 +64,7 @@ package struct ClientSharingPanel: View {
             Button("Cancel", role: .cancel) {}
             Button("Stop Sharing", role: .destructive) { sharing.stop() }
         } message: {
-            Text("This cancels unfinished transfers. Your desktop stays connected. Reconnect to share again.")
+            Text("This cancels unfinished transfers. Your desktop stays connected. Your saved settings apply next time you connect.")
         }
     }
 
@@ -80,9 +82,11 @@ package struct ClientSharingPanel: View {
                 Text("Couldn’t reach sharing on \(host). Check the connection and try again. Your desktop is still connected.")
                 Button("Try Again", action: sharing.retry)
             case .denied:
-                Text("Sharing is off on \(host). Ask the host to allow sharing and reconnect. Your desktop is still connected.")
+                Text("Sharing is off for this Mac. Change access in Paired Devices on \(host).")
+                    .foregroundStyle(Color.hostDetail)
             case .ended:
-                Text("Sharing stopped. Your desktop is still connected. Reconnect to request sharing again.")
+                Text("Sharing stopped. The desktop stays connected. Your saved settings apply next time you connect.")
+                    .foregroundStyle(Color.hostDetail)
             case .connected:
                 live
             }
@@ -129,8 +133,9 @@ package struct ClientSharingPanel: View {
         if case .error(let message) = model.notice {
             Label(message, systemImage: "exclamationmark.circle")
         }
-        if permissions != [.sendText, .receiveText, .sendFiles, .receiveFiles] {
-            Text("\(host) allowed only some directions. Reconnect to change permissions.")
+        if permissions != HostAccess.all.sharing {
+            Text("Change access for this Mac in Paired Devices on \(host).")
+                .foregroundStyle(Color.hostDetail)
         }
     }
 
