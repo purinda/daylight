@@ -10,7 +10,7 @@ exposes the approved controls on Apple silicon.
 
 - [x] Build a library-only Rust crate on Apple silicon.
 - [x] Test explicit start, single-controller admission, stale callbacks, revocation and idempotent shutdown.
-- [x] Negotiate four independent sharing permissions, denied by default for every new session.
+- [x] Negotiate four independent sharing permissions from the approved rights for the active device.
 
 ## 2. Bidirectional sharing core
 
@@ -40,7 +40,7 @@ service starts as part of this milestone.
 - [x] Abandon terminal authenticated RTSP setup failures. Verify failed OPTIONS and ANNOUNCE replies, an unrelated record and an error delayed past DESCRIBE.
 - [x] Ignore late launch and resume write errors once authenticated RTSP setup has begun. Keep HTTP cleanup active across unrelated probes.
 - [x] Release failed PLAY writes before media authentication, preserve an authenticated start and verify the timeout on an undetected lost reply.
-- [x] Require one expiring local authorization per paired certificate and launch or resume. Reject reuse by another paired device.
+- [x] Isolate one-shot test authorizations from saved host access. Reject reuse by another paired device.
 - [x] Preserve launch approval after rejected cancellation. End a live desktop, input, sharing and pending resume approval only on a successful owner cancellation.
 - [x] Hold one complete pairing request for a local decision, exercise delayed approval, rejection, expiry and stop, and select trusted clients from the host.
 - [x] End the host run if any control, RTSP or sharing listener stops working. Restart without retaining session grants.
@@ -133,7 +133,8 @@ service starts as part of this milestone.
 - [x] Make the host IP filter optional. Bind pairing, sharing, media and session control to the actual initiating peer.
 - [x] Join the authenticated Daylight sharing channel from the Mac client. Verify new text and files in both directions, limited access, disabled sharing, cancellation and automatic private downloads on loopback.
 - [x] Render the [saved access walkthrough](mockups/access/compare.html) for new and previously paired devices.
-- [ ] Confirm the transition for existing pairings and implement saved access per device.
+- [x] Save permissions per certificate at pairing and allow reconnects while hosting is on. Require a one-time review for older pairings before listening.
+- [x] Verify live access changes, view-only client input, rejected stale edits, failed saves, two clients at the same address, and reconnects across host restarts on loopback.
 - [ ] Verify the native file picker, Downloads permissions and clipboard on two physical Macs.
 - [ ] Test real devices, stock Moonlight compatibility, native sharing, reconnects, sleep, quit and client regressions. Confirm no background process or open listener after exit.
 - [ ] Review licensing, corresponding source, dependency notices, codec terms, privacy declarations and signing before distribution.

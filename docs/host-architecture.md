@@ -95,8 +95,7 @@ credentials or clipboard contents.
 
 The same boundary applies to [interrupted resume requests](../Tests/DaylightHostingTests/InterruptedResumeTests.swift).
 When both socket attempts fail before submission, the original desktop,
-input and sharing remain live. The unused local decision keeps its
-original expiry. Once the host accepts a resume it releases the old
+input and sharing remain live. Once the host accepts a resume it releases the old
 input and sharing grants. A client that loses the reply cannot infer
 whether the host committed the change. It never replays the request.
 The host starts a 20-second deadline for RTSP PLAY on acceptance.
@@ -136,8 +135,8 @@ Existing Sunshine hosts without the marker keep their original endpoint.
 The host can use a dedicated identity store. A run without one uses fresh
 credentials and forgets paired clients on stop. A configured store saves
 the Mac UUID, host credentials and at most 32 unique paired leaf
-certificates in one bounded, versioned record. It never includes local
-approvals, session keys or sharing permissions. A matching final TLS proof
+certificates with their independent permissions in one bounded, versioned
+record. PINs, session keys and sharing tickets stay transient. A matching final TLS proof
 must be saved before the server confirms pairing. An invalid or locked
 store prevents listener startup. A failed revocation write ends hosting
 immediately and is retried before the same runtime can listen again.
@@ -151,6 +150,16 @@ without changing the identity. Opening Paired Devices while stopped never
 creates an identity. Real Keychain access still needs a test with the app.
 Loopback tests inject a memory store with generated certificates and
 exercise restart, contention, failed writes and revocation.
+
+The version 2 record binds each permission set to the full certificate.
+Version 1 records remain readable. Reading alone never rewrites a record.
+Before opening any listener the app requires one review for pairings
+that have no saved decision. Connections for these devices start disabled.
+Saving replaces the existing Keychain item atomically. Earlier builds that
+only support version 1 cannot read the updated record. If saving fails,
+hosting stays off. Resolve Keychain access, reopen Paired Devices in the
+current build, review the previous settings and retry. Keep the existing
+identity so paired clients can still recognise the host.
 
 ### Pairing with a local operator
 
@@ -179,14 +188,17 @@ The control queue returns an activity update every 250 ms while hosting.
 Each operator action invalidates older pending reads. The local pairing ID
 links the PIN decision to the final TLS proof and saved certificate. The UI
 shows the first eight hexadecimal digits of its SHA-256 fingerprint as a
-device label. Only the full certificate can authorise a stream. With multiple
-stored devices the operator must choose one or finish a new pairing.
+device label. Only the full certificate can authorise a stream.
 
-**Allow Once** grants one launch or resume within 60 seconds. A local UUID
-follows that grant through connection setup and streaming so that an old
-button action cannot cancel another session. Every grant starts with screen
-only. Keyboard and mouse access triggers a separate permission check when
-requested. Clipboard and file controls reflect the permissions negotiated
+**Pair & Allow** saves the initial rights after the final PIN proof. New
+devices start with all seven switches on. **Pair Only** saves a blocked
+device with its other preferences intact. Pairing the same certificate
+again preserves existing restrictions. **Paired Devices** can edit the
+rights of multiple clients in a single save, even while hosting is off.
+Saving changes for the current controller ends its session immediately.
+An older button action cannot cancel a different session because each
+launch gets a new local UUID. macOS permissions are checked separately.
+Clipboard and file controls reflect the permissions negotiated
 with the connected peer. Both Macs display transfers and allow cancellation.
 The client joins automatically and shows the result in **Clipboard & Files**.
 **Stop Sharing** invalidates the ticket and channel. **End Session** also
@@ -432,24 +444,27 @@ Sustained loss on an actual LAN still needs measurement.
 
 ### Local authorization
 
-A paired device still needs a one-time local decision for each launch
-or resume. It names the exact certificate, approved desktop, input device
-and allowed directions for clipboard and files. An unused decision expires
-in 60 seconds. Only the chosen certificate can consume it. Disconnect,
-local revocation or stopping the host invalidates the decision. The
-loopback tests supply this decision directly. The app does not grant
-these permissions from a network request.
+For each launch or resume the [control queue](../Sources/DaylightHosting/HostRuntime.swift)
+checks the authenticated controller's certificate against the current
+saved settings. A blocked controller receives a 403. A second controller
+cannot replace the current one. The operator selects the display once per
+host run. The desktop factory uses the saved input and audio switches and
+scopes the four sharing directions to this stream. The launch reply tells
+verified Daylight clients whether to capture local input via `DaylightInput`.
+The host enforces the same limit even when a client ignores the hint.
+The isolated media tests can still use explicit one-shot grants. That
+path is disabled for every run using saved permissions.
 
 The Swift adapter tears down a cancelled desktop only when Rust moves
 from in session to available. An anonymous request, a cancellation from
 another controller or a delayed request after disconnect cannot clear
-a fresh local launch decision. A successful owner cancellation clears
-any outstanding resume approval along with input and sharing.
+another controller's rights. A successful owner cancellation retires
+input and sharing but preserves the saved settings.
 
 Each accepted launch or resume owns a [control reply](../Sources/DaylightHosting/HostRequestListener.swift).
 Until the first authenticated OPTIONS, a failed HTTP reply or five-second
 exchange timeout releases the pending media sockets and Rust session.
-The local decision stays consumed and pairing remains valid. Once the
+The next connection consults the saved settings again. Once the
 controller advances to RTSP, a delayed HTTP error cannot interrupt it.
 The [delivery tests](../Tests/DaylightHostingTests/StreamReplyTests.swift)
 exercise this boundary after OPTIONS and ANNOUNCE. The 20-second PLAY
@@ -549,7 +564,8 @@ Only after the encrypted stream startup does the host pass input payloads
 to the [Rust parser](../Rust/daylight-host/src/input.rs). It accepts key
 transitions, absolute and relative motion, five mouse buttons and both
 scroll axes. Unsupported controllers and malformed messages cannot create
-events. Input is off by default. The media queue owns the device and
+events. The host creates an input device only for controllers with input
+enabled. The media queue owns the device and
 releases held input on every teardown, including resume and sleep.
 Only the first successfully sent keyframe enables the input device and
 sharing. The Mac device preflights event posting and checks display bounds
@@ -576,7 +592,7 @@ separate encrypted, mutually authenticated channel bound to the **same
 paired identity and live stream** with a fresh single-use session binding.
 No discovery packet, URL or log carries secrets. Do not put private messages
 in GameStream input, simulate typing, or fall back to SSH for this extension.
-Ordinary Moonlight clients retain desktop streaming with all grants off.
+Ordinary Moonlight clients can stream without joining this extension.
 Existing connections to Sunshine on Linux keep their current behaviour.
 
 A paired client requests a ticket from `/daylight-share` over the pinned
@@ -623,7 +639,7 @@ closes the listener and all other pending connections. Unexpected loss of
 a required listener still stops the host.
 
 For both clipboard and files, local send requires peer receive, and local
-receive requires peer send. The host starts with no sharing permissions.
+receive requires peer send. The host uses this device's saved directions.
 The Daylight client requests all four directions for the authenticated
 desktop and uses only the subset the host grants. Revoke immediately on either end,
 invalidate pending work and require fresh grants on reconnect. The local
@@ -679,7 +695,13 @@ path with full, one-way and disabled sharing.
 
 ### Reconnecting on the same pairing
 
-The loopback test keeps the host and certificate pair alive. Each cycle
+The [app tests](../Tests/DaylightHostingTests/ApplicationSessionTests.swift)
+reconnect without a prompt after stopping sharing, edit a live client's
+rights, and check view-only input, limited sharing and disabled sharing.
+The [saved access tests](../Tests/DaylightHostingTests/SavedAccessTests.swift)
+cover two clients at the same IP and reconnection after restarting the host.
+
+The separate one-shot media test keeps the host and certificate pair alive. Each cycle
 first verifies that launch without a fresh local grant is denied. It
 then starts a new authorized desktop, alternates H.264 and HEVC, exercises
 recorded input, copies text in both directions and transfers a file. The

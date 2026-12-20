@@ -278,19 +278,30 @@ and saved computers as the installed app. It leaves the installed copy in place.
    if prompted. If macOS requires a restart, reopen the same build and repeat
    the setup. Check that the firewall allows incoming connections to Daylight.
 3. On the other Mac, choose **Add Computer**, enter the **host’s** IPv4 address
-   shown next to the network, add it and choose **Pair**. Enter its four-digit
-   PIN in **Pair a Device** on the host within 90 seconds. The client may
-   mention Sunshine’s PIN page. Use the host’s Daylight window for this step.
-4. On the host, check the paired device and choose **Allow Session…**.
-   Enable both directions for Clipboard and Files to test sharing. Keyboard
-   and mouse, audio and sharing all start off. Click **Allow Once**, then
-   **Connect** on the other Mac within 60 seconds. Start at 1080p, 60 fps, SDR.
-5. **End Session** disconnects the device and keeps hosting available.
+   shown next to the network, add it and choose **Pair**. On the host, check
+   the requesting device and enter the four-digit PIN within 90 seconds.
+   New devices start with connections, keyboard and mouse, audio and both
+   directions for clipboard and files enabled. Adjust any switches before
+   choosing **Pair & Allow**. Allow macOS input access if prompted.
+4. Choose **Connect** on the other Mac. Disconnect and connect again.
+   Daylight uses the saved settings without asking on either Mac. Start
+   at 1080p, 60 fps, SDR. Only one controller can stream at a time.
+5. In **Paired Devices…**, try turning off keyboard and mouse for the
+   connected device. **Save & Disconnect** ends that stream and cancels
+   unfinished transfers. On reconnect, input stays on the client. Editing
+   a different device leaves the current stream running.
+6. **End Session** disconnects the device and keeps hosting available.
    **Stop Hosting**, closing the main window, quitting, sleep or switching
    users ends hosting. Pairings stay in the Mac Keychain. Use **Paired
    Devices…** to check a fingerprint, choose between devices or forget one.
 
-If the session expires or fails, grant a fresh session before reconnecting.
+**Allow Connections** blocks or restores access without losing other
+settings. **Forget Device…** removes the pairing. Devices paired before
+saved access need one review on the host before it opens to connections.
+Turn on **Allow Connections** for the ones you trust, then choose
+**Save & Start Hosting**. After saving, use this build or a newer compatible
+build to read the updated Keychain record.
+
 If the selected network or display disappears, review the selection and start
 hosting again. If port 47989 is busy, stop the conflicting host first.
 Keep sensitive windows and notifications off the shared display. Keyboard
