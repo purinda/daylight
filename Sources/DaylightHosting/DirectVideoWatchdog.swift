@@ -10,7 +10,9 @@ struct DirectVideoWatchdog {
     struct Limits: Equatable, Sendable {
         /// After this long without a decoded picture, ask for a keyframe
         /// though no picture arrives to prompt one, and again this long
-        /// after any request.
+        /// after any request. Longer than the host's
+        /// `DirectKeyframePolicy.answerWindow`, so that a retry after a lost
+        /// keyframe brings another.
         var stall: UInt64 = 1_000_000_000
         /// Give up when no picture has decoded this long after start.
         var first: UInt64 = DirectMediaReceiver.firstMediaTimeout

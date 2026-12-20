@@ -95,4 +95,39 @@ final class DirectMediaLinkTests: XCTestCase {
         XCTAssertEqual(wrapped.request(newestFrame: .max, now: 0), .ignore)
         XCTAssertEqual(wrapped.request(newestFrame: 3, now: 0), .force)
     }
+
+    func testTheNewestKeyframeAnswersRequestsFromBehindItOnlyUntilItCouldHaveArrived() {
+        var policy = DirectKeyframePolicy()
+        let ms: UInt64 = 1_000_000
+        XCTAssertEqual(policy.request(newestFrame: 20, now: 0), .force)
+        policy.emitted(keyframe: 21)
+        // While its datagrams are still leaving, however long that takes,
+        // it is on its way. The client may already have seen some of it.
+        XCTAssertEqual(policy.request(newestFrame: 20, now: 900 * ms), .ignore)
+        XCTAssertEqual(policy.request(newestFrame: 21, now: 1_000 * ms), .ignore)
+        policy.sent(keyframe: 21, at: 1_000 * ms)
+        // Then it has the answer window to arrive, and a request that comes
+        // inside it is still taken as sent before it arrived.
+        XCTAssertEqual(DirectKeyframePolicy.answerWindow, 500 * ms)
+        XCTAssertEqual(policy.request(newestFrame: 20, now: 1_250 * ms), .ignore)
+        XCTAssertEqual(policy.request(newestFrame: 21, now: 1_499 * ms), .ignore)
+        // A request still behind it after that means it was lost.
+        XCTAssertEqual(policy.request(newestFrame: 20, now: 1_500 * ms), .force)
+        XCTAssertEqual(policy.request(newestFrame: 20, now: 1_510 * ms), .ignore, "Its replacement is coming")
+        // The replacement answers the same request again, for its own window.
+        policy.emitted(keyframe: 23)
+        // An older keyframe finishing late changes nothing.
+        policy.sent(keyframe: 21, at: 1_515 * ms)
+        XCTAssertEqual(policy.request(newestFrame: 22, now: 3_000 * ms), .ignore)
+        policy.sent(keyframe: 23, at: 3_000 * ms)
+        XCTAssertEqual(policy.request(newestFrame: 20, now: 3_499 * ms), .ignore)
+        XCTAssertEqual(policy.request(newestFrame: 23, now: 3_500 * ms), .force)
+        // A request from beyond the newest keyframe keeps the rate limit.
+        policy.emitted(keyframe: 25)
+        policy.sent(keyframe: 25, at: 3_510 * ms)
+        XCTAssertEqual(policy.request(newestFrame: 26, now: 3_600 * ms), .wait(until: 3_750 * ms))
+        XCTAssertTrue(policy.fire(now: 3_750 * ms))
+        // The client's retries are further apart than the window.
+        XCTAssertLessThan(DirectKeyframePolicy.answerWindow, DirectVideoWatchdog.Limits().stall)
+    }
 }

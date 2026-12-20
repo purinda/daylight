@@ -85,6 +85,9 @@ final class DirectMediaSender: @unchecked Sendable {
     private var videoQueued = 0
     private var videoReleased = 0
     private var firstKeyframeEnd: Int?
+    /// The newest keyframe, and the video datagrams queued once it was,
+    /// until its last one leaves.
+    private var keyframeEnd: (frame: UInt32, end: Int)?
     private var firstKeyframeSent = false
     private var awaitingFirstKeyframe: CheckedContinuation<Void, Error>?
     /// Pictures handed to the encoder and not yet delivered, by timestamp,
@@ -309,6 +312,7 @@ final class DirectMediaSender: @unchecked Sendable {
         }
         // Video leaves in the order it was queued.
         if keyframe, firstKeyframeEnd == nil { firstKeyframeEnd = videoQueued }
+        if keyframe, let frame { keyframeEnd = (frame, videoQueued) }
         encodedBytes += UInt64(bytes.count)
         let queued = pacer.queuedDatagrams, unprotected = !parity
         counters.withLock {
@@ -500,6 +504,10 @@ final class DirectMediaSender: @unchecked Sendable {
                         firstKeyframeSent = true
                         awaitingFirstKeyframe?.resume()
                         awaitingFirstKeyframe = nil
+                    }
+                    if let keyframe = keyframeEnd, videoReleased >= keyframe.end {
+                        keyframeEnd = nil
+                        keyframes.sent(keyframe: keyframe.frame, at: time)
                     }
                 }
             case .blocked, .idle:

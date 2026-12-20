@@ -66,6 +66,43 @@ final class DirectMediaSessionTests: XCTestCase {
         session.assertNoFailures()
     }
 
+    func testAKeyframeLostWhileVideoStallsIsReplacedOnTheNextRetry() async throws {
+        // After frame 60 the path loses every picture until the host has
+        // forced a second keyframe. The client sees nothing newer than frame
+        // 60, so each request it makes names that frame, and the keyframe
+        // the host forces for the first is lost with the rest. Once that
+        // keyframe has left and had time to arrive, the client's next retry
+        // must bring another, before the client gives up.
+        let sender = OSAllocatedUnfairLock<DirectMediaSender?>(initialState: nil)
+        var path = DirectMediaTestLink.Path()
+        path.drop = { datagram in
+            guard let frame = DirectMediaSessionTests.frame(of: datagram), frame > 60 else { return false }
+            return (sender.withLock { $0 }?.statistics.forcedKeyframes ?? 0) < 2
+        }
+        let (host, client) = DirectMediaTestLink.pair(toClient: path)
+        let session = try DirectMediaTestSession(.test(), host: host, client: client)
+        sender.withLock { $0 = session.sender }
+        defer {
+            sender.withLock { $0 = nil }
+            session.stop()
+        }
+        try await session.start()
+        try await eventually { session.decoder.accepted >= 60 }
+        try await eventually(timeout: .milliseconds(4_500), "No picture decoded after the lost keyframe") {
+            session.decoder.accepted > 60
+        }
+        let newest = session.toHost.keyframeRequests.map { request -> UInt32? in
+            guard case .keyframeRequest(let newest) = request else { return nil }
+            return newest
+        }
+        XCTAssertEqual(Array(newest.prefix(2)), [60, 60], "Each request named the same frame")
+        XCTAssertEqual(session.sender.statistics.forcedKeyframes, 2)
+        let offered = try XCTUnwrap(session.decoder.offers.dropFirst(60).first)
+        XCTAssertTrue(offered.accepted)
+        XCTAssertTrue(DirectMediaTestDecoder.isKeyframe(offered.bytes, codec: .h264))
+        session.assertNoFailures()
+    }
+
     func testDecoderRefusalDiscardsDependentPicturesUntilAKeyframe() async throws {
         // Pictures already on their way when the decoder refuses one depend on it.
         var path = DirectMediaTestLink.Path()
