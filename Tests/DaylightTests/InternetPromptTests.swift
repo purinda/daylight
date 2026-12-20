@@ -23,7 +23,7 @@ private actor LocalNetwork: HostSessions {
     private(set) var codecPreferences: [Bool] = []
 
     init(status: PairingStatus = .daylight,
-         failure: any Error = StartupFailure(step: .lookup, cause: .network(.ECONNREFUSED)),
+         failure: any Error = StartupFailure(step: .lookup, cause: .network(.ECONNREFUSED), pairedForDirect: true),
          stream: PreparedStream? = nil) {
         self.status = status
         self.failure = failure
@@ -343,11 +343,14 @@ final class InternetPromptTests: XCTestCase {
         let computer = try harbor()
         let route = AccountRoute(listing: computer.id)
         let declined: [any Error] = [
+            // The picker recognized a legacy Daylight Mac, but its saved
+            // pairing does not carry the handshake marker.
+            StartupFailure(step: .lookup, cause: .timedOut),
             // Local Network permission, or a firewall, blocked the lookup.
-            StartupFailure(step: .lookup, cause: .localNetworkDenied),
-            StartupFailure(step: .lookup, cause: .network(.EACCES)),
+            StartupFailure(step: .lookup, cause: .localNetworkDenied, pairedForDirect: true),
+            StartupFailure(step: .lookup, cause: .network(.EACCES), pairedForDirect: true),
             // The host answered with a certificate this Mac doesn't trust.
-            StartupFailure(step: .lookup, cause: .tls),
+            StartupFailure(step: .lookup, cause: .tls, pairedForDirect: true),
             StartupFailure(step: .verify, cause: .changedCertificate),
             // The host answered, so a later step may have launched a desktop.
             StartupFailure(step: .verify, cause: .timedOut),
@@ -367,11 +370,11 @@ final class InternetPromptTests: XCTestCase {
             XCTAssertFalse(session.busy, "\(error)")
         }
         let offered: [StartupFailure] = [
-            StartupFailure(step: .lookup, cause: .timedOut),
-            StartupFailure(step: .lookup, cause: .connectionLost),
-            StartupFailure(step: .lookup, cause: .network(.ECONNREFUSED)),
-            StartupFailure(step: .lookup, cause: .network(.EHOSTUNREACH)),
-            StartupFailure(step: .lookup, cause: .nameLookup(Int32(kDNSServiceErr_NoSuchName)))
+            StartupFailure(step: .lookup, cause: .timedOut, pairedForDirect: true),
+            StartupFailure(step: .lookup, cause: .connectionLost, pairedForDirect: true),
+            StartupFailure(step: .lookup, cause: .network(.ECONNREFUSED), pairedForDirect: true),
+            StartupFailure(step: .lookup, cause: .network(.EHOSTUNREACH), pairedForDirect: true),
+            StartupFailure(step: .lookup, cause: .nameLookup(Int32(kDNSServiceErr_NoSuchName)), pairedForDirect: true)
         ]
         for error in offered {
             let session = makeSession(LocalNetwork(failure: error), route: route)
@@ -382,7 +385,7 @@ final class InternetPromptTests: XCTestCase {
 
     func testAcceptedOfferPlaysThePairedDesktopWithoutTheSSHClipboard() async throws {
         let computer = try harbor()
-        let lan = LocalNetwork(failure: StartupFailure(step: .lookup, cause: .timedOut))
+        let lan = LocalNetwork(failure: StartupFailure(step: .lookup, cause: .timedOut, pairedForDirect: true))
         let route = AccountRoute(listing: computer.id)
         let desktop = RemoteDesktop()
         route.outcomes = [.success(desktop)]
@@ -535,7 +538,7 @@ final class InternetPromptTests: XCTestCase {
 
     func testTransientFailureOffersOnlyAManualRetryOfTheSameDesktop() async throws {
         let computer = try harbor()
-        let lan = LocalNetwork(failure: StartupFailure(step: .lookup, cause: .network(.EHOSTUNREACH)))
+        let lan = LocalNetwork(failure: StartupFailure(step: .lookup, cause: .network(.EHOSTUNREACH), pairedForDirect: true))
         let route = AccountRoute(listing: computer.id)
         let desktop = RemoteDesktop()
         route.outcomes = [.failure(DirectDesktopFailure.unreachable), .success(desktop)]

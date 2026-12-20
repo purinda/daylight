@@ -40,6 +40,9 @@ The prompt is specific to a failed initial reachability check. A timeout,
 missing local name or unreachable address can qualify. An explicit permission
 denial, a changed certificate, a rejected launch or an interrupted stream
 cannot. Ordinary Sunshine hosts and unpaired listings have no internet retry.
+An older pairing can identify a Daylight Mac on the LAN without recording
+that it supports direct connections. These pairings still work locally.
+Pair again on the LAN to enable internet retry for that Mac.
 
 Choosing **Try Over the Internet** checks the pairing and online listing
 again, then sends a signed request to the paired host.

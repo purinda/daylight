@@ -92,12 +92,15 @@ package struct StartupFailure: LocalizedError {
     let cause: SessionError
     var attempt = 1
     var verifiedDaylight = false
+    /// The saved pairing supports direct connections. A picker label learned
+    /// on a previous LAN launch is insufficient.
+    var pairedForDirect = false
 
     /// Only a failed anonymous reachability check can offer another route.
     /// A later request may have launched a desktop, or rejected this client.
     /// The caller must separately check pairing and current account presence.
     package var permitsInternetRetry: Bool {
-        guard step == .lookup else { return false }
+        guard step == .lookup, pairedForDirect else { return false }
         switch cause {
         case .timedOut, .connectionLost,
              .network(.ECONNREFUSED), .network(.ENETDOWN), .network(.ENETUNREACH),

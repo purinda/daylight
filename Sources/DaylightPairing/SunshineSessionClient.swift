@@ -46,7 +46,7 @@ public actor SunshineSessionClient {
     package func directPeerIdentity(for id: UUID) throws -> DirectPeerIdentity {
         try Task.checkCancellation()
         guard !busy else { throw SessionError.busy }
-        guard let pairing = try store.load(id), pairing.daylight == true else { throw SessionError.missingPairing }
+        guard let pairing = try store.load(id), pairing.supportsDirectConnections else { throw SessionError.missingPairing }
         return try DirectPeerIdentity(local: pairing.client, peerDER: pairing.serverDER, role: .client)
     }
 
@@ -99,7 +99,15 @@ public actor SunshineSessionClient {
               (1...240).contains(fps), (1...500_000).contains(bitrateKbps)
         else { throw SessionError.unsupportedMode }
         guard let pairing = try store.load(id) else { throw SessionError.missingPairing }
-        let (port, _) = try await publicInfo(id, at: endpoint, recover: true)
+        let port: Int
+        do {
+            (port, _) = try await publicInfo(id, at: endpoint, recover: true)
+        } catch var failure as StartupFailure {
+            // Use the same saved marker required by directPeerIdentity(for:).
+            // Never copy the credentials or infer trust from a LAN response.
+            failure.pairedForDirect = pairing.supportsDirectConnections
+            throw failure
+        }
         let (http, initial) = try await authenticate(id, at: endpoint, port: port, pairing: pairing)
         let client = pairing.client
         if pairing.daylight == nil {

@@ -63,6 +63,8 @@ struct Pairing: Codable, Sendable {
     // Older records lack this authenticated host marker. A true value
     // permits direct discovery, but the saved certificate still pins the peer.
     var daylight: Bool?
+
+    var supportsDirectConnections: Bool { daylight == true }
 }
 
 protocol PairingStore: Sendable {

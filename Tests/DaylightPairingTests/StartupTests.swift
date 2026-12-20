@@ -21,10 +21,11 @@ private actor StartupScript {
         self.first = first
     }
 
-    nonisolated func client() throws -> SunshineSessionClient {
+    nonisolated func client(daylight: Bool? = nil) throws -> SunshineSessionClient {
         let store = MemoryStore()
         let identity = try ClientCredentials.generate()
-        store.save(Pairing(client: identity, serverDER: try ClientCredentials.certificateDER(identity.certificate)), for: id)
+        let der = try ClientCredentials.certificateDER(identity.certificate)
+        store.save(Pairing(client: identity, serverDER: der, daylight: daylight), for: id)
         return SunshineSessionClient(store: store) { [self] http, path, query, timeout in
             let data = try await reply(path, secure: http.trust != nil, anonymous: query.isEmpty, timeout: timeout)
             return SunshineHTTP.Reply(body: data, authenticatedPeer: nil)
@@ -69,6 +70,20 @@ private actor StartupScript {
 }
 
 final class StartupTests: XCTestCase {
+    func testInternetRetryRequiresTheStoredDaylightHandshake() async throws {
+        for marker: Bool? in [nil, false, true] {
+            let script = StartupScript([.error(.nameLookup(Int32(kDNSServiceErr_NoSuchName)))])
+            let client = try script.client(daylight: marker)
+            do {
+                _ = try await script.connect(client)
+                XCTFail("The local name did not resolve")
+            } catch let failure as StartupFailure {
+                XCTAssertEqual(failure.step, .lookup)
+                XCTAssertEqual(failure.permitsInternetRetry, marker == true)
+            }
+        }
+    }
+
     func testOnlyAnUnreachableInitialLookupPermitsInternetRetry() {
         let unreachable: [SessionError] = [
             .timedOut, .connectionLost, .network(.ECONNREFUSED), .network(.ENETDOWN),
@@ -77,9 +92,9 @@ final class StartupTests: XCTestCase {
             .nameLookup(Int32(kDNSServiceErr_Transient)), .nameLookup(Int32(kDNSServiceErr_Timeout))
         ]
         for cause in unreachable {
-            XCTAssertTrue(StartupFailure(step: .lookup, cause: cause).permitsInternetRetry)
+            XCTAssertTrue(StartupFailure(step: .lookup, cause: cause, pairedForDirect: true).permitsInternetRetry)
             for step in [StartupFailure.Step.verify, .applications, .launch, .resume] {
-                XCTAssertFalse(StartupFailure(step: step, cause: cause).permitsInternetRetry)
+                XCTAssertFalse(StartupFailure(step: step, cause: cause, pairedForDirect: true).permitsInternetRetry)
             }
         }
         let deniedOrUnknown: [SessionError] = [
@@ -89,7 +104,7 @@ final class StartupTests: XCTestCase {
             .unavailable(-1), .keychain, .missingPairing
         ]
         for cause in deniedOrUnknown {
-            XCTAssertFalse(StartupFailure(step: .lookup, cause: cause).permitsInternetRetry)
+            XCTAssertFalse(StartupFailure(step: .lookup, cause: cause, pairedForDirect: true).permitsInternetRetry)
         }
     }
 
