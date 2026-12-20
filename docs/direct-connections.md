@@ -178,8 +178,9 @@ loses the picture, and the keyframe sent in answer is lost the same way. LAN
 has the same limit, since it uses the same packetizer. A keyframe request
 therefore counts as the loss of an unprotected picture when the newest
 keyframe the client saw, or a later picture, went out without parity and the
-client has since reported datagrams missing. Before the answering keyframe
-is encoded, the target drops until pictures like the largest recent one would
+client has since reported datagrams missing, so a decoder that refuses a
+picture on a clean path lowers nothing. Before the answering keyframe is
+encoded, the target drops until pictures like the largest recent one would
 fill 90% of the limit, never below the floor, and a ceiling holds it there.
 The ceiling lifts after ten seconds without another such loss. Each such loss
 within a minute of a lift doubles the next hold, up to a minute. One loss
