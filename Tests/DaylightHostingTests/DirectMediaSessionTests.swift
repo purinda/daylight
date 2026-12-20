@@ -200,6 +200,68 @@ final class DirectMediaSessionTests: XCTestCase {
         }
     }
 
+    func testStartReturnsOnlyOnceTheFirstKeyframeHasGoneToTheLink() async throws {
+        // Input reaches the desktop once start returns, as a LAN stream's
+        // does after its first keyframe. The client must have that picture.
+        let source = DirectMediaGatedSource(try DirectMediaNoiseSource(width: 640, height: 360))
+        let (host, client) = DirectMediaTestLink.pair()
+        let tap = DirectMediaTapLink(host)
+        let configuration = DirectMediaConfiguration.test(width: 640, height: 360, fps: 30, start: 4_000)
+        let session = try DirectMediaTestSession(configuration, desktop: HostDesktop { _, _, _, _ in source },
+                                                 host: tap, client: client)
+        defer { session.stop() }
+        session.receiver.start()
+        let returned = OSAllocatedUnfairLock(initialState: ContinuousClock.Instant?.none)
+        let start = Task {
+            try await session.sender.start()
+            returned.withLock { $0 = .now }
+        }
+        // Capture runs but no picture has come, so start keeps waiting for
+        // as long as that lasts. The host's own deadline ends it.
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertNil(returned.withLock { $0 })
+        XCTAssertFalse(tap.handed.contains { $0.channel == .video })
+
+        source.open()
+        try await start.value
+        let end = try XCTUnwrap(returned.withLock { $0 })
+        try await eventually { session.decoder.accepted >= 5 }
+        let video = tap.handed.filter { $0.channel == .video }
+        let first = try XCTUnwrap(video.first?.payload.withUnsafeBytes { DirectVideoSender.frame(of: $0) })
+        // Every datagram of the first picture, parity included, went first.
+        let keyframe = video.filter { $0.payload.withUnsafeBytes { DirectVideoSender.frame(of: $0) } == first }
+        XCTAssertTrue(keyframe.allSatisfy { $0.time <= end }, "Part of the first keyframe left after start returned")
+        let reassembler = DirectVideoReceiver(codec: .h264)
+        let pictures = try video.filter { $0.time <= end }.compactMap { try reassembler.receive($0.payload) }
+        XCTAssertEqual(pictures.first?.frame, first)
+        XCTAssertEqual(pictures.first?.keyframe, true, "The datagrams sent before start returned hold a keyframe")
+        session.assertNoFailures()
+    }
+
+    func testStoppingStartWhileItAwaitsTheFirstPictureThrowsCancellation() async throws {
+        for cancel in [true, false] {
+            let source = DirectMediaGatedSource(try DirectMediaNoiseSource(width: 640, height: 360))
+            let (host, client) = DirectMediaTestLink.pair()
+            let session = try DirectMediaTestSession(.test(width: 640, height: 360, fps: 30),
+                                                     desktop: HostDesktop { _, _, _, _ in source },
+                                                     host: host, client: client)
+            let start = Task { try await session.sender.start() }
+            // The source starts at once, so start now awaits a picture.
+            try await Task.sleep(for: .milliseconds(200))
+            if cancel { start.cancel() } else { session.sender.stop() }
+            do {
+                try await start.value
+                XCTFail("Start returned after \(cancel ? "cancellation" : "stop")")
+            } catch is CancellationError {}
+            source.open()
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(session.sender.statistics.pictures, 0)
+            XCTAssertEqual(host.counters.submitted, 0)
+            session.stop()
+            session.assertNoFailures()
+        }
+    }
+
     func testClosedLinksFailEachEndpointOnce() async throws {
         let (host, client) = DirectMediaTestLink.pair()
         let session = try DirectMediaTestSession(.test(), host: host, client: client)

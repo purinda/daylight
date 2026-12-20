@@ -73,6 +73,13 @@ final class DirectMediaSender: @unchecked Sendable {
     private var forceKeyframe = true
     private var sequence: UInt32 = 0
     private var consecutiveSendErrors = 0
+    /// Video datagrams queued and released so far, and the release count
+    /// that completes the first keyframe, for the start that awaits it.
+    private var videoQueued = 0
+    private var videoReleased = 0
+    private var firstKeyframeEnd: Int?
+    private var firstKeyframeSent = false
+    private var awaitingFirstKeyframe: CheckedContinuation<Void, Error>?
 
     init(configuration: DirectMediaConfiguration, desktop: HostDesktop, link: any DirectDatagramLink,
          sendControl: @escaping @Sendable (Data) -> Void, failed: @escaping @Sendable (Error) -> Void) throws {
@@ -100,8 +107,11 @@ final class DirectMediaSender: @unchecked Sendable {
 
     var statistics: Statistics { counters.withLock { $0 } }
 
-    /// Open the desktop source and start streaming once it runs. Throws
-    /// CancellationError if stopped first. Call once.
+    /// Open the desktop source and start streaming once it runs. Returns
+    /// once every datagram of the first picture, a keyframe, has gone to
+    /// the link, as a LAN stream opens input only after its first keyframe.
+    /// Waits as long as no picture comes: the owner's deadline ends that.
+    /// Throws CancellationError if stopped first. Call once.
     func start() async throws {
         let source: HostMediaSource = try await perform { [self] in
             guard phase == .idle else { throw phase == .stopped ? CancellationError() : DirectError.unavailable }
@@ -115,17 +125,32 @@ final class DirectMediaSender: @unchecked Sendable {
         do {
             try await withTaskCancellationHandler {
                 try await source.start()
+                try await perform { [self] in
+                    guard phase == .starting else { throw CancellationError() }
+                    phase = .running
+                    startVideoClock()
+                    if audio != nil { startAudioClock() }
+                    startFeedbackClock()
+                }
+                try await waitForFirstKeyframe()
             } onCancel: { [weak self] in self?.stop() }
-            try await perform { [self] in
-                guard phase == .starting else { throw CancellationError() }
-                phase = .running
-                startVideoClock()
-                if audio != nil { startAudioClock() }
-                startFeedbackClock()
-            }
         } catch {
             stop()
             throw error
+        }
+    }
+
+    private func waitForFirstKeyframe() async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async { [self] in
+                if firstKeyframeSent {
+                    continuation.resume()
+                } else if phase != .running {
+                    continuation.resume(throwing: CancellationError())
+                } else {
+                    awaitingFirstKeyframe = continuation
+                }
+            }
         }
     }
 
@@ -161,6 +186,8 @@ final class DirectMediaSender: @unchecked Sendable {
         phase = .stopped
         sendControl = nil
         failed = nil
+        awaitingFirstKeyframe?.resume(throwing: CancellationError())
+        awaitingFirstKeyframe = nil
         for timer in [videoTimer, audioTimer, pacingTimer, keyframeTimer, feedbackTimer] { timer?.cancel() }
         videoTimer = nil
         audioTimer = nil
@@ -243,6 +270,7 @@ final class DirectMediaSender: @unchecked Sendable {
             try packetizer.packetize(bytes, keyframe: keyframe, ticks: ticks) { packet in
                 if frame == nil { frame = DirectVideoSender.frame(of: packet) }
                 pacer.enqueue(DirectMediaDatagram.unsent(.video, packet), .video)
+                videoQueued += 1
                 return true
             }
         } catch {
@@ -251,6 +279,8 @@ final class DirectMediaSender: @unchecked Sendable {
             return
         }
         if keyframe, let frame { keyframes.emitted(keyframe: frame) }
+        // Video leaves in the order it was queued.
+        if keyframe, firstKeyframeEnd == nil { firstKeyframeEnd = videoQueued }
         encodedBytes += UInt64(bytes.count)
         let queued = pacer.queuedDatagrams
         counters.withLock {
@@ -387,7 +417,7 @@ final class DirectMediaSender: @unchecked Sendable {
         let sent = UInt32(truncatingIfNeeded: (time - epoch) / 1000)
         while true {
             switch pacer.next(now: time) {
-            case .send(var datagram, _):
+            case .send(var datagram, let priority):
                 DirectMediaDatagram.stamp(&datagram, sequence: sequence, sent: sent)
                 let size = datagram.count
                 log.release(sequence, bytes: size)
@@ -398,6 +428,14 @@ final class DirectMediaSender: @unchecked Sendable {
                 }
                 link.sendDatagram(datagram) { [weak self] error in
                     self?.queue.async { self?.completed(error) }
+                }
+                if priority == .video {
+                    videoReleased += 1
+                    if !firstKeyframeSent, let end = firstKeyframeEnd, videoReleased >= end {
+                        firstKeyframeSent = true
+                        awaitingFirstKeyframe?.resume()
+                        awaitingFirstKeyframe = nil
+                    }
                 }
             case .blocked, .idle:
                 return

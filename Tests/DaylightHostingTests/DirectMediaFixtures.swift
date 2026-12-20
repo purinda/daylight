@@ -339,7 +339,8 @@ final class DirectMediaToneSource: HostMediaSource, @unchecked Sendable {
     func stop() { video?.stop() }
 }
 
-/// Forwards to another link and records when each media datagram arrives.
+/// Forwards to another link and records when each media datagram is
+/// handed to it and when each arrives.
 final class DirectMediaTapLink: DirectDatagramLink, @unchecked Sendable {
     struct Arrival {
         let time: ContinuousClock.Instant
@@ -349,13 +350,19 @@ final class DirectMediaTapLink: DirectDatagramLink, @unchecked Sendable {
 
     private let base: any DirectDatagramLink
     private let state = OSAllocatedUnfairLock(initialState: [Arrival]())
+    private let sent = OSAllocatedUnfairLock(initialState: [Arrival]())
 
     init(_ base: any DirectDatagramLink) { self.base = base }
 
     var arrivals: [Arrival] { state.withLock { $0 } }
+    var handed: [Arrival] { sent.withLock { $0 } }
     var maximumDatagramLength: Int { base.maximumDatagramLength }
 
     func sendDatagram(_ data: Data, completion: @escaping @Sendable (NWError?) -> Void) {
+        if let datagram = try? DirectMediaDatagram(data) {
+            let handed = Arrival(time: .now, channel: datagram.channel, payload: Data(datagram.payload))
+            sent.withLock { $0.append(handed) }
+        }
         base.sendDatagram(data, completion: completion)
     }
 
@@ -448,6 +455,23 @@ final class DirectAudioTestDevice: DirectAudioOutput, @unchecked Sendable {
     }
 
     deinit { stop() }
+}
+
+/// Runs at once but offers no picture until the test opens it, as a
+/// display that has not drawn yet.
+final class DirectMediaGatedSource: HostMediaSource, @unchecked Sendable {
+    private let base: HostMediaSource
+    private let opened = OSAllocatedUnfairLock(initialState: false)
+
+    init(_ base: HostMediaSource) { self.base = base }
+
+    func open() { opened.withLock { $0 = true } }
+
+    func start() async throws { try await base.start() }
+    var hasVideo: Bool { opened.withLock { $0 } && base.hasVideo }
+    func latestVideo() -> CVPixelBuffer? { opened.withLock { $0 } ? base.latestVideo() : nil }
+    func drainStereo(into buffer: UnsafeMutableBufferPointer<Float>) { base.drainStereo(into: buffer) }
+    func stop() { base.stop() }
 }
 
 /// A desktop source whose start waits until the sender stops it.
