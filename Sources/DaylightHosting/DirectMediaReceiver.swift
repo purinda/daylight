@@ -94,7 +94,8 @@ final class DirectMediaReceiver: @unchecked Sendable {
     /// `audio` opens the output when the launch allows audio. Without it,
     /// audio is checked and counted but not played. `videoLimits` bound how
     /// long pictures may stop decoding while other media arrives, after
-    /// which the receiver fails as timed out.
+    /// which the receiver fails with `noVideo`. It fails as timed out only
+    /// when no media arrives at all.
     init(configuration: DirectMediaConfiguration, link: any DirectDatagramLink,
          video: @escaping @Sendable (Data, CMVideoCodecType) -> Bool, audio: DirectAudioOutputFactory? = nil,
          sendControl: @escaping @Sendable (Data) -> Void, failed: @escaping @Sendable (Error) -> Void,
@@ -361,7 +362,7 @@ final class DirectMediaReceiver: @unchecked Sendable {
         case .requestKeyframe: requestKeyframe(at: time)
         case .fail:
             // Once nothing at all arrives, the silence above says so instead.
-            if silence < watchdog.limits.stall { return fail(DirectMediaError.timedOut) }
+            if silence < watchdog.limits.stall { return fail(DirectMediaError.noVideo) }
         }
         report(at: time)
     }

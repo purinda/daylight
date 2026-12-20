@@ -27,6 +27,9 @@ enum DirectMediaError: Error, Equatable {
     case link
     /// No media arrived for longer than the receiver allows.
     case timedOut
+    /// Media kept arriving, but no picture decoded for longer than the
+    /// receiver allows, though it asked the host for keyframes.
+    case noVideo
     /// The peer kept sending datagrams this version cannot use.
     case malformed
 }

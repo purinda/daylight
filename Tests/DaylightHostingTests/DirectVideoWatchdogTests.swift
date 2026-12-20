@@ -10,7 +10,7 @@ final class DirectVideoWatchdogTests: XCTestCase {
     private static let limits = DirectVideoWatchdog.Limits(stall: 200_000_000, first: 1_000_000_000,
                                                            later: 700_000_000)
     /// The failure for pictures that stopped decoding while media still arrives.
-    private static let ended = DirectMediaError.timedOut
+    private static let ended = DirectMediaError.noVideo
 
     // MARK: Decisions in virtual time
 
