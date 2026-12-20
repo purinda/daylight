@@ -81,15 +81,23 @@ struct DirectWakeRequest: Equatable, Sendable {
 
 /// Remembers authenticated nonces until their requests could no longer be
 /// accepted. Only verified requests enter, so unauthenticated traffic cannot
-/// fill it. When full it refuses rather than forgets.
+/// fill it. When full it refuses rather than forgets, and each device holds
+/// only a few places, so one device cannot crowd out the others.
 struct DirectWakeReplay {
     static let capacity = 1024
-    private var seen = [Data: Date]()
+    /// Far more than one person pressing Connect within a request's window.
+    static let perPair = 16
+    private var seen = [Data: (pair: Data, expiry: Date)]()
 
     mutating func admit(_ request: DirectWakeRequest, now: Date) throws {
-        seen = seen.filter { $0.value > now }
-        guard seen[request.nonce] == nil else { throw DirectWakeRequest.Failure.replayed }
-        guard seen.count < Self.capacity else { throw DirectWakeRequest.Failure.overloaded }
-        seen[request.nonce] = request.issued.addingTimeInterval(DirectWakeRequest.window)
+        seen = seen.filter { $0.value.expiry > now }
+        let key = request.pairID + request.nonce
+        guard seen[key] == nil else { throw DirectWakeRequest.Failure.replayed }
+        guard seen.count < Self.capacity,
+              seen.values.lazy.filter({ $0.pair == request.pairID }).count < Self.perPair
+        else { throw DirectWakeRequest.Failure.overloaded }
+        // Kept a second past the last instant verification accepts the
+        // request, so it cannot be replayed at the edge of its window.
+        seen[key] = (request.pairID, request.issued.addingTimeInterval(DirectWakeRequest.window + 1))
     }
 }

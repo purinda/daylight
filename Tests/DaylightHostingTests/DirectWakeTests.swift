@@ -84,19 +84,51 @@ final class DirectWakeTests: XCTestCase {
         // After its window the time check rejects it, so it can be forgotten.
         XCTAssertNoThrow(try replay.admit(first, now: now.addingTimeInterval(61)))
 
-        // The cache reads only the nonce and time, so vary the nonce in place.
+        // Many devices together can fill the cache. It then refuses rather than forgets.
         let template = try DirectWakeRequest.make(by: pair.client, for: hostID, at: now)
-        func request(_ number: Int) throws -> DirectWakeRequest {
-            var wire = template
-            wire.replaceSubrange(52..<60, with: withUnsafeBytes(of: UInt64(number).bigEndian) { Data($0) })
-            return try DirectWakeRequest(wire: wire)
-        }
         var full = DirectWakeReplay()
-        for number in 0..<DirectWakeReplay.capacity { try full.admit(request(number), now: now) }
-        let extra = try request(DirectWakeReplay.capacity)
+        for number in 0..<DirectWakeReplay.capacity {
+            try full.admit(variant(template, nonce: number, pair: number / DirectWakeReplay.perPair), now: now)
+        }
+        let extra = try variant(template, nonce: DirectWakeReplay.capacity, pair: 255)
         XCTAssertThrowsError(try full.admit(extra, now: now)) {
             XCTAssertEqual($0 as? DirectWakeRequest.Failure, .overloaded)
         }
         XCTAssertNoThrow(try full.admit(extra, now: now.addingTimeInterval(61)))
+    }
+
+    func testOneDeviceCannotCrowdOtherDevicesOutOfTheReplayCache() throws {
+        let template = try DirectWakeRequest.make(by: Pair().client, for: hostID, at: now)
+        var replay = DirectWakeReplay()
+        for number in 0..<DirectWakeReplay.perPair { try replay.admit(variant(template, nonce: number), now: now) }
+        let more = try variant(template, nonce: DirectWakeReplay.perPair)
+        XCTAssertThrowsError(try replay.admit(more, now: now)) {
+            XCTAssertEqual($0 as? DirectWakeRequest.Failure, .overloaded)
+        }
+        // Another device still gets in, and the first gets its places back
+        // once its requests could no longer be accepted.
+        XCTAssertNoThrow(try replay.admit(variant(template, nonce: 0, pair: 1), now: now))
+        XCTAssertNoThrow(try replay.admit(more, now: now.addingTimeInterval(61)))
+    }
+
+    func testARequestCannotBeReplayedAtTheLastInstantItIsAccepted() throws {
+        let pair = try Pair()
+        let request = try DirectWakeRequest(wire: DirectWakeRequest.make(by: pair.client, for: hostID, at: now))
+        let edge = request.issued.addingTimeInterval(DirectWakeRequest.window)
+        XCTAssertNoThrow(try request.verify(host: hostID, now: edge,
+                                            identities: [(peer: pair.clientDER, identity: pair.host)]))
+        var replay = DirectWakeReplay()
+        try replay.admit(request, now: request.issued)
+        XCTAssertThrowsError(try replay.admit(request, now: edge)) {
+            XCTAssertEqual($0 as? DirectWakeRequest.Failure, .replayed)
+        }
+    }
+
+    /// The cache reads only the pair ID, nonce and time, so vary them in place.
+    private func variant(_ template: Data, nonce: Int, pair: Int = 0) throws -> DirectWakeRequest {
+        var wire = template
+        wire.replaceSubrange(52..<60, with: withUnsafeBytes(of: UInt64(nonce).bigEndian) { Data($0) })
+        wire[4] ^= UInt8(pair)
+        return try DirectWakeRequest(wire: wire)
     }
 }

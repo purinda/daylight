@@ -82,7 +82,9 @@ on an explicit unprivileged port at 127.0.0.1. It refuses redirects.
    reading it. The host verifies it against its own pairing records, so only
    a paired device with connection access can make the host act. Requests
    more than 60 seconds from the host's clock, replayed, meant for another
-   host or from an unknown device are dropped without a reply. At most four
+   host or from an unknown device are dropped without a reply. The host
+   remembers each accepted nonce for its whole window, holding at most 16
+   per device so that one device cannot crowd out the others. At most four
    rendezvous attempts run at once and further requests are dropped until the
    client retries. A newer request from the same device replaces its older one.
 2. A paired client and active host each acquire a cancellable lease. The
