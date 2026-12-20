@@ -62,13 +62,14 @@ public final class EmbeddedHost {
 
     func start(name: String, on route: HostRoute, streaming: Bool, sharing: Bool,
                advertise: Bool = false, allowHEVC: Bool = false,
-               lanStore: HostIdentityStore? = nil) async throws -> HostRun {
+               lanStore: HostIdentityStore? = nil, savedHosting: HostRuntime.SavedHosting? = nil) async throws -> HostRun {
         guard starting == nil else { throw HostRuntime.Failure.unavailable }
         try Task.checkCancellation()
         let discovery = advertise ? try HostDiscovery.bonjour(on: route) : nil
         let task = Task { [runtime] in
             try await runtime.listen(name: name, streaming: streaming, sharing: sharing,
-                                     allowHEVC: allowHEVC, route: route, lanStore: lanStore, discovery: discovery)
+                                     allowHEVC: allowHEVC, route: route, lanStore: lanStore,
+                                     savedHosting: savedHosting, discovery: discovery)
         }
         starting = task
         defer { starting = nil }
