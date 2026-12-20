@@ -14,7 +14,7 @@ import os
 private struct ApplicationClient: HostSessions {
     let client: SunshineSessionClient
 
-    func isPaired(id: UUID) async -> Bool { await client.isPaired(id: id) }
+    func pairingStatus(id: UUID) async -> PairingStatus { await client.pairingStatus(id: id) }
     func forget(id: UUID) async throws { try await client.forget(id: id) }
     func pair(id: UUID, endpoint: HostEndpoint, onPIN: @escaping @Sendable (String) -> Void) async throws {
         try await client.pair(id: id, endpoint: endpoint, onPIN: onPIN)
@@ -232,7 +232,7 @@ final class ApplicationSessionTests: LoopbackTestCase {
         await model.operation?.value
         XCTAssertNil(model.failure)
         XCTAssertTrue(model.pin == nil)
-        XCTAssertEqual(model.pairing[computer.id], true)
+        XCTAssertEqual(model.pairing[computer.id], .daylight)
         let peer = try ClientCredentials.certificateDER(XCTUnwrap(store.load(run.id)).client.certificate)
         let grants: SharingPermissions = [.sendText, .receiveText, .sendFiles, .receiveFiles]
 

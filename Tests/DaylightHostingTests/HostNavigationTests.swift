@@ -24,11 +24,16 @@ final class HostNavigationTests: LoopbackTestCase {
         let folder = URL.temporaryDirectory.appending(component: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let library = ComputerLibrary(file: folder.appending(component: "Computers.json"))
-        for name in ["Studio", "Orchid", "Atlas"] {
+        for name in ["Studio", "Orchid", "Harbor"] {
             try library.add(ServerInfo(id: UUID().uuidString, name: name), at: HostEndpoint(host: "\(name).local", port: 47989))
         }
         let saved = library.selection
-        let session = SessionModel(client: SunshineSessionClient(store: IsolatedPairings()))
+        let pairings = IsolatedPairings()
+        let credentials = try ClientCredentials.generate()
+        let pin = try ClientCredentials.certificateDER(credentials.certificate)
+        let id = try XCTUnwrap(saved)
+        pairings.save(.init(client: credentials, serverDER: pin, daylight: true), for: id)
+        let session = SessionModel(client: SunshineSessionClient(store: pairings))
         let fixture = try HostPanelFixture()
         let model = await fixture.makeModel()
         defer { model.stop() }
@@ -44,6 +49,8 @@ final class HostNavigationTests: LoopbackTestCase {
         host.layoutSubtreeIfNeeded()
         let list = try XCTUnwrap(sidebar(in: host))
         try await fixture.wait { list.selectedRow == 2 }
+        try await fixture.wait { session.pairing[id] == .daylight }
+        try renderHostView(picker, named: "00-saved-client", width: 944, maxHeight: 650)
         XCTAssertFalse(library.destination == .hosting)
         XCTAssertGreaterThan(list.numberOfRows, 3)
         let hostRow = list.numberOfRows - 1
@@ -55,7 +62,7 @@ final class HostNavigationTests: LoopbackTestCase {
         try renderHostView(picker, named: "00-host-this-mac", width: 944, maxHeight: 650)
         model.start()
         try await fixture.wait { model.hosting }
-        let id = try XCTUnwrap(model.run?.id)
+        let hostID = try XCTUnwrap(model.run?.id)
         list.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         try await fixture.wait { library.destination != .hosting && library.selected?.name == "Studio" }
         XCTAssertTrue(model.hosting)
@@ -64,7 +71,7 @@ final class HostNavigationTests: LoopbackTestCase {
         try library.add(ServerInfo(id: UUID().uuidString, name: "River"), at: HostEndpoint(host: "river.local", port: 47989))
         try await fixture.wait { library.destination != .hosting && list.selectedRow == 3 }
         XCTAssertEqual(library.selected?.name, "River")
-        XCTAssertEqual(model.run?.id, id)
+        XCTAssertEqual(model.run?.id, hostID)
         XCTAssertFalse(window.isVisible)
     }
 

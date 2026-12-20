@@ -1,6 +1,7 @@
 import AppKit
 import CoreMedia
 import DaylightHosts
+import DaylightPairing
 import XCTest
 @testable import Daylight
 
@@ -154,7 +155,7 @@ private actor TestHosts: HostSessions {
         self.delayLaunch = delayLaunch
     }
 
-    func isPaired(id: UUID) -> Bool { paired }
+    func pairingStatus(id: UUID) -> PairingStatus { paired ? .paired : .unpaired }
 
     func pair(id: UUID, endpoint: HostEndpoint, onPIN: @escaping @Sendable (String) -> Void) async throws {
         pendingPIN = onPIN
@@ -247,7 +248,7 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(model.phase, .pairing)
         await hosts.finishPairing(success: true)
         await model.operation?.value
-        XCTAssertEqual(model.pairing[host.id], true)
+        XCTAssertEqual(model.pairing[host.id], .paired)
         XCTAssertNil(model.pin)
         XCTAssertFalse(model.busy)
         let launches = await hosts.modes
@@ -268,7 +269,7 @@ final class SessionTests: XCTestCase {
         await hosts.latePIN()
         await Task.yield()
         XCTAssertNil(model.pin)
-        XCTAssertEqual(model.pairing[host.id], false)
+        XCTAssertEqual(model.pairing[host.id], .unpaired)
         XCTAssertNil(model.failure)
         XCTAssertFalse(model.busy)
     }
@@ -283,7 +284,7 @@ final class SessionTests: XCTestCase {
         try await wait { model.pin != nil }
         await hosts.finishPairing(success: false)
         await model.operation?.value
-        XCTAssertEqual(model.pairing[host.id], true)
+        XCTAssertEqual(model.pairing[host.id], .paired)
         XCTAssertNil(model.pin)
         XCTAssertEqual(model.failure?.message, "Check the fixture host.")
         XCTAssertEqual(model.clipboardAccounts[host]?.user, "alex")

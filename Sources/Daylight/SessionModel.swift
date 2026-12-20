@@ -28,7 +28,7 @@ final class SessionModel: ObservableObject {
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var host: SavedComputer?
     @Published private(set) var pin: String?
-    @Published private(set) var pairing: [UUID: Bool] = [:]
+    @Published private(set) var pairing: [UUID: PairingStatus] = [:]
     @Published private(set) var captured = false
     @Published private(set) var pasteNotice: PasteNotice?
     @Published private(set) var clipboardAccounts: ClipboardPreferences
@@ -121,7 +121,7 @@ final class SessionModel: ObservableObject {
         guard !busy else { return }
         let request = UUID()
         statusRequest = request
-        let paired = await client.isPaired(id: computer.id)
+        let paired = await client.pairingStatus(id: computer.id)
         guard !Task.isCancelled, statusRequest == request else { return }
         pairing[computer.id] = paired
     }
@@ -140,14 +140,14 @@ final class SessionModel: ObservableObject {
                     }
                 }
                 // A replacement pairing must not inherit the old SSH account.
-                if pairing[computer.id] == true { clipboardAccounts[computer] = nil }
+                if pairing[computer.id]?.isPaired == true { clipboardAccounts[computer] = nil }
                 try Task.checkCancellation()
-                pairing[computer.id] = true
+                pairing[computer.id] = await client.pairingStatus(id: computer.id)
             } catch {
                 pin = nil
                 report("Couldn’t pair with \(computer.name)", error)
                 // A cancelled re-pair may still have valid existing credentials.
-                pairing[computer.id] = await client.isPaired(id: computer.id)
+                pairing[computer.id] = await client.pairingStatus(id: computer.id)
             }
         }
     }
@@ -161,7 +161,7 @@ final class SessionModel: ObservableObject {
                 // Keep the entry visible if removing its credentials fails, so the user can retry.
                 try await client.forget(id: computer.id)
                 clipboardAccounts[computer] = nil
-                pairing[computer.id] = false
+                pairing[computer.id] = .unpaired
                 try library.forget(computer)
                 video.remove(computer)
                 pairing.removeValue(forKey: computer.id)
@@ -184,7 +184,7 @@ final class SessionModel: ObservableObject {
     }
 
     func connect(_ computer: SavedComputer, displayPixels: CGSize = .zero) {
-        guard !busy, pairing[computer.id] == true else { return }
+        guard !busy, pairing[computer.id]?.isPaired == true else { return }
         guard let requested = video.mode(for: computer, displayPixels: displayPixels) else {
             failure = Failure(title: "Choose a resolution",
                               message: "The display size is unavailable. Choose another resolution in Picture settings.")

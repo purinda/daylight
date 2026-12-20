@@ -183,7 +183,8 @@ struct ComputerPicker: View {
     }
 
     private func details(for computer: SavedComputer) -> some View {
-        let paired = session.pairing[computer.id]
+        let status = session.pairing[computer.id]
+        let paired = status?.isPaired
         let mode = session.video.mode(for: computer, displayPixels: displayPixels)
         return VStack(alignment: .leading, spacing: 16) {
             HStack {
@@ -213,7 +214,9 @@ struct ComputerPicker: View {
             HStack {
                 detailLabel("Pairing", icon: paired == true ? "lock" : "lock.open")
                 Spacer()
-                if let paired {
+                if status == .daylight {
+                    Text("Paired · Daylight").foregroundStyle(PanelStyle.detail)
+                } else if let paired {
                     Text(paired ? "Paired" : "Not paired").foregroundStyle(PanelStyle.detail)
                 } else {
                     ProgressView().controlSize(.small)
@@ -253,7 +256,14 @@ struct ComputerPicker: View {
                         Text("H.264 only").tag(false)
                     }
                     .fixedSize()
-                    .help("Automatic uses HEVC when the Mac and Sunshine support it. Choose H.264 only for compatibility.")
+                    .help("Automatic uses HEVC when both computers support it. Choose H.264 only for compatibility.")
+                    #if arch(arm64)
+                    if status == .daylight {
+                        Text("Clipboard and file sharing start automatically where \(computer.name) allows them.")
+                            .font(.callout).foregroundStyle(PanelStyle.detail)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    #endif
                 } else {
                     Text("Pair using a PIN in Sunshine.").foregroundStyle(PanelStyle.detail).font(.system(size: 13))
                 }

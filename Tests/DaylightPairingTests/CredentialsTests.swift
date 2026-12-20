@@ -3,6 +3,25 @@ import XCTest
 @testable import DaylightPairing
 
 final class CredentialsTests: XCTestCase {
+    func testPairingLabelSurvivesReloadAndIsRemovedOnForget() async throws {
+        let id = UUID()
+        let credentials = try ClientCredentials.generate()
+        let der = try ClientCredentials.certificateDER(credentials.certificate)
+        let store = MemoryStore()
+        let client = SunshineSessionClient(store: store)
+        for (marker, status): (Bool?, PairingStatus) in [(nil, .paired), (false, .paired), (true, .daylight)] {
+            // A nil marker encodes the previous two-field Keychain record.
+            let pairing = Pairing(client: credentials, serverDER: der, daylight: marker)
+            let data = try PropertyListEncoder().encode(pairing)
+            store.save(try PropertyListDecoder().decode(Pairing.self, from: data), for: id)
+            let actual = await client.pairingStatus(id: id)
+            XCTAssertEqual(actual, status)
+        }
+        try await client.forget(id: id)
+        let forgotten = await client.pairingStatus(id: id)
+        XCTAssertEqual(forgotten, .unpaired)
+    }
+
     func testGeneratedIdentityRoundTripsWithoutKeychain() throws {
         let credentials = try ClientCredentials.generate()
         let certificate = try ClientCredentials.certificateDER(credentials.certificate)

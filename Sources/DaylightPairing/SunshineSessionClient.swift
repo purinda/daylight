@@ -3,6 +3,12 @@ import DaylightHosts
 import Foundation
 import Security
 
+package enum PairingStatus: Sendable {
+    case unpaired, paired, daylight
+
+    package var isPaired: Bool { self != .unpaired }
+}
+
 public actor SunshineSessionClient {
     typealias SendRequest = @Sendable (SunshineHTTP, String, String, TimeInterval) async throws -> SunshineHTTP.Reply
     private let send: SendRequest
@@ -19,8 +25,13 @@ public actor SunshineSessionClient {
 
     /// Local credentials only. Sunshine may since have disallowed this client.
     public func isPaired(id: UUID) async -> Bool {
-        guard let pairing = try? store.load(id) else { return false }
-        return (try? pairing.client.identity()) != nil
+        await pairingStatus(id: id).isPaired
+    }
+
+    package func pairingStatus(id: UUID) async -> PairingStatus {
+        guard let pairing = try? store.load(id),
+              (try? pairing.client.identity()) != nil else { return .unpaired }
+        return pairing.daylight == true ? .daylight : .paired
     }
 
     public func forget(id: UUID) async throws {
@@ -40,10 +51,11 @@ public actor SunshineSessionClient {
         let client = try ClientCredentials.generate()
         let handshake = try PairingHandshake(client: client, appVersion: info.appVersion())
         let serverDER = try await handshake.run(at: endpoint, port: port, onPIN: onPIN)
-        let pairing = Pairing(client: client, serverDER: serverDER)
+        var pairing = Pairing(client: client, serverDER: serverDER)
         // Verify both the identity and pairing status on the authenticated
         // channel before replacing any existing trust record.
-        _ = try await authenticate(id, at: endpoint, port: port, pairing: pairing)
+        let (_, verified) = try await authenticate(id, at: endpoint, port: port, pairing: pairing)
+        pairing.daylight = verified.daylightEndpoint != nil
         try Task.checkCancellation()
         try store.save(pairing, for: id)
     }

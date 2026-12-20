@@ -7,7 +7,7 @@ import DaylightPairing
 import DaylightStream
 
 protocol HostSessions: Sendable {
-    func isPaired(id: UUID) async -> Bool
+    func pairingStatus(id: UUID) async -> PairingStatus
     func pair(id: UUID, endpoint: HostEndpoint, onPIN: @escaping @Sendable (String) -> Void) async throws
     func forget(id: UUID) async throws
     func prepare(_ computer: SavedComputer, mode: DesktopMode, preferHEVC: Bool) async throws -> PreparedStream
