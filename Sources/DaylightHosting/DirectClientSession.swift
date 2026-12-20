@@ -9,6 +9,7 @@ protocol DirectClientMedia: AnyObject, Sendable {
     func start()
     func receiveControl(_ message: Data)
     /// The change to suggest for the next automatic session, in percent.
+    /// Readable from any thread, including while `stop()` runs, and kept after it.
     var bitrateAdjustmentPercent: Int { get }
     /// Idempotent. No callbacks follow its return.
     func stop()
@@ -44,15 +45,20 @@ final class DirectClientSession: @unchecked Sendable {
     let reply: DirectLaunchReply
     private let link: DirectSession
     private let queue: DispatchQueue
-    private let queueKey = DispatchSpecificKey<Bool>()
     private let channel: DirectControlChannel
     private let makeMedia: DirectClientMediaFactory
     private let accepting = OSAllocatedUnfairLock(initialState: false)
     private var phase = Phase.launched
     private var media: DirectClientMedia?
-    /// What the receiver last suggested, kept once it has stopped.
-    private var lastAdjustment = 0
+    private let suggestion = OSAllocatedUnfairLock(initialState: Suggestion.final(0))
     private var ended: Ended?
+
+    /// Where the bitrate suggestion comes from: the receiver while it runs,
+    /// then what it last suggested.
+    private enum Suggestion {
+        case receiver(DirectClientMedia)
+        case final(Int)
+    }
 
     private init(link: DirectSession, queue: DispatchQueue, channel: DirectControlChannel,
                  reply: DirectLaunchReply, media: @escaping DirectClientMediaFactory) {
@@ -61,7 +67,6 @@ final class DirectClientSession: @unchecked Sendable {
         self.channel = channel
         self.reply = reply
         makeMedia = media
-        queue.setSpecific(key: queueKey, value: true)
     }
 
     /// The owner let go of a desktop it never stopped. Nothing here can hold
@@ -136,6 +141,7 @@ final class DirectClientSession: @unchecked Sendable {
                 throw Failure.ended(.mediaFailed)
             }
             media = receiver
+            suggestion.withLock { $0 = .receiver(receiver) }
             self.ended = ended
             phase = .playing
             receiver.start()
@@ -164,14 +170,14 @@ final class DirectClientSession: @unchecked Sendable {
 
     /// The receiver's suggestion for the next automatic session, in percent.
     /// Its last one remains readable once the desktop ends, including in `ended`.
+    /// Readable from any thread, even one the receiver's `stop()` is waiting
+    /// for, since it never waits for the session's queue.
     var bitrateAdjustmentPercent: Int {
-        if DispatchQueue.getSpecific(key: queueKey) == true { return adjustment }
-        return queue.sync { adjustment }
-    }
-
-    private var adjustment: Int {
-        dispatchPrecondition(condition: .onQueue(queue))
-        return media?.bitrateAdjustmentPercent ?? lastAdjustment
+        // Copied out first, so no lock is held while the receiver answers.
+        switch suggestion.withLock({ $0 }) {
+        case .receiver(let media): media.bitrateAdjustmentPercent
+        case .final(let percent): percent
+        }
     }
 
     /// End the desktop from this side. Idempotent.
@@ -215,7 +221,8 @@ final class DirectClientSession: @unchecked Sendable {
         if let media {
             media.stop()
             // Read once it has stopped, so a report it was still handling counts.
-            lastAdjustment = media.bitrateAdjustmentPercent
+            let last = media.bitrateAdjustmentPercent
+            suggestion.withLock { $0 = .final(last) }
         }
         media = nil
         if notify { channel.finish(.end(reason)) } else { channel.close() }

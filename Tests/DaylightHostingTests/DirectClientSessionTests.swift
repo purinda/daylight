@@ -53,6 +53,56 @@ final class FakeClientMediaFactory: Sendable {
     }
 }
 
+/// Client media in the middle of a picture when stop arrives. As the receiver
+/// does, stop lets the picture finish and waits for it, but never longer than
+/// `patience`, so a picture that waits for the session fails a test rather
+/// than hanging it.
+final class DecodingClientMedia: DirectClientMedia, @unchecked Sendable {
+    static let patience = DispatchTimeInterval.seconds(2)
+    private struct State {
+        var percent = -20
+        var reentry: (@Sendable () -> Void)?
+        var waited: Bool?
+    }
+    private let video: @Sendable (Data, CMVideoCodecType) -> Bool
+    private let stopping = DispatchSemaphore(value: 0)
+    private let delivered = DispatchGroup()
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    init(video: @escaping @Sendable (Data, CMVideoCodecType) -> Bool) { self.video = video }
+
+    /// Whether stop saw its picture finish. Nil until stop returns.
+    var stopWaited: Bool? { state.withLock { $0.waited } }
+    var bitrateAdjustmentPercent: Int { state.withLock { $0.percent } }
+
+    /// Runs inside stop, on the session's queue, before the picture finishes.
+    func reenter(_ body: @escaping @Sendable () -> Void) { state.withLock { $0.reentry = body } }
+
+    func start() {
+        delivered.enter()
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            // The picture reaches the decoder once stop has begun.
+            _ = stopping.wait(timeout: .now() + Self.patience)
+            _ = video(Data([0, 0, 0, 1]), kCMVideoCodecType_H264)
+            delivered.leave()
+        }
+    }
+
+    func receiveControl(_ message: Data) {}
+
+    func stop() {
+        // The picture's own report settles the last suggestion.
+        let reentry = state.withLock { state -> (@Sendable () -> Void)? in
+            state.percent = -35
+            return state.reentry
+        }
+        reentry?()
+        stopping.signal()
+        let finished = delivered.wait(timeout: .now() + Self.patience) == .success
+        state.withLock { $0.waited = finished }
+    }
+}
+
 @MainActor
 final class DirectClientSessionTests: LoopbackTestCase {
     private let request = DirectLaunchRequest(resume: false, width: 3840, height: 2160, fps: 60, hevc: true,
@@ -235,6 +285,45 @@ final class DirectClientSessionTests: LoopbackTestCase {
             try await wait { await hosting.run.activity()?.session == nil }
             XCTAssertEqual(endings.withLock { $0.count }, 1)
         }
+    }
+
+    func testTheBitrateSuggestionIsReadableFromAPictureThatStopWaitsFor() async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        let (client, peer) = try await pairDirectClient(hosting.run)
+        let made = OSAllocatedUnfairLock<DecodingClientMedia?>(initialState: nil)
+        let session = try await DirectClientSession.launch(request, over: link(hosting.run, client, peer),
+                                                           media: { _, _, video, _, _ in
+            let media = DecodingClientMedia(video: video)
+            made.withLock { $0 = media }
+            return media
+        })
+        // Each read finishes before its result is recorded, so a read that waits
+        // can only stall its own caller, never another callback.
+        let reads = OSAllocatedUnfairLock<[String: Int]>(initialState: [:])
+        try session.play(video: { [unowned session] _, _ in
+            // A decoder reports on its picture while stop waits for it.
+            let percent = session.bitrateAdjustmentPercent
+            reads.withLock { $0["picture"] = percent }
+            return true
+        }, ended: { [unowned session] _ in
+            let percent = session.bitrateAdjustmentPercent
+            reads.withLock { $0["ended"] = percent }
+        })
+        let media = try XCTUnwrap(made.withLock { $0 })
+        media.reenter { [unowned session] in
+            let percent = session.bitrateAdjustmentPercent
+            reads.withLock { $0["stop"] = percent }
+        }
+        XCTAssertEqual(session.bitrateAdjustmentPercent, -20)
+
+        session.stop()
+        try await wait { reads.withLock { $0.count } == 3 }
+        XCTAssertEqual(media.stopWaited, true, "Stop gave up on a picture that was waiting for the session's queue")
+        XCTAssertEqual(reads.withLock { $0 }, ["stop": -35, "picture": -35, "ended": -35])
+        XCTAssertEqual(session.bitrateAdjustmentPercent, -35, "Teardown lost the receiver's last suggestion")
+        // The callbacks hold the session unowned, so it outlives every one of them.
+        withExtendedLifetime(session) {}
     }
 
     func testReleasingADesktopWithoutStoppingItEndsItsMediaLinkAndSharingOnBothDevices() async throws {
