@@ -105,6 +105,172 @@ final class ConnectionRequestTests: XCTestCase {
                        "/v1/hosts/cf6dd78d-5022-4a67-87c6-1ec5a0614c5c/requests/\(requestID)")
     }
 
+    // MARK: Cancelling a request
+
+    func testACancelledRequestEndsAtOnceAndWithdrawsTheReceiptThatArrivesAfterIt() async throws {
+        let hold = StubDirectory.Hold()
+        let route = StubDirectory.route([.held(accepted, until: hold), .status(204)], in: self)
+        var directory: AccountDiscovery? = try AccountDiscovery.stubbed(route)
+        weak let released = directory
+        let requesting = request(from: try XCTUnwrap(directory))
+        directory = nil
+        try await waitUntil { route.requests.count == 1 }
+
+        requesting.cancel()
+        try await waitUntil(timeout: .seconds(1), "The cancelled request waited for the directory") {
+            requesting.ending != nil
+        }
+        XCTAssertTrue(requesting.ending?.failure is CancellationError, "\(String(describing: requesting.ending))")
+        XCTAssertEqual(route.requests.count, 1)
+
+        // The directory queues the request after its caller has gone.
+        hold.open()
+        try await waitUntil("The receipt that arrived after its caller left was never withdrawn") {
+            route.requests.count == 2
+        }
+        try await waitUntil("The request never finished withdrawing") { released == nil }
+        XCTAssertEqual(route.requests.map(\.method), ["POST", "DELETE"])
+        XCTAssertEqual(route.requests.last?.url.path, "/v1/hosts/\(host.uuidString.lowercased())/requests/\(requestID)")
+    }
+
+    func testAReceiptThatArrivesAsItsCallerIsCancelledIsReturnedOrWithdrawnOnce() async throws {
+        let id = try XCTUnwrap(UUID(uuidString: requestID))
+        var outcomes = (returned: 0, withdrawn: 0)
+        for round in 0..<100 {
+            // The caller is cancelled while the directory's answer is on its
+            // way: at a random moment within about the time a receipt takes
+            // to arrive, so either may come first.
+            let cancelling = Recorder<Requesting>()
+            let hold = StubDirectory.Hold {
+                let moment = ContinuousClock.now + .microseconds(Int.random(in: 0...150))
+                Thread {
+                    while ContinuousClock.now < moment {}
+                    cancelling.values.forEach { $0.cancel() }
+                }.start()
+            }
+            let route = StubDirectory.route([.held(accepted, until: hold), .status(204)], in: self)
+            var directory: AccountDiscovery? = try AccountDiscovery.stubbed(route)
+            weak let released = directory
+            let requesting = request(from: try XCTUnwrap(directory))
+            cancelling.append(requesting)
+            directory = nil
+            try await waitUntil { route.requests.count == 1 }
+
+            hold.open()
+            try await waitUntil(timeout: .seconds(1), "Round \(round): the request waited after its cancellation") {
+                requesting.ending != nil
+            }
+            try await waitUntil("Round \(round): the request never finished") { released == nil }
+            let methods = route.requests.map(\.method)
+            switch requesting.ending {
+            case .success(let receipt)?:
+                outcomes.returned += 1
+                XCTAssertEqual(receipt.id, id)
+                guard methods == ["POST"] else {
+                    return XCTFail("Round \(round): a returned receipt was also withdrawn: \(methods)")
+                }
+            case .failure(let error)?:
+                outcomes.withdrawn += 1
+                XCTAssertTrue(error is CancellationError, "Round \(round): \(error)")
+                guard methods == ["POST", "DELETE"] else {
+                    return XCTFail("Round \(round): a receipt its caller never got was withdrawn \(methods.count - 1) times")
+                }
+                XCTAssertEqual(route.requests.last?.url.path,
+                               "/v1/hosts/\(host.uuidString.lowercased())/requests/\(requestID)")
+            case nil:
+                return XCTFail("Round \(round) never ended")
+            }
+        }
+        print("Receipts returned: \(outcomes.returned), withdrawn: \(outcomes.withdrawn)")
+    }
+
+    func testACancelledRequestRetriesNothingWhenItsAnswerFails() async throws {
+        let hold = StubDirectory.Hold()
+        let route = StubDirectory.route([.held(.status(503), until: hold), accepted], in: self)
+        var directory: AccountDiscovery? = try AccountDiscovery.stubbed(route)
+        weak let released = directory
+        let requesting = request(from: try XCTUnwrap(directory))
+        directory = nil
+        try await waitUntil { route.requests.count == 1 }
+
+        requesting.cancel()
+        try await waitUntil(timeout: .seconds(1), "The cancelled request waited for the directory") {
+            requesting.ending != nil
+        }
+        hold.open()
+        try await waitUntil("The request never finished") { released == nil }
+        XCTAssertTrue(requesting.ending?.failure is CancellationError)
+        XCTAssertEqual(route.requests.map(\.method), ["POST"])
+    }
+
+    func testARequestCancelledBeforeItStartsSendsNothing() async throws {
+        let route = StubDirectory.route([accepted], in: self)
+        let directory = try AccountDiscovery.stubbed(route)
+        let requesting = Requesting { [host, payload] in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await directory.requestConnection(to: host, payload: payload)
+        }
+        try await waitUntil { requesting.ending != nil }
+        XCTAssertTrue(requesting.ending?.failure is CancellationError)
+        XCTAssertTrue(route.requests.isEmpty)
+    }
+
+    func testAHandoffGivesTheOutcomeToTheCallerOrTheWithdrawalByWhicheverComesFirst() async throws {
+        let receipt = ConnectionRequestReceipt(id: try XCTUnwrap(UUID(uuidString: requestID)), expiresIn: .seconds(30))
+        // The outcome first: the caller takes it, even once cancelled.
+        var handoff = AccountDiscovery.ReceiptHandoff()
+        XCTAssertFalse(handoff.deliver(.success(receipt)))
+        handoff.abandon()
+        var taking = Requesting { [handoff] in try await handoff.receipt() }
+        try await waitUntil { taking.ending != nil }
+        XCTAssertEqual(try taking.ending?.get(), receipt)
+
+        // The caller first: it stops waiting, and the outcome is withdrawn.
+        handoff = AccountDiscovery.ReceiptHandoff()
+        taking = Requesting { [handoff] in try await handoff.receipt() }
+        handoff.abandon()
+        try await waitUntil { taking.ending != nil }
+        XCTAssertTrue(taking.ending?.failure is CancellationError)
+        XCTAssertTrue(handoff.deliver(.success(receipt)))
+
+        for round in 0..<300 {
+            let handoff = AccountDiscovery.ReceiptHandoff()
+            let withdrawn = Recorder<Bool>()
+            race({ withdrawn.append(handoff.deliver(.success(receipt))) }, { handoff.abandon() })
+            let taking = Requesting { [handoff] in try await handoff.receipt() }
+            try await waitUntil { taking.ending != nil }
+            let returned = (try? taking.ending?.get()) != nil
+            guard withdrawn.values == [!returned] else {
+                return XCTFail("Round \(round): returned \(returned), withdrawn \(withdrawn.values)")
+            }
+        }
+    }
+
+    /// Runs both on threads of their own, started together.
+    private func race(_ first: @escaping () -> Void, _ second: @escaping () -> Void) {
+        let ready = DispatchGroup()
+        let start = DispatchSemaphore(value: 0)
+        let finished = DispatchGroup()
+        for side in [first, second] {
+            ready.enter()
+            finished.enter()
+            Thread {
+                ready.leave()
+                start.wait()
+                side()
+                finished.leave()
+            }.start()
+        }
+        ready.wait()
+        start.signal()
+        start.signal()
+        XCTAssertEqual(finished.wait(timeout: .now() + 2), .success, "A side of the race never finished")
+    }
+
+    private func request(from directory: AccountDiscovery) -> Requesting {
+        Requesting { [host, payload] in try await directory.requestConnection(to: host, payload: payload) }
+    }
+
     func testPollSendsWaitAndCursorOverTheLongPollSession() async throws {
         let cursor = try XCTUnwrap(ConnectionRequestCursor("00000000000000a1000000000000002a"))
         let next = "00000000000000a1000000000000002b"
@@ -187,5 +353,38 @@ final class ConnectionRequestTests: XCTestCase {
         } catch let error as AccountDiscovery.Failure {
             XCTAssertEqual(error, failure, file: file, line: line)
         }
+    }
+}
+
+/// One request whose ending a test can wait for within a limit.
+private final class Requesting: @unchecked Sendable {
+    private let lock = NSLock()
+    private var outcome: Result<ConnectionRequestReceipt, Error>?
+    private var task: Task<Void, Never>?
+
+    var ending: Result<ConnectionRequestReceipt, Error>? { lock.withLock { outcome } }
+
+    init(_ request: @escaping @Sendable () async throws -> ConnectionRequestReceipt) {
+        let task = Task { [lock] in
+            let result: Result<ConnectionRequestReceipt, Error>
+            do {
+                result = .success(try await request())
+            } catch {
+                result = .failure(error)
+            }
+            lock.withLock { self.outcome = result }
+        }
+        lock.withLock { self.task = task }
+    }
+
+    func cancel() {
+        lock.withLock { task }?.cancel()
+    }
+}
+
+private extension Result {
+    var failure: Failure? {
+        guard case .failure(let error) = self else { return nil }
+        return error
     }
 }

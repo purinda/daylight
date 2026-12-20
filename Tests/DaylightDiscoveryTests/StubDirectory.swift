@@ -10,6 +10,8 @@ final class StubDirectory: URLProtocol {
         var headers: [String: String] = [:]
         var body = Data()
         var failure: URLError.Code?
+        /// Answers only once this opens, as a directory that is slow to reply.
+        var hold: Hold?
 
         static func json(_ status: Int, _ object: Any, headers: [String: String] = [:]) -> Reply {
             let body = (try? JSONSerialization.data(withJSONObject: object)) ?? Data()
@@ -23,6 +25,43 @@ final class StubDirectory: URLProtocol {
 
         static func failure(_ code: URLError.Code) -> Reply {
             Reply(failure: code)
+        }
+
+        static func held(_ reply: Reply, until hold: Hold) -> Reply {
+            var reply = reply
+            reply.hold = hold
+            return reply
+        }
+    }
+
+    /// Keeps held replies back until the test opens it.
+    final class Hold: @unchecked Sendable {
+        private let lock = NSLock()
+        private var isOpen = false
+        private var pending: [() -> Void] = []
+        /// Runs on the loading thread as soon as a held reply has been
+        /// handed over in full.
+        fileprivate let answered: () -> Void
+
+        init(answered: @escaping () -> Void = {}) {
+            self.answered = answered
+        }
+
+        func open() {
+            let answers = lock.withLock {
+                isOpen = true
+                defer { pending.removeAll() }
+                return pending
+            }
+            answers.forEach { $0() }
+        }
+
+        fileprivate func whenOpen(_ answer: @escaping () -> Void) {
+            let now = lock.withLock {
+                if !isOpen { pending.append(answer) }
+                return isOpen
+            }
+            if now { answer() }
         }
     }
 
@@ -90,6 +129,22 @@ final class StubDirectory: URLProtocol {
         let received = Received(method: request.httpMethod ?? "GET", url: url,
                                 headers: request.allHTTPHeaderFields ?? [:], body: Self.body(of: request))
         guard let reply = route.answer(received) else { return }
+        guard let hold = reply.hold else { return answer(reply, for: url) }
+        // A held reply still answers on the loading thread, and only if
+        // loading has not stopped by then.
+        let loop = CFRunLoopGetCurrent()
+        let mode = RunLoop.current.currentMode ?? .default
+        hold.whenOpen { [weak self] in
+            CFRunLoopPerformBlock(loop, mode.rawValue as CFString) {
+                guard let self, !self.lock.withLock({ self.stopped }) else { return }
+                self.answer(reply, for: url)
+                hold.answered()
+            }
+            CFRunLoopWakeUp(loop)
+        }
+    }
+
+    private func answer(_ reply: Reply, for url: URL) {
         if let failure = reply.failure {
             return client?.urlProtocol(self, didFailWithError: URLError(failure)) ?? ()
         }
@@ -100,7 +155,12 @@ final class StubDirectory: URLProtocol {
         client?.urlProtocolDidFinishLoading(self)
     }
 
-    override func stopLoading() {}
+    private let lock = NSLock()
+    private var stopped = false
+
+    override func stopLoading() {
+        lock.withLock { stopped = true }
+    }
 
     private static func body(of request: URLRequest) -> Data {
         if let body = request.httpBody { return body }
@@ -128,12 +188,12 @@ final class Recorder<Value>: @unchecked Sendable {
     func append(_ value: Value) { lock.withLock { log.append(value) } }
 }
 
-func waitUntil(timeout: Duration = .seconds(3), file: StaticString = #filePath, line: UInt = #line,
-               _ condition: () -> Bool) async throws {
+func waitUntil(timeout: Duration = .seconds(3), _ message: String = "Condition not met in time",
+               file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async throws {
     let deadline = ContinuousClock.now + timeout
     while !condition() {
         guard ContinuousClock.now < deadline else {
-            XCTFail("Condition not met in time", file: file, line: line)
+            XCTFail(message, file: file, line: line)
             throw URLError(.timedOut)
         }
         try await Task.sleep(for: .milliseconds(1))

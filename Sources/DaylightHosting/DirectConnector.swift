@@ -8,7 +8,9 @@ import os
 /// relay never authenticates either Mac: the host verifies each request
 /// against its own pairing records, and the link authenticates both Macs.
 protocol DirectWakeRelay: Sendable {
-    /// Returns the id that withdraws the request.
+    /// Returns the id that withdraws the request. A delivery cancelled as the
+    /// relay takes the request either returns the id, for the caller to
+    /// withdraw, or withdraws the request itself.
     func deliver(_ request: Data, to host: UUID) async throws -> UUID
     /// Best effort. A host that already collected the request keeps it.
     func withdraw(_ id: UUID, from host: UUID) async

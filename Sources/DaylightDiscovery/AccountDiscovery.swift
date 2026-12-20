@@ -192,7 +192,9 @@ package final class AccountDiscovery: Sendable {
                 guard data.count < Self.maximumBytes else { throw Failure.responseTooLarge }
                 data.append(byte)
             }
-            try Task.checkCancellation()
+            // A receipt names a request the directory has queued, and only its
+            // id withdraws it, so a cancelled task still returns one.
+            if status != 202 { try Task.checkCancellation() }
             return data
         } catch let failure as Failure {
             throw failure

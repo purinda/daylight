@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// An opaque wake request for one listed host. The directory neither reads nor
 /// vouches for the payload: the host verifies it against its own pairing
@@ -47,6 +48,10 @@ extension AccountDiscovery {
     /// Queues `payload` for the host listed as `host` in this device's account.
     /// Retries are idempotent: until a request expires, the directory answers
     /// the same payload from the same device with the same id.
+    ///
+    /// A cancelled caller returns at once. A receipt that arrives as it is
+    /// cancelled is either returned, for the caller to withdraw, or withdrawn
+    /// here, so no request stays queued for a caller that has gone.
     package func requestConnection(to host: UUID, payload: Data) async throws -> ConnectionRequestReceipt {
         guard AccountHost.valid(id: host) else { throw Failure.invalidHost }
         guard Self.connectionPayloadSizes.contains(payload.count) else { throw Failure.invalidPayload }
@@ -56,8 +61,33 @@ extension AccountDiscovery {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
         request.httpBody = try encoder.encode(["request": payload.base64EncodedString()])
-        let data = try await retrying { try await self.exchange(request, expecting: 202) }
-        return try Self.decodeReceipt(data)
+        return try await retrying { try await self.queue(request, for: host) }
+    }
+
+    /// One attempt to queue a request. Cancelling the exchange would not
+    /// unsend a POST the directory may already have queued, and would lose
+    /// the id that withdraws it, so the exchange runs apart from its caller.
+    /// The caller stops waiting when it is cancelled. Its exchange finishes
+    /// within the session's timeouts and withdraws a receipt nobody took.
+    private func queue(_ request: URLRequest, for host: UUID) async throws -> ConnectionRequestReceipt {
+        try Task.checkCancellation()
+        let handoff = ReceiptHandoff()
+        Task { [self] in
+            let result: Result<ConnectionRequestReceipt, Error>
+            do {
+                result = .success(try Self.decodeReceipt(try await exchange(request, expecting: 202)))
+            } catch {
+                result = .failure(error)
+            }
+            if handoff.deliver(result), case .success(let receipt) = result {
+                try? await cancelConnectionRequest(receipt.id, to: host)
+            }
+        }
+        return try await withTaskCancellationHandler {
+            try await handoff.receipt()
+        } onCancel: {
+            handoff.abandon()
+        }
     }
 
     /// Withdraws a request this device sent. A host that already collected it
@@ -163,6 +193,75 @@ extension AccountDiscovery {
             requests.append(ConnectionRequest(id: id, payload: payload))
         }
         return ConnectionRequestBatch(requests: requests, cursor: cursor)
+    }
+}
+
+extension AccountDiscovery {
+    /// Gives one attempt's outcome to its caller or, if the caller is
+    /// cancelled first, to the withdrawal. One lock decides which, so a
+    /// receipt is either returned or withdrawn, never both and never neither.
+    final class ReceiptHandoff: Sendable {
+        private enum State {
+            /// No outcome yet. Holds the caller once it waits.
+            case pending(CheckedContinuation<ConnectionRequestReceipt, Error>?)
+            /// The outcome came before the caller waited. It is the caller's.
+            case ready(Result<ConnectionRequestReceipt, Error>)
+            /// The caller was cancelled first.
+            case abandoned
+            case settled
+        }
+        private let state = OSAllocatedUnfairLock(initialState: State.pending(nil))
+
+        /// The caller waits here once.
+        func receipt() async throws -> ConnectionRequestReceipt {
+            try await withCheckedThrowingContinuation { continuation in
+                let outcome: Result<ConnectionRequestReceipt, Error>? = state.withLock { state in
+                    switch state {
+                    case .pending:
+                        state = .pending(continuation)
+                        return nil
+                    case .ready(let outcome):
+                        state = .settled
+                        return outcome
+                    case .abandoned, .settled:
+                        return .failure(CancellationError())
+                    }
+                }
+                if let outcome { continuation.resume(with: outcome) }
+            }
+        }
+
+        func abandon() {
+            let waiting: CheckedContinuation<ConnectionRequestReceipt, Error>? = state.withLock { state in
+                guard case .pending(let waiting) = state else { return nil }
+                state = .abandoned
+                return waiting
+            }
+            waiting?.resume(throwing: CancellationError())
+        }
+
+        /// The exchange's outcome, delivered once. True if the caller had
+        /// already gone, so a receipt is for the exchange to withdraw.
+        func deliver(_ outcome: Result<ConnectionRequestReceipt, Error>) -> Bool {
+            let (abandoned, waiting): (Bool, CheckedContinuation<ConnectionRequestReceipt, Error>?) =
+                state.withLock { state in
+                    switch state {
+                    case .pending(nil):
+                        state = .ready(outcome)
+                        return (false, nil)
+                    case .pending(let waiting?):
+                        state = .settled
+                        return (false, waiting)
+                    case .abandoned:
+                        state = .settled
+                        return (true, nil)
+                    case .ready, .settled:
+                        return (false, nil)
+                    }
+                }
+            waiting?.resume(with: outcome)
+            return abandoned
+        }
     }
 }
 
