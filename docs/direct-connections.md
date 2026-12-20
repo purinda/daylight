@@ -208,9 +208,9 @@ crossed a real network or router.**
 | Case | Result |
 | --- | --- |
 | 1440p H.264, 35 Mb/s | 59.9–60.0 fps decoded, 41 Mb/s on the wire, first picture 0.46–0.50 s after Connect |
-| 4K HEVC, 60 Mb/s | 53–54 fps decoded (48 with builds running), 79–82 Mb/s on the wire, first picture 0.64–0.71 s |
+| 4K HEVC, 60 Mb/s | 53–54 fps decoded (48 with builds running), 79–82 Mb/s on the wire, first picture 0.64–0.72 s |
 | 1440p through the real coordinator | 59.9 fps, first picture 1.6 s including the signed UDP rendezvous |
-| 2% random loss each way, 1440p at 20 Mb/s | 60 fps; parity rebuilt 160–177 packets in 3 s with no keyframe request |
+| 2% random loss each way, 1440p at 20 Mb/s | 60 fps; parity rebuilt 156–177 packets in 3 s with no keyframe request |
 | 3 s of silence | Desktop kept; pictures resumed 1.1 s after the path returned, after one keyframe request |
 | Network lost | Client ended with a lost link after 5.2 s, the host after 11.5–11.7 s; a new connection then opened normally |
 | Network lost, client reconnects at once | Desktop and sharing back 0.54–0.58 s after the client noticed. The host held the old desktop until the new link arrived, then ended it and its sharing |
