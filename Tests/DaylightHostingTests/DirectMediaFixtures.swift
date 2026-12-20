@@ -569,6 +569,18 @@ final class DirectMediaTestControl: @unchecked Sendable {
 
     var messages: [DirectMediaControl] { state.withLock { $0 } }
 
+    var keyframeRequests: [DirectMediaControl] {
+        messages.filter { if case .keyframeRequest = $0 { true } else { false } }
+    }
+
+    var reports: [DirectReceiverReport] {
+        messages.compactMap { if case .report(let report) = $0 { report } else { nil } }
+    }
+
+    var bitrates: [Int] {
+        messages.compactMap { if case .bitrate(let kbps) = $0 { kbps } else { nil } }
+    }
+
     func connect(_ deliver: @escaping @Sendable (Data) -> Void) {
         self.deliver.withLock { $0 = deliver }
     }

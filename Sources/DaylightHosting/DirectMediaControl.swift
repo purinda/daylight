@@ -80,11 +80,12 @@ struct DirectReceiverReport: Equatable, Sendable {
 
     /// The newest envelope sequence received so far.
     var highestSequence: UInt32
-    /// Distinct media datagrams received, duplicates excluded.
+    /// Distinct media datagrams received, duplicates excluded. Cumulative and wrapping.
     var receivedDatagrams: UInt32
-    /// Bytes of those datagrams, envelopes included.
+    /// Bytes of those datagrams, envelopes included. Cumulative and wrapping.
     var receivedBytes: UInt32
-    /// How far the latest one-way delay sits above its recent minimum.
+    /// The standing queue: how far the least one-way delay since the
+    /// previous report sits above the least of the last ten seconds.
     var queueDelayMilliseconds: Int
     /// Time covered since the previous report.
     var intervalMilliseconds: Int

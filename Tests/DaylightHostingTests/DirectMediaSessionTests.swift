@@ -26,7 +26,7 @@ final class DirectMediaSessionTests: XCTestCase {
         // Frame 19 is the last before the gap. Far more than that proves recovery.
         try await eventually { session.decoder.accepted >= 45 }
         let sent = session.sender.statistics, received = session.receiver.statistics
-        guard case .keyframeRequest(let newest)? = session.toHost.messages.first else {
+        guard case .keyframeRequest(let newest)? = session.toHost.keyframeRequests.first else {
             return XCTFail("No keyframe request")
         }
         // The gap is noticed once a picture arrives beyond the reorder window.
@@ -58,7 +58,7 @@ final class DirectMediaSessionTests: XCTestCase {
         let first = try XCTUnwrap(session.decoder.offers.first)
         XCTAssertTrue(first.accepted)
         XCTAssertTrue(DirectMediaTestDecoder.isKeyframe(first.bytes, codec: .h264))
-        guard case .keyframeRequest(let newest)? = session.toHost.messages.first else {
+        guard case .keyframeRequest(let newest)? = session.toHost.keyframeRequests.first else {
             return XCTFail("No keyframe request")
         }
         XCTAssertGreaterThanOrEqual(newest ?? 0, 2)
@@ -232,6 +232,74 @@ final class DirectMediaSessionTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(failures.errors.map { $0 as? DirectMediaError }, [.malformed])
         XCTAssertEqual(receiver.statistics.invalid, 256)
+    }
+
+    // MARK: Bitrate
+
+    func testBitrateFollowsABottleneckWithinASecondAndRecoversGraduallyWhenItClears() async throws {
+        // Noise makes the encoder spend its whole target.
+        let source = try DirectMediaNoiseSource(width: 640, height: 360)
+        let (host, client) = DirectMediaTestLink.pair()
+        let configuration = DirectMediaConfiguration.test(width: 640, height: 360, fps: 30, start: 4_000)
+        let session = try DirectMediaTestSession(configuration, desktop: HostDesktop { _, _, _, _ in source },
+                                                 host: host, client: client)
+        defer { session.stop() }
+        var trace = [(milliseconds: Int, kbps: Int, queue: Int, loss: Int)]()
+        let opened = ContinuousClock.now
+        func sample(for duration: Duration) async throws {
+            let end = ContinuousClock.now + duration
+            while ContinuousClock.now < end {
+                let sent = session.sender.statistics
+                trace.append((Int((ContinuousClock.now - opened) / .milliseconds(1)), sent.bitrateKbps,
+                              sent.queueDelayMilliseconds, sent.lossPercent))
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        try await session.start()
+        try await eventually { session.decoder.accepted >= 10 }
+        try await sample(for: .milliseconds(1_500))
+        XCTAssertEqual(session.toClient.bitrates, [], "A clean path at the ceiling keeps it")
+        let clean = session.sender.statistics
+        XCTAssertGreaterThanOrEqual(clean.reports, 10)
+        XCTAssertEqual(clean.lossPercent, 0)
+
+        // 2 Mbps cannot carry the encoder's 4 Mbps and parity.
+        host.update { $0.bottleneckKbps = 2_000 }
+        let constrained = ContinuousClock.now
+        try await eventually(timeout: .seconds(2)) { !session.toClient.bitrates.isEmpty }
+        let reaction = Int((ContinuousClock.now - constrained) / .milliseconds(1))
+        try await sample(for: .milliseconds(1_000))
+        let settling = (host.counters, session.sender.statistics)
+        try await sample(for: .milliseconds(2_000))
+        let settled = (host.counters, session.sender.statistics)
+        let lost = Double(settled.0.dropped - settling.0.dropped) / Double(settled.0.submitted - settling.0.submitted)
+        let wireKbps = Double(settled.1.bytes - settling.1.bytes) * 8 / 2 / 1000
+        XCTAssertLessThan(reaction, 1_000, "The first cut comes within a second")
+        XCTAssertLessThanOrEqual(settled.1.bitrateKbps, 1_800)
+        XCTAssertGreaterThanOrEqual(settled.1.bitrateKbps, 1_000, "Never below the floor")
+        XCTAssertLessThan(lost, 0.03, "Once settled the path loses little")
+        let decodedBefore = session.decoder.accepted
+
+        host.update { $0.bottleneckKbps = nil }
+        let notices = session.toClient.bitrates.count
+        try await sample(for: .milliseconds(3_500))
+        let recovered = session.sender.statistics
+        let increases = Array(session.toClient.bitrates[(notices - 1)...])
+        print("Direct in-memory bottleneck (loopback, not a network): first cut after \(reaction) ms, " +
+              "settled at \(settled.1.bitrateKbps) kbps with \(Int(wireKbps)) kbps on the wire and " +
+              "\(String(format: "%.1f", lost * 100))% loss, \(recovered.bitrateKbps) kbps 3.5 s after it cleared. " +
+              "Trace of kbps/queue ms/loss %: " +
+              trace.filter { $0.milliseconds % 250 < 50 }.map { "\($0.kbps)/\($0.queue)/\($0.loss)" }
+                .joined(separator: " ") + " keyframes=\(recovered.keyframes) forced=\(recovered.forcedKeyframes)")
+        XCTAssertGreaterThan(recovered.bitrateKbps, settled.1.bitrateKbps)
+        XCTAssertLessThanOrEqual(trace.map(\.kbps).max() ?? .max, 4_000, "Never above the ceiling")
+        XCTAssertTrue(zip(increases.dropFirst(), increases).allSatisfy { Double($0) <= Double($1) * 1.03 },
+                      "Recovery is gradual: \(increases)")
+        XCTAssertGreaterThanOrEqual(session.decoder.accepted - decodedBefore, 60, "Pictures keep decoding")
+        XCTAssertEqual(recovered.rateChangeFailures, 0)
+        // The client hears of every target.
+        try await eventually { session.receiver.statistics.bitrateKbps == session.sender.statistics.bitrateKbps }
+        session.assertNoFailures()
     }
 
     // MARK: Loopback QUIC

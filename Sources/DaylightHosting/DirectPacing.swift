@@ -21,6 +21,8 @@ struct DirectPacer {
 
     /// Pace video at this multiple of its target bitrate. A keyframe several
     /// times the average picture size drains over a few frame intervals.
+    /// A path that has shown its capacity lowers the rate to that, so the
+    /// keyframe waits here rather than overflowing the path's buffer.
     static let headroom = 2.5
     private static let burstSeconds = 0.002
     private static let stackSeconds = 0.008
@@ -47,8 +49,10 @@ struct DirectPacer {
     /// Time to release the queued video at the current rate.
     var videoBacklogSeconds: Double { Double(queuedVideoBytes) / bytesPerSecond }
 
-    mutating func setRate(videoKbps: Int) {
-        bytesPerSecond = Double(max(1, videoKbps)) * 1000 / 8 * Self.headroom
+    /// The capacity is in wire kilobits per second, every datagram included.
+    mutating func setRate(videoKbps: Int, capacityKbps: Double? = nil) {
+        let kbps = min(Double(max(1, videoKbps)) * Self.headroom, capacityKbps.map { max(1, $0) } ?? .infinity)
+        bytesPerSecond = kbps * 1000 / 8
         burstBytes = max(Double(2 * datagramLength), bytesPerSecond * Self.burstSeconds)
         tokens = min(tokens, burstBytes)
         maximumInFlight = max(8, min(64, Int(bytesPerSecond * Self.stackSeconds) / datagramLength))

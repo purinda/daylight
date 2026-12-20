@@ -153,6 +153,54 @@ final class HostVideoEncoderTests: XCTestCase {
         encoder.stop()
     }
 
+    func testBitrateCanBeRetargetedWhileEncoding() throws {
+        let delivered = DispatchSemaphore(value: 0)
+        // Bytes by frame number. Rate control may drop a frame, which never arrives.
+        let sizes = OSAllocatedUnfairLock(initialState: [UInt64: Int]())
+        let encoder = try HostVideoEncoder(width: 640, height: 360, fps: 30, bitrateKbps: 4_000) { data, _, ticks in
+            sizes.withLock { $0[UInt64(ticks) / 3_000] = data.count }
+            delivered.signal()
+        }
+        defer { encoder.stop() }
+        // Noise makes the encoder spend its whole budget.
+        let noise = try DirectMediaNoiseSource(width: 640, height: 360)
+        func encode(_ frames: Range<UInt64>) throws {
+            for frame in frames {
+                while true {
+                    do {
+                        try encoder.encode(XCTUnwrap(noise.latestVideo()), frame: frame, forceKeyframe: false)
+                        break
+                    } catch HostVideoEncoder.Failure.backpressure {
+                        Thread.sleep(forTimeInterval: 0.01)
+                    }
+                }
+                _ = delivered.wait(timeout: .now() + 0.2)
+            }
+        }
+        func kbps(_ frames: Range<UInt64>) -> Int {
+            sizes.withLock { sizes in frames.reduce(0) { $0 + (sizes[$1] ?? 0) } } * 8 * 30 / frames.count / 1000
+        }
+        // A second for each rate to settle, then a second to measure.
+        try encode(0..<60)
+        try encoder.setBitrate(kbps: 1_000)
+        try encode(60..<120)
+        let before = kbps(30..<60), after = kbps(90..<120)
+        print("Encoder retargeted before=\(before) after=\(after) kbps")
+        XCTAssertGreaterThan(before, 2_500)
+        XCTAssertLessThan(after, 1_500)
+        XCTAssertGreaterThan(after, 300)
+
+        for invalid in [0, 500_001] {
+            XCTAssertThrowsError(try encoder.setBitrate(kbps: invalid)) {
+                XCTAssertEqual($0 as? HostVideoEncoder.Failure, .configuration)
+            }
+        }
+        encoder.stop()
+        XCTAssertThrowsError(try encoder.setBitrate(kbps: 2_000)) {
+            XCTAssertEqual($0 as? HostVideoEncoder.Failure, .stopped)
+        }
+    }
+
     func testRejectsInvalidSettingsAndFramesBeforeSubmitting() throws {
         XCTAssertThrowsError(try HostVideoEncoder.testPattern(width: 4097, height: 720))
         for (width, fps, bitrate) in [(641, 60, 5000), (640, 0, 5000), (640, 60, Int.max)] {

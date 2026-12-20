@@ -6,10 +6,11 @@ import os
 /// Receives one direct desktop's media datagrams: rebuilds pictures with
 /// the existing parity, hands them to the decoder in order and asks the host
 /// for a keyframe when loss or the decoder leaves no way forward. Audio, when
-/// the launch allows it, plays on an output opened by the first packet. One
-/// serial queue owns the receive loop, its state and the audio output. The
-/// owner's callbacks run on a separate delivery queue, so a slow decoder
-/// never stalls the link.
+/// the launch allows it, plays on an output opened by the first packet.
+/// Reports on what arrives let the host steer its bitrate. One serial queue
+/// owns the receive loop, its state and the audio output. The owner's
+/// callbacks run on a separate delivery queue, so a slow decoder never
+/// stalls the link.
 final class DirectMediaReceiver: @unchecked Sendable {
     struct Statistics: Equatable, Sendable {
         var datagrams = 0
@@ -31,6 +32,9 @@ final class DirectMediaReceiver: @unchecked Sendable {
         var droppedAudio = 0
         /// Times audio started or resumed after the output drained.
         var audioFills = 0
+        var reports = 0
+        /// The host's newest video target.
+        var bitrateKbps = 0
     }
 
     /// Repeat an unanswered keyframe request no sooner than this.
@@ -39,7 +43,8 @@ final class DirectMediaReceiver: @unchecked Sendable {
     static let startupGrace: UInt64 = 300_000_000
     static let firstMediaTimeout: UInt64 = 10_000_000_000
     static let mediaTimeout: UInt64 = 5_000_000_000
-    private static let checkInterval = DispatchTimeInterval.milliseconds(250)
+    /// Timeouts, keyframe repeats and reports to the host.
+    private static let checkInterval = DispatchTimeInterval.nanoseconds(Int(DirectMediaFeedback.reportInterval))
     private static let audioInterval = DispatchTimeInterval.milliseconds(DirectAudioPacket.duration)
     private static let invalidLimit = 256
 
@@ -70,6 +75,9 @@ final class DirectMediaReceiver: @unchecked Sendable {
     private var lastKeyframeRequest: UInt64?
     private var videoSinceRequest = 0
     private var consecutiveInvalid = 0
+    private var feedback: DirectMediaFeedback
+    private var evidence: DirectBitrateEvidence
+    private let adjustment = OSAllocatedUnfairLock(initialState: 0)
 
     /// `audio` opens the output when the launch allows audio. Without it,
     /// audio is checked and counted but not played.
@@ -83,6 +91,11 @@ final class DirectMediaReceiver: @unchecked Sendable {
         self.video = DirectVideoReceiver(codec: configuration.codec)
         self.audio = configuration.audio ? DirectAudioReceiver() : nil
         openAudio = configuration.audio ? audio : nil
+        let time = DispatchTime.now().uptimeNanoseconds
+        feedback = DirectMediaFeedback(at: time)
+        evidence = DirectBitrateEvidence(startKbps: configuration.startBitrateKbps,
+                                         maximumKbps: configuration.maximumBitrateKbps, at: time)
+        counters.withLock { $0.bitrateKbps = configuration.startBitrateKbps }
         queue.setSpecific(key: key, value: true)
         delivery = DirectMediaDelivery(codec: configuration.codec, decode: video, control: sendControl,
                                        failure: failed) { [weak self] frame in
@@ -101,15 +114,18 @@ final class DirectMediaReceiver: @unchecked Sendable {
         return value
     }
 
-    /// The change to suggest for the next automatic session, in percent of
-    /// the starting bitrate. Zero until the session has evidence either way.
-    var bitrateAdjustmentPercent: Int { 0 }
+    /// Signed percentage points to apply once to the next automatic
+    /// session's rate. Zero means hold. Readable after stop.
+    var bitrateAdjustmentPercent: Int { adjustment.withLock { $0 } }
 
     func start() {
         queue.async { [self] in
             guard phase == .idle else { return }
             phase = .running
             started = now
+            feedback = DirectMediaFeedback(at: started)
+            evidence = DirectBitrateEvidence(startKbps: configuration.startBitrateKbps,
+                                             maximumKbps: configuration.maximumBitrateKbps, at: started)
             receiveNext()
             let timer = DispatchSource.makeTimerSource(queue: queue)
             timer.schedule(deadline: .now() + Self.checkInterval, repeating: Self.checkInterval,
@@ -122,7 +138,11 @@ final class DirectMediaReceiver: @unchecked Sendable {
 
     func receiveControl(_ message: Data) {
         queue.async { [self] in
-            guard phase == .running, DirectMediaControl(wire: message) != nil else { return }
+            guard phase == .running, let control = DirectMediaControl(wire: message) else { return }
+            switch control {
+            case .bitrate(let kbps): hostRetargeted(kbps)
+            case .keyframeRequest, .report: break
+            }
         }
     }
 
@@ -176,6 +196,7 @@ final class DirectMediaReceiver: @unchecked Sendable {
 
     private func handle(_ data: Data, at time: UInt64) {
         guard let datagram = try? DirectMediaDatagram(data) else { return invalid() }
+        feedback.received(sequence: datagram.sequence, sent: datagram.sent, length: data.count, at: time)
         counters.withLock {
             $0.datagrams += 1
             $0.bytes += data.count
@@ -299,6 +320,30 @@ final class DirectMediaReceiver: @unchecked Sendable {
         if (video.needsKeyframe || decoderStopped), videoSinceRequest > 0, firstVideo != nil {
             requestKeyframe(at: time)
         }
+        report(at: time)
+    }
+
+    // MARK: Bitrate feedback
+
+    private func report(at time: UInt64) {
+        let active = feedback.active
+        let report = feedback.report(skippedPictures: video.skippedPictures, recoveredPackets: video.recoveredPackets,
+                                     concealedAudio: audio?.statistics.concealed ?? 0, at: time)
+        delivery.send(DirectMediaControl.report(report).wire)
+        counters.withLock { $0.reports += 1 }
+        evidence.update(active: active, at: time)
+        publishAdjustment()
+    }
+
+    private func hostRetargeted(_ kbps: Int) {
+        evidence.bitrate(kbps, at: now)
+        counters.withLock { $0.bitrateKbps = kbps }
+        publishAdjustment()
+    }
+
+    private func publishAdjustment() {
+        let percent = evidence.adjustment
+        adjustment.withLock { $0 = percent }
     }
 }
 

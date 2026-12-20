@@ -99,4 +99,19 @@ final class DirectMediaPacingTests: XCTestCase {
         pacer.completed()
         XCTAssertEqual(pacer.next(now: 300 * ms), .idle)
     }
+
+    func testAKnownCapacityLowersThePaceButNeverRaisesIt() {
+        var pacer = DirectPacer(videoKbps: 4_000)
+        XCTAssertEqual(pacer.bytesPerSecond, 4_000 * 125 * DirectPacer.headroom)
+        // A path that carried 6 Mbps paces below the default 10 Mbps.
+        pacer.setRate(videoKbps: 4_000, capacityKbps: 6_000)
+        XCTAssertEqual(pacer.bytesPerSecond, 6_000 * 125)
+        pacer.setRate(videoKbps: 4_000, capacityKbps: 20_000)
+        XCTAssertEqual(pacer.bytesPerSecond, 4_000 * 125 * DirectPacer.headroom)
+        for _ in 0..<100 { pacer.enqueue(Data(count: 1000), .video) }
+        pacer.setRate(videoKbps: 4_000, capacityKbps: 6_000)
+        let released = drain(&pacer, until: 100 * ms)
+        // 750 KB/s releases about 75 KB in 100 ms, plus the initial burst.
+        XCTAssertEqual(Double(released.reduce(0) { $0 + $1.size }), 75_000, accuracy: 4_000)
+    }
 }

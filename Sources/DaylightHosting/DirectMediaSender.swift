@@ -5,10 +5,11 @@ import os
 /// Streams one direct desktop over an authenticated datagram link: capture,
 /// hardware encoding, the existing GameStream packet and parity layouts and
 /// a paced datagram train. Stereo Opus goes ahead of video when the launch
-/// allows audio. The owner creates it after admission and keeps it for one
-/// launch. A serial media queue owns all mutable state and runs every
-/// callback. Reading a surface and submitting it to VideoToolbox can block,
-/// so one job at a time runs on a separate video worker.
+/// allows audio. The client's reports steer the video bitrate between a
+/// floor and the user's ceiling. The owner creates it after admission and
+/// keeps it for one launch. A serial media queue owns all mutable state and
+/// runs every callback. Reading a surface and submitting it to VideoToolbox
+/// can block, so one job at a time runs on a separate video worker.
 final class DirectMediaSender: @unchecked Sendable {
     struct Statistics: Equatable, Sendable {
         var pictures = 0
@@ -23,8 +24,19 @@ final class DirectMediaSender: @unchecked Sendable {
         var bytes = 0
         var sendErrors = 0
         var peakQueuedDatagrams = 0
+        /// The encoder's and pacer's current video target.
         var bitrateKbps = 0
+        var reports = 0
+        var bitrateChanges = 0
+        /// Changes the encoder refused. The pacer still followed them.
+        var rateChangeFailures = 0
+        /// From the newest report that measured them.
+        var lossPercent = 0
+        var queueDelayMilliseconds = 0
     }
+
+    /// Check for missing reports this often.
+    private static let feedbackInterval = DispatchTimeInterval.milliseconds(250)
 
     let configuration: DirectMediaConfiguration
     private let desktop: HostDesktop
@@ -46,6 +58,11 @@ final class DirectMediaSender: @unchecked Sendable {
     private let packetizer: DirectVideoSender
     private var pacer: DirectPacer
     private var keyframes = DirectKeyframePolicy()
+    /// Created once media runs, so silence counts only from then.
+    private var bitrate: DirectBitrateController?
+    private var log = DirectSendLog()
+    private var encodedBytes: UInt64 = 0
+    private var feedbackTimer: DispatchSourceTimer?
     private var videoTimer: DispatchSourceTimer?
     private var audioTimer: DispatchSourceTimer?
     private var pacingTimer: DispatchSourceTimer?
@@ -104,6 +121,7 @@ final class DirectMediaSender: @unchecked Sendable {
                 phase = .running
                 startVideoClock()
                 if audio != nil { startAudioClock() }
+                startFeedbackClock()
             }
         } catch {
             stop()
@@ -118,7 +136,8 @@ final class DirectMediaSender: @unchecked Sendable {
             }
             switch control {
             case .keyframeRequest(let newest): requestKeyframe(newestFrame: newest)
-            case .report, .bitrate: break
+            case .report(let report): receiveReport(report)
+            case .bitrate: break
             }
         }
     }
@@ -142,9 +161,10 @@ final class DirectMediaSender: @unchecked Sendable {
         phase = .stopped
         sendControl = nil
         failed = nil
-        for timer in [videoTimer, audioTimer, pacingTimer, keyframeTimer] { timer?.cancel() }
+        for timer in [videoTimer, audioTimer, pacingTimer, keyframeTimer, feedbackTimer] { timer?.cancel() }
         videoTimer = nil
         audioTimer = nil
+        feedbackTimer = nil
         audio = nil
         pacingTimer = nil
         keyframeTimer = nil
@@ -231,6 +251,7 @@ final class DirectMediaSender: @unchecked Sendable {
             return
         }
         if keyframe, let frame { keyframes.emitted(keyframe: frame) }
+        encodedBytes += UInt64(bytes.count)
         let queued = pacer.queuedDatagrams
         counters.withLock {
             $0.pictures += 1
@@ -265,6 +286,65 @@ final class DirectMediaSender: @unchecked Sendable {
         } catch {
             return fail(DirectMediaError.encoder)
         }
+        pump()
+    }
+
+    // MARK: Bitrate
+
+    private func startFeedbackClock() {
+        bitrate = DirectBitrateController(startKbps: configuration.startBitrateKbps,
+                                          maximumKbps: configuration.maximumBitrateKbps, at: now)
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + Self.feedbackInterval, repeating: Self.feedbackInterval,
+                       leeway: .milliseconds(10))
+        timer.setEventHandler { [weak self] in
+            guard let self, self.phase == .running else { return }
+            self.retarget(self.bitrate?.tick(at: self.now))
+        }
+        feedbackTimer = timer
+        timer.resume()
+    }
+
+    /// Reports that arrive before media runs have nothing to measure.
+    private func receiveReport(_ report: DirectReceiverReport) {
+        guard phase == .running, var bitrate else { return }
+        let sent = DirectSentTotals(throughHighest: log.released(through: report.highestSequence),
+                                    encoded: encodedBytes, released: log.released)
+        let changed = bitrate.receive(report, sent: sent, at: now)
+        self.bitrate = bitrate
+        pacer.setRate(videoKbps: bitrate.kbps, capacityKbps: bitrate.pacingKbps)
+        let loss = Int(((bitrate.latest?.loss ?? 0) * 100).rounded()), queue = bitrate.queueDelayMilliseconds
+        counters.withLock {
+            $0.reports += 1
+            $0.lossPercent = loss
+            $0.queueDelayMilliseconds = queue
+        }
+        retarget(changed)
+    }
+
+    /// The pacer follows a new target at once and the encoder from its next
+    /// picture. The client hears of it for its own evidence. Once the path
+    /// has shown its capacity, the pacer releases no faster than that.
+    private func retarget(_ kbps: Int?) {
+        guard let kbps, phase == .running else { return }
+        pacer.setRate(videoKbps: kbps, capacityKbps: bitrate?.pacingKbps)
+        if let encoder {
+            videoWorker.async { [weak self] in
+                do {
+                    try encoder.setBitrate(kbps: kbps)
+                } catch HostVideoEncoder.Failure.stopped {
+                    // The sender stopped meanwhile.
+                } catch {
+                    self?.counters.withLock { $0.rateChangeFailures += 1 }
+                }
+            }
+        }
+        counters.withLock {
+            $0.bitrateKbps = kbps
+            $0.bitrateChanges += 1
+        }
+        sendControl?(DirectMediaControl.bitrate(kbps: kbps).wire)
+        // A higher rate may release a datagram sooner than the timer planned.
         pump()
     }
 
@@ -309,8 +389,9 @@ final class DirectMediaSender: @unchecked Sendable {
             switch pacer.next(now: time) {
             case .send(var datagram, _):
                 DirectMediaDatagram.stamp(&datagram, sequence: sequence, sent: sent)
-                sequence &+= 1
                 let size = datagram.count
+                log.release(sequence, bytes: size)
+                sequence &+= 1
                 counters.withLock {
                     $0.datagrams += 1
                     $0.bytes += size

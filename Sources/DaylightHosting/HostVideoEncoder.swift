@@ -152,6 +152,18 @@ final class HostVideoEncoder: @unchecked Sendable {
         lastFrame = frame
     }
 
+    /// Retarget the average bitrate of pictures submitted from now on, while
+    /// the session runs. Accepts the same range as the initializer.
+    func setBitrate(kbps: Int) throws {
+        guard (1...500_000).contains(kbps) else { throw Failure.configuration }
+        submission.lock()
+        defer { submission.unlock() }
+        guard let session else { throw Failure.stopped }
+        let status = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate,
+                                          value: kbps * 1000 as CFNumber)
+        guard status == noErr else { throw Failure.videoToolbox(status) }
+    }
+
     /// Cancel queued pictures and wait for an active delivery before returning.
     /// A consumer may also stop the encoder directly from its own callback.
     func stop() {
