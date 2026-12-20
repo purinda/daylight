@@ -71,6 +71,31 @@ final class DirectPeerIdentityTests: XCTestCase {
         }
     }
 
+    func testCertificatesAloneCheckThePeerExactlyAsItsIdentityDoes() throws {
+        let server = try ClientCredentials.generate()
+        let device = try ClientCredentials.generate()
+        let other = try ClientCredentials.generate()
+        let serverDER = try ClientCredentials.certificateDER(server.certificate)
+        let deviceDER = try ClientCredentials.certificateDER(device.certificate)
+        let host = try DirectPeerIdentity(local: server, peerDER: deviceDER, role: .host)
+        let client = try DirectPeerIdentity(local: device, peerDER: serverDER, role: .client)
+        let otherClient = try DirectPeerIdentity(local: other, peerDER: serverDER, role: .client)
+        // No private key is involved on the checking side.
+        let verifier = try DirectPeerVerifier(localDER: serverDER, peerDER: deviceDER, role: .host)
+        XCTAssertEqual(verifier.pairID, host.pairID)
+        XCTAssertEqual(DirectPeerVerifier.pairID(host: serverDER, client: deviceDER), client.pairID)
+        try verifier.verify(payload, signature: client.sign(payload, for: .wake), for: .wake)
+
+        // Not the host's own signature, another purpose or another pairing.
+        XCTAssertThrowsError(try verifier.verify(payload, signature: host.sign(payload, for: .wake), for: .wake))
+        XCTAssertThrowsError(try verifier.verify(payload, signature: client.sign(payload, for: .claim), for: .wake))
+        XCTAssertThrowsError(try verifier.verify(payload, signature: otherClient.sign(payload, for: .wake),
+                                                 for: .wake))
+        for der in [Data(), Data(count: 8193), serverDER, Data(deviceDER.dropLast())] {
+            XCTAssertThrowsError(try DirectPeerVerifier(localDER: serverDER, peerDER: der, role: .host))
+        }
+    }
+
     func testRejectsSelfMalformedCertificatesAndMismatchedLocalKey() throws {
         let server = try ClientCredentials.generate()
         let device = try ClientCredentials.generate()

@@ -290,6 +290,18 @@ final class HostPairing {
         return try DirectPeerIdentity(local: record.credentials, peerDER: peer, role: .host)
     }
 
+    /// The paired device with connection access whose pairing `pairID`
+    /// names, and a check of its signatures. Finding it hashes certificates
+    /// only: no private key is loaded for a request that may be forged.
+    func directSigner(pairID: Data) throws -> (peer: Data, verifier: DirectPeerVerifier) {
+        let hostDER = try ClientCredentials.certificateDER(record.credentials.certificate)
+        guard let peer = record.trusted.first(where: { peer in
+            record.permissions[peer]?.connections == true
+                && DirectPeerVerifier.pairID(host: hostDER, client: peer) == pairID
+        }) else { throw Failure.denied }
+        return (peer, try DirectPeerVerifier(localDER: hostDER, peerDER: peer, role: .host))
+    }
+
     func revoke(_ der: Data) throws {
         if step?.client?.der == der || waiting?.client.der == der { clearPending() }
         guard record.remove(der) else { return }

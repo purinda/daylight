@@ -566,16 +566,15 @@ final class HostRuntime: @unchecked Sendable {
         return try queue.sync {
             guard let service, service.generation == generation, service.savedHosting != nil,
                   service.route.available else { throw CancellationError() }
-            let list = service.pairing.accessList
             // Directory membership never authenticates: only a saved pairing
-            // with connection access can sign an acceptable request.
-            let identities = list.certificates.compactMap { peer in
-                (try? service.pairing.directIdentity(for: peer)).map { (peer: peer, identity: $0) }
-            }
+            // with connection access can sign an acceptable request. Only the
+            // device the request names is checked, against its certificate.
+            guard let signer = try? service.pairing.directSigner(pairID: request.pairID)
+            else { throw DirectWakeRequest.Failure.unknownPeer }
             let now = Date()
-            let peer = try request.verify(host: service.pairing.id, now: now, identities: identities)
+            try request.verify(host: service.pairing.id, now: now, signer: signer.verifier)
             try wakes.admit(request, now: now)
-            return peer
+            return signer.peer
         }
     }
 

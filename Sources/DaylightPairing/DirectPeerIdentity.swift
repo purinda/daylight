@@ -30,66 +30,101 @@ package struct DirectPeerIdentity: Sendable {
         }
     }
 
-    // Both Security key references are immutable and kept inside this module.
-    private struct Keys: @unchecked Sendable {
-        let signing: SecKey
-        let verification: SecKey
+    // The signing key reference is immutable and kept inside this module.
+    private struct SigningKey: @unchecked Sendable {
+        let value: SecKey
     }
 
     package let role: Role
-    package let pairID: Data
-    private let keys: Keys
+    package var pairID: Data { verifier.pairID }
+    private let verifier: DirectPeerVerifier
+    private let signing: SigningKey
 
     package init(local: ClientCredentials, peerDER: Data, role: Role) throws {
         let localDER = try ClientCredentials.certificateDER(local.certificate)
+        let verifier = try DirectPeerVerifier(localDER: localDER, peerDER: peerDER, role: role)
         let identity = try local.identity()
         var privateKey: SecKey?
-        guard (1...8192).contains(peerDER.count), localDER != peerDER,
-              let certificate = SecCertificateCreateWithData(nil, peerDER as CFData),
-              SecCertificateCopyData(certificate) as Data == peerDER,
-              let verification = SecCertificateCopyKey(certificate),
-              SecKeyGetBlockSize(verification) == 256,
-              SecKeyIsAlgorithmSupported(verification, .verify, .rsaSignatureMessagePSSSHA256),
-              SecIdentityCopyPrivateKey(identity, &privateKey) == errSecSuccess,
+        guard SecIdentityCopyPrivateKey(identity, &privateKey) == errSecSuccess,
               let signing = privateKey, SecKeyGetBlockSize(signing) == 256,
               SecKeyIsAlgorithmSupported(signing, .sign, .rsaSignatureMessagePSSSHA256),
               let localPublic = SecKeyCopyPublicKey(signing),
               let localBytes = SecKeyCopyExternalRepresentation(localPublic, nil) as Data?,
-              let peerBytes = SecKeyCopyExternalRepresentation(verification, nil) as Data?,
+              let peerBytes = SecKeyCopyExternalRepresentation(verifier.key.value, nil) as Data?,
               localBytes != peerBytes else { throw SessionError.crypto }
 
         self.role = role
-        keys = Keys(signing: signing, verification: verification)
-        var pair = Data("Daylight/Direct/Pair/v1\0".utf8)
-        pair.append(contentsOf: SHA256.hash(data: role == .host ? localDER : peerDER))
-        pair.append(contentsOf: SHA256.hash(data: role == .host ? peerDER : localDER))
-        pairID = Data(SHA256.hash(data: pair))
+        self.verifier = verifier
+        self.signing = SigningKey(value: signing)
     }
 
     package func sign(_ payload: Data, for purpose: Purpose) throws -> Data {
-        let message = try message(payload, sender: role, purpose: purpose)
-        guard let signature = SecKeyCreateSignature(keys.signing, .rsaSignatureMessagePSSSHA256,
+        let message = try Self.message(payload, pairID: pairID, sender: role, purpose: purpose)
+        guard let signature = SecKeyCreateSignature(signing.value, .rsaSignatureMessagePSSSHA256,
                                                     message as CFData, nil) as Data?,
               signature.count == 256 else { throw SessionError.crypto }
         return signature
     }
 
     package func verify(_ payload: Data, signature: Data, for purpose: Purpose) throws {
-        let message = try message(payload, sender: role.peer, purpose: purpose)
-        guard signature.count == 256,
-              SecKeyVerifySignature(keys.verification, .rsaSignatureMessagePSSSHA256,
-                                    message as CFData, signature as CFData, nil)
-        else { throw SessionError.crypto }
+        try verifier.verify(payload, signature: signature, for: purpose)
     }
 
     /// Bind the fixed-size payload to this specific pair, direction, purpose
     /// and protocol. Never sign an arbitrary message with the pairing key.
-    private func message(_ payload: Data, sender: Role, purpose: Purpose) throws -> Data {
+    fileprivate static func message(_ payload: Data, pairID: Data, sender: Role,
+                                    purpose: Purpose) throws -> Data {
         guard payload.count == 64 else { throw SessionError.crypto }
         var data = Data(purpose.context.utf8)
         data.append(pairID)
         data.append(sender.rawValue)
         data.append(payload)
         return data
+    }
+}
+
+/// Checks one paired peer's signatures using only the two pairing
+/// certificates. It never needs the local private key, so a host can check
+/// a relayed request against the one device it names before loading a key.
+package struct DirectPeerVerifier: Sendable {
+    // The Security key reference is immutable and kept inside this module.
+    fileprivate struct Key: @unchecked Sendable {
+        let value: SecKey
+    }
+
+    package let pairID: Data
+    /// The local end's role. Signatures are checked as coming from the other.
+    private let role: DirectPeerIdentity.Role
+    fileprivate let key: Key
+
+    package init(localDER: Data, peerDER: Data, role: DirectPeerIdentity.Role) throws {
+        guard (1...8192).contains(peerDER.count), localDER != peerDER,
+              let certificate = SecCertificateCreateWithData(nil, peerDER as CFData),
+              SecCertificateCopyData(certificate) as Data == peerDER,
+              let verification = SecCertificateCopyKey(certificate),
+              SecKeyGetBlockSize(verification) == 256,
+              SecKeyIsAlgorithmSupported(verification, .verify, .rsaSignatureMessagePSSSHA256)
+        else { throw SessionError.crypto }
+        self.role = role
+        key = Key(value: verification)
+        pairID = role == .host ? Self.pairID(host: localDER, client: peerDER)
+            : Self.pairID(host: peerDER, client: localDER)
+    }
+
+    /// Identifies one host and client pairing from both certificates. It
+    /// reveals nothing a relay could use to sign or verify.
+    package static func pairID(host hostDER: Data, client clientDER: Data) -> Data {
+        var pair = Data("Daylight/Direct/Pair/v1\0".utf8)
+        pair.append(contentsOf: SHA256.hash(data: hostDER))
+        pair.append(contentsOf: SHA256.hash(data: clientDER))
+        return Data(SHA256.hash(data: pair))
+    }
+
+    package func verify(_ payload: Data, signature: Data, for purpose: DirectPeerIdentity.Purpose) throws {
+        let message = try DirectPeerIdentity.message(payload, pairID: pairID, sender: role.peer, purpose: purpose)
+        guard signature.count == 256,
+              SecKeyVerifySignature(key.value, .rsaSignatureMessagePSSSHA256,
+                                    message as CFData, signature as CFData, nil)
+        else { throw SessionError.crypto }
     }
 }

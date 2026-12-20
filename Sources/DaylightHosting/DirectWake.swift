@@ -68,14 +68,14 @@ struct DirectWakeRequest: Equatable, Sendable {
     }
 
     /// Accept only a fresh request for this host, signed by the paired client
-    /// whose identity has the same pair ID. Replays are refused separately.
-    func verify(host expected: UUID, now: Date, identities: [(peer: Data, identity: DirectPeerIdentity)]) throws -> Data {
+    /// its pair ID names, whose signatures `signer` checks. Replays are
+    /// refused separately.
+    func verify(host expected: UUID, now: Date, signer: DirectPeerVerifier) throws {
         guard host == expected else { throw Failure.otherHost }
         guard abs(issued.timeIntervalSince(now)) <= Self.window else { throw Failure.expired }
-        guard let match = identities.first(where: { $0.identity.pairID == pairID }) else { throw Failure.unknownPeer }
-        do { try match.identity.verify(body, signature: signature, for: .wake) }
+        guard signer.pairID == pairID else { throw Failure.unknownPeer }
+        do { try signer.verify(body, signature: signature, for: .wake) }
         catch { throw Failure.untrusted }
-        return match.peer
     }
 }
 

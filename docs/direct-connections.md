@@ -80,7 +80,9 @@ on an explicit unprivileged port at 127.0.0.1. It refuses redirects.
    only for waking. The request names the host and carries a timestamp and a
    random nonce. The account directory queues it for that host without
    reading it. The host verifies it against its own pairing records, so only
-   a paired device with connection access can make the host act. Requests
+   a paired device with connection access can make the host act. It checks
+   only the device the request names, using that device's certificate, and
+   loads no key of its own for a request it has not verified. Requests
    more than 60 seconds from the host's clock, replayed, meant for another
    host or from an unknown device are dropped without a reply. The host
    remembers each accepted nonce for its whole window, holding at most 16

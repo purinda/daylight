@@ -22,27 +22,28 @@ final class DirectWakeTests: XCTestCase {
     private let hostID = UUID()
     private let now = Date(timeIntervalSince1970: 1_800_000_000.123)
 
-    func testOnlyAFreshRequestSignedByThePairedClientIdentifiesIt() throws {
+    func testOnlyAFreshRequestSignedByTheClientItNamesIsAccepted() throws {
         let pair = try Pair()
         let other = try Pair()
-        let identities = [(peer: other.clientDER, identity: other.host), (peer: pair.clientDER, identity: pair.host)]
+        // The host checks the named client with both certificates alone.
+        let signer = try DirectPeerVerifier(localDER: pair.hostDER, peerDER: pair.clientDER, role: .host)
+        let stranger = try DirectPeerVerifier(localDER: other.hostDER, peerDER: other.clientDER, role: .host)
         let wire = try DirectWakeRequest.make(by: pair.client, for: hostID, at: now)
         XCTAssertEqual(wire.count, DirectWakeRequest.size)
         let request = try DirectWakeRequest(wire: wire)
         XCTAssertEqual(request.issuedMilliseconds, 1_800_000_000_123)
-        XCTAssertEqual(try request.verify(host: hostID, now: now.addingTimeInterval(59), identities: identities),
-                       pair.clientDER)
+        XCTAssertEqual(request.pairID, pair.host.pairID)
+        XCTAssertNoThrow(try request.verify(host: hostID, now: now.addingTimeInterval(59), signer: signer))
 
-        XCTAssertThrowsError(try request.verify(host: UUID(), now: now, identities: identities)) {
+        XCTAssertThrowsError(try request.verify(host: UUID(), now: now, signer: signer)) {
             XCTAssertEqual($0 as? DirectWakeRequest.Failure, .otherHost)
         }
         for skew in [-61.0, 61.0] {
-            XCTAssertThrowsError(try request.verify(host: hostID, now: now.addingTimeInterval(skew),
-                                                    identities: identities)) {
+            XCTAssertThrowsError(try request.verify(host: hostID, now: now.addingTimeInterval(skew), signer: signer)) {
                 XCTAssertEqual($0 as? DirectWakeRequest.Failure, .expired)
             }
         }
-        XCTAssertThrowsError(try request.verify(host: hostID, now: now, identities: [identities[0]])) {
+        XCTAssertThrowsError(try request.verify(host: hostID, now: now, signer: stranger)) {
             XCTAssertEqual($0 as? DirectWakeRequest.Failure, .unknownPeer)
         }
         // Every signed field is bound. Reserved bytes are refused when parsed.
@@ -50,10 +51,16 @@ final class DirectWakeTests: XCTestCase {
             var modified = wire
             modified[index] ^= 1
             let tampered = try DirectWakeRequest(wire: modified)
-            XCTAssertThrowsError(try tampered.verify(host: tampered.host, now: tampered.issued,
-                                                     identities: identities)) {
+            XCTAssertThrowsError(try tampered.verify(host: tampered.host, now: tampered.issued, signer: signer)) {
                 XCTAssertEqual($0 as? DirectWakeRequest.Failure, .untrusted)
             }
+        }
+        // Naming another device's pair does not borrow its trust.
+        var borrowed = wire
+        borrowed.replaceSubrange(4..<36, with: other.host.pairID)
+        let impostor = try DirectWakeRequest(wire: borrowed)
+        XCTAssertThrowsError(try impostor.verify(host: hostID, now: now, signer: stranger)) {
+            XCTAssertEqual($0 as? DirectWakeRequest.Failure, .untrusted)
         }
         // The host's own key cannot request a rendezvous with itself.
         XCTAssertThrowsError(try DirectWakeRequest.make(by: pair.host, for: hostID, at: now))
@@ -115,8 +122,8 @@ final class DirectWakeTests: XCTestCase {
         let pair = try Pair()
         let request = try DirectWakeRequest(wire: DirectWakeRequest.make(by: pair.client, for: hostID, at: now))
         let edge = request.issued.addingTimeInterval(DirectWakeRequest.window)
-        XCTAssertNoThrow(try request.verify(host: hostID, now: edge,
-                                            identities: [(peer: pair.clientDER, identity: pair.host)]))
+        let signer = try DirectPeerVerifier(localDER: pair.hostDER, peerDER: pair.clientDER, role: .host)
+        XCTAssertNoThrow(try request.verify(host: hostID, now: edge, signer: signer))
         var replay = DirectWakeReplay()
         try replay.admit(request, now: request.issued)
         XCTAssertThrowsError(try replay.admit(request, now: edge)) {
