@@ -58,6 +58,8 @@ The app is signed ad hoc and has not been notarized, so macOS may show a warning
 [SHA-256 checksum](https://github.com/purinda/daylight/releases/download/v1.3.0/Daylight-1.3.0-arm64.zip.sha256) ·
 [Build from source](#build-and-open) · [Test results](docs/roadmap.md#validation-results)
 
+[Direct connections and account discovery](docs/direct-connections.md) describes the development branch and its local tests.
+
 ## Build and open
 
 Use macOS 14 or newer, Xcode with Swift 5.10 or newer, CMake, Perl and Make.
