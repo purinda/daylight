@@ -4,17 +4,21 @@ import XCTest
 final class DirectVideoReceiverTests: XCTestCase {
     private let idr = Data([0, 0, 0, 1, 0x67, 0, 0, 0, 1, 0x68, 0, 0, 0, 1, 0x65])
     private let delta = Data([0, 0, 1, 0x41, 0x35])
+    /// Payload bytes in each full packet after the 32-byte video headers.
+    private let capacity = DirectMediaDatagram.videoStride - 32
+    private let stride = DirectMediaDatagram.videoStride
 
     func testTwoParityShardsRecoverBothMissingDataPacketsIncludingShortTail() throws {
         let sender = try DirectVideoSender(codec: .h264)
         let receiver = DirectVideoReceiver(codec: .h264)
-        let bytes = idr + Data(repeating: 0x5a, count: 1112 - idr.count + 17)
+        let bytes = idr + Data(repeating: 0x5a, count: capacity - 8 - idr.count + 17)
         let packets = try sender.packets(bytes, keyframe: true, ticks: 0x12345678)
-        XCTAssertEqual(packets.map(\.count), [1152, 49, 1152, 1152])
+        XCTAssertEqual(packets.map(\.count), [stride, 49, stride, stride])
         XCTAssertNil(try receiver.receive(packets[3]))
         XCTAssertNil(try receiver.receive(packets[3]))
         let picture = try XCTUnwrap(receiver.receive(packets[2]))
         XCTAssertEqual(picture.frame, 1)
+        XCTAssertEqual(receiver.recoveredPackets, 2)
         let wrongCodec = DirectVideoReceiver(codec: .hevc)
         XCTAssertNil(try wrongCodec.receive(packets[0]))
         XCTAssertThrowsError(try wrongCodec.receive(packets[1]))
@@ -28,7 +32,7 @@ final class DirectVideoReceiverTests: XCTestCase {
         let sender = try DirectVideoSender(codec: .hevc)
         let receiver = DirectVideoReceiver(codec: .hevc)
         let prefix = Data([0, 0, 1, 64, 1, 0, 0, 1, 66, 1, 0, 0, 1, 68, 1, 0, 0, 1, 38, 1])
-        let bytes = prefix + Data(repeating: 0x55, count: 212 * 1120)
+        let bytes = prefix + Data(repeating: 0x55, count: 212 * capacity)
         let packets = try sender.packets(bytes, keyframe: true, ticks: .max)
         // 213 data packets, balanced into blocks of 107 and 106.
         let second = packets.filter { $0[27] == 0x50 }
@@ -43,7 +47,7 @@ final class DirectVideoReceiverTests: XCTestCase {
     func testDataOnlyFallbackWithFullFirstBlockAndSingleByteTail() throws {
         let sender = try DirectVideoSender(codec: .h264)
         let receiver = DirectVideoReceiver(codec: .h264)
-        let bytes = idr + Data(repeating: 0x2a, count: 1023 * 1120 + 1 - 8 - idr.count)
+        let bytes = idr + Data(repeating: 0x2a, count: 1023 * capacity + 1 - 8 - idr.count)
         let packets = try sender.packets(bytes, keyframe: true, ticks: 7)
         XCTAssertEqual(packets.count, 1024)
         XCTAssertEqual(packets.last?.count, 33)
@@ -100,9 +104,12 @@ final class DirectVideoReceiverTests: XCTestCase {
         XCTAssertTrue(receiver.needsKeyframe)
         for packet in lost { XCTAssertNil(try receiver.receive(packet)) }
         for packet in first { XCTAssertNil(try receiver.receive(packet)) }
+        XCTAssertEqual(receiver.newest, 8)
         let fresh = try sender.packets(idr, keyframe: true, ticks: 9)
         XCTAssertEqual(try receiver.receive(fresh[0])?.frame, 9)
         XCTAssertFalse(receiver.needsKeyframe)
+        // Frames 2 to 8 were never delivered.
+        XCTAssertEqual(receiver.skippedPictures, 7)
         let next = try sender.packets(delta, keyframe: false, ticks: 10)
         XCTAssertEqual(try receiver.receive(next[0])?.frame, 10)
     }
@@ -110,7 +117,7 @@ final class DirectVideoReceiverTests: XCTestCase {
     func testRejectsInvalidRouteFlagsFrameHeaderAndLength() throws {
         let sender = try DirectVideoSender(codec: .h264)
         let packet = try sender.packets(idr, keyframe: true, ticks: 1)[0]
-        for invalid in [Data(), Data(packet.prefix(32)), packet + Data(count: 1152), Data(packet.dropLast())] {
+        for invalid in [Data(), Data(packet.prefix(32)), packet + Data(count: stride), Data(packet.dropLast())] {
             XCTAssertThrowsError(try DirectVideoReceiver(codec: .h264).receive(invalid))
         }
         for offset in [0, 1, 2, 8, 16, 17, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40] {

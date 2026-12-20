@@ -1,5 +1,4 @@
 #if DAYLIGHT_COORDINATOR_TESTS
-import CoreVideo
 import DaylightDiscovery
 import Network
 @testable import DaylightPairing
@@ -50,34 +49,20 @@ final class DirectVideoDeliveryTests: LoopbackTestCase {
         }
         defer { timeout.cancel(); sink.stop(); source.stop() }
 
+        // The continuous media pipeline over the session's own datagrams.
+        // Feedback goes straight across until the control stream carries it.
         let width = 3840, height = 2160
-        let codec = HostVideoCodec.hevc
-        let pattern = try HostVideoEncoder.testPattern(width: width, height: height)
-        typealias Encoded = (data: Data, keyframe: Bool, ticks: UInt32)
-        let output = OSAllocatedUnfairLock(initialState: Encoded?.none)
-        let encoder = try HostVideoEncoder(width: width, height: height, fps: 60, bitrateKbps: 60_000,
-                                           codec: codec) { data, key, ticks in
-            output.withLock { $0 = (data, key, ticks) }
-        }
-        let sender = try DirectVideoSender(codec: codec)
-        let receiver = DirectVideoReceiver(codec: codec)
-        let decoder = VideoDecoder()
-        defer { encoder.stop(); decoder.shutdown() }
-        for frame: UInt64 in 0...2 {
-            try encoder.encode(pattern, frame: frame, forceKeyframe: frame == 2)
-            try await fixture.wait { output.withLock { $0?.ticks == UInt32(frame * 1500) } }
-            let encoded = try XCTUnwrap(output.withLock { $0 })
-            async let next = receiver.nextPicture(over: sink.transport)
-            try await sender.send(encoded.data, keyframe: encoded.keyframe, ticks: encoded.ticks, over: source.transport)
-            let picture = try await next
-            XCTAssertEqual(picture.frame, UInt32(frame + 1))
-            XCTAssertEqual(picture.ticks, encoded.ticks)
-            XCTAssertEqual(picture.keyframe, frame != 1)
-            XCTAssertEqual(picture.bytes, encoded.data)
-            XCTAssertTrue(decoder.submit(picture.bytes, codec: codec.type))
-            try await fixture.wait { decoder.latest?.number == frame + 1 }
-            XCTAssertEqual(decoder.latest?.size, CGSize(width: width, height: height))
-        }
+        let configuration = DirectMediaConfiguration.test(width: width, height: height, codec: .hevc, start: 60_000)
+        let media = try DirectMediaTestSession(configuration, host: source.transport, client: sink.transport)
+        defer { media.stop() }
+        try await media.start()
+        try await fixture.wait { media.decoder.accepted >= 3 }
+        XCTAssertEqual(media.decoder.decoder.latest?.size, CGSize(width: width, height: height))
+        let first = try XCTUnwrap(media.decoder.offers.first)
+        XCTAssertTrue(first.accepted)
+        XCTAssertTrue(DirectMediaTestDecoder.isKeyframe(first.bytes, codec: .hevc))
+        media.stop()
+        media.assertNoFailures()
         XCTAssertNil(fixture.granted, "No remote capture or input can be granted by a transport test")
         model.stop()
         try await fixture.wait { source.connection.state == .cancelled }

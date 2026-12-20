@@ -1,0 +1,302 @@
+import CoreMedia
+import os
+import VideoToolbox
+import XCTest
+@testable import DaylightDesktop
+@testable import DaylightHosting
+
+/// The direct media sender and receiver end to end: hardware encoding, the
+/// paced datagram train, reassembly, parity and the Mac decoder. Sources are
+/// synthetic. The in-memory link loses, reorders and duplicates datagrams
+/// repeatably. Loopback QUIC figures describe this Mac, never a network.
+final class DirectMediaSessionTests: XCTestCase {
+    /// The packetizer's frame number for a video datagram.
+    static func frame(of datagram: DirectMediaDatagram) -> UInt32? {
+        guard datagram.channel == .video else { return nil }
+        return datagram.payload.withUnsafeBytes { DirectVideoSender.frame(of: $0) }
+    }
+
+    func testLostPicturesBringAKeyframeAndDecodingResumes() async throws {
+        var path = DirectMediaTestLink.Path()
+        path.drop = { DirectMediaSessionTests.frame(of: $0).map { (20...22).contains($0) } ?? false }
+        let (host, client) = DirectMediaTestLink.pair(toClient: path)
+        let session = try DirectMediaTestSession(.test(), host: host, client: client)
+        defer { session.stop() }
+        try await session.start()
+        // Frame 19 is the last before the gap. Far more than that proves recovery.
+        try await eventually { session.decoder.accepted >= 45 }
+        let sent = session.sender.statistics, received = session.receiver.statistics
+        guard case .keyframeRequest(let newest)? = session.toHost.messages.first else {
+            return XCTFail("No keyframe request")
+        }
+        // The gap is noticed once a picture arrives beyond the reorder window.
+        XCTAssertGreaterThanOrEqual(newest ?? 0, 23)
+        XCTAssertGreaterThanOrEqual(sent.forcedKeyframes, 1)
+        XCTAssertGreaterThanOrEqual(sent.keyframes, 2)
+        XCTAssertGreaterThanOrEqual(received.skippedPictures, 3)
+        XCTAssertGreaterThanOrEqual(received.keyframeRequests, 1)
+        XCTAssertEqual(received.refused, 0)
+        XCTAssertEqual(received.invalid, 0)
+        XCTAssertGreaterThanOrEqual(host.counters.dropped, 3)
+        // Only a keyframe can follow the gap, so the decoder accepts everything it is offered.
+        XCTAssertEqual(session.decoder.refused, 0)
+        session.assertNoFailures()
+    }
+
+    func testLostFirstKeyframeIsReplacedAfterTheStartupGrace() async throws {
+        var path = DirectMediaTestLink.Path()
+        path.drop = { DirectMediaSessionTests.frame(of: $0) == 1 }
+        let (host, client) = DirectMediaTestLink.pair(toClient: path)
+        let session = try DirectMediaTestSession(.test(), host: host, client: client)
+        defer { session.stop() }
+        let started = ContinuousClock.now
+        try await session.start()
+        try await eventually { session.decoder.accepted >= 1 }
+        let elapsed = ContinuousClock.now - started
+        XCTAssertGreaterThanOrEqual(elapsed, .milliseconds(300))
+        XCTAssertLessThan(elapsed, .seconds(2))
+        let first = try XCTUnwrap(session.decoder.offers.first)
+        XCTAssertTrue(first.accepted)
+        XCTAssertTrue(DirectMediaTestDecoder.isKeyframe(first.bytes, codec: .h264))
+        guard case .keyframeRequest(let newest)? = session.toHost.messages.first else {
+            return XCTFail("No keyframe request")
+        }
+        XCTAssertGreaterThanOrEqual(newest ?? 0, 2)
+        XCTAssertGreaterThanOrEqual(session.sender.statistics.forcedKeyframes, 1)
+        session.assertNoFailures()
+    }
+
+    func testDecoderRefusalDiscardsDependentPicturesUntilAKeyframe() async throws {
+        // Pictures already on their way when the decoder refuses one depend on it.
+        var path = DirectMediaTestLink.Path()
+        path.delay = .milliseconds(60)
+        let (host, client) = DirectMediaTestLink.pair(toClient: path)
+        let session = try DirectMediaTestSession(.test(), host: host, client: client)
+        defer { session.stop() }
+        try await session.start()
+        try await eventually { session.decoder.accepted >= 10 }
+        session.decoder.refuseNext.withLock { $0 = 1 }
+        try await eventually { session.decoder.refused == 1 }
+        let resumed = session.decoder.accepted + 20
+        try await eventually { session.decoder.accepted >= resumed }
+        let received = session.receiver.statistics
+        XCTAssertEqual(received.refused, 1)
+        XCTAssertGreaterThanOrEqual(received.discarded, 1)
+        XCTAssertGreaterThanOrEqual(session.sender.statistics.forcedKeyframes, 1)
+        // Dependent pictures never reach the decoder: a keyframe comes next.
+        let offers = session.decoder.offers
+        let refusal = try XCTUnwrap(offers.firstIndex { !$0.accepted })
+        let next = try XCTUnwrap(offers.dropFirst(refusal + 1).first)
+        XCTAssertTrue(next.accepted)
+        XCTAssertTrue(DirectMediaTestDecoder.isKeyframe(next.bytes, codec: .h264))
+        session.assertNoFailures()
+    }
+
+    func testMotionSurvivesRandomLossBurstsReorderingAndDuplicates() async throws {
+        var path = DirectMediaTestLink.Path()
+        path.loss = 0.01
+        path.burst = 0.002
+        path.reorder = 0.02
+        path.duplicate = 0.02
+        let (host, client) = DirectMediaTestLink.pair(toClient: path)
+        let source = try MotionFixture(width: 1280, height: 720)
+        let session = try DirectMediaTestSession(.test(), desktop: HostDesktop { _, _, _, _ in source },
+                                                 host: host, client: client)
+        defer { session.stop() }
+        try await session.start()
+        try await eventually { session.decoder.accepted >= 1 }
+        try await Task.sleep(for: .seconds(2))
+        let sent = session.sender.statistics, received = session.receiver.statistics, link = host.counters
+        print("Direct impaired 1280x720 sent=\(sent.datagrams) dropped=\(link.dropped) " +
+              "reordered=\(link.reordered) duplicated=\(link.duplicated) recovered=\(received.recoveredPackets) " +
+              "skippedPictures=\(received.skippedPictures) requests=\(received.keyframeRequests) " +
+              "forced=\(sent.forcedKeyframes) decoded=\(session.decoder.accepted)")
+        XCTAssertGreaterThan(link.dropped, 0)
+        XCTAssertGreaterThan(link.reordered, 0)
+        XCTAssertGreaterThan(link.duplicated, 0)
+        XCTAssertGreaterThan(received.recoveredPackets, 0)
+        XCTAssertEqual(received.invalid, 0)
+        XCTAssertEqual(session.decoder.refused, 0)
+        // Two seconds at 60 frames per second, less what the losses cost.
+        XCTAssertGreaterThanOrEqual(session.decoder.accepted, 60)
+        // Requests are limited to four a second.
+        XCTAssertLessThanOrEqual(sent.forcedKeyframes, 4 * 3)
+        session.assertNoFailures()
+    }
+
+    func testStopIsIdempotentAndNoCallbackFollowsIt() async throws {
+        let (host, client) = DirectMediaTestLink.pair()
+        let session = try DirectMediaTestSession(.test(), host: host, client: client)
+        try await session.start()
+        try await eventually { session.decoder.accepted >= 5 }
+        session.stop()
+        session.stop()
+        let offered = session.decoder.offered
+        let messages = session.toHost.messages.count + session.toClient.messages.count
+        let submitted = host.counters.submitted
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(session.decoder.offered, offered)
+        XCTAssertEqual(session.toHost.messages.count + session.toClient.messages.count, messages)
+        XCTAssertEqual(host.counters.submitted, submitted)
+        do {
+            try await session.sender.start()
+            XCTFail("A stopped sender started again")
+        } catch is CancellationError {}
+        session.receiver.start()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(session.decoder.offered, offered)
+        session.assertNoFailures()
+    }
+
+    func testStopFromInsideCallbacksReturnsAndSilencesTheEndpoint() async throws {
+        let (host, client) = DirectMediaTestLink.pair()
+        let decoded = OSAllocatedUnfairLock(initialState: 0)
+        let current = OSAllocatedUnfairLock<DirectMediaReceiver?>(initialState: nil)
+        let receiver = try DirectMediaReceiver(configuration: .test(), link: client, video: { _, _ in
+            decoded.withLock { $0 += 1 }
+            current.withLock { $0 }?.stop()
+            return true
+        }, sendControl: { _ in }, failed: { _ in XCTFail("The receiver failed") })
+        current.withLock { $0 = receiver }
+        defer { current.withLock { $0 = nil } }
+        let failures = OSAllocatedUnfairLock(initialState: 0)
+        let sender = OSAllocatedUnfairLock<DirectMediaSender?>(initialState: nil)
+        sender.withLock {
+            $0 = try? DirectMediaSender(configuration: .test(), desktop: .synthetic, link: host,
+                                        sendControl: { _ in }) { _ in
+                failures.withLock { $0 += 1 }
+                sender.withLock { $0 }?.stop()
+            }
+        }
+        defer { sender.withLock { $0 = nil } }
+        receiver.start()
+        try await XCTUnwrap(sender.withLock { $0 }).start()
+        try await eventually { decoded.withLock { $0 } == 1 }
+        // Closing the host's link makes every send fail. The failure stops the sender from inside.
+        host.close()
+        try await eventually { failures.withLock { $0 } == 1 }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(decoded.withLock { $0 }, 1)
+        XCTAssertEqual(failures.withLock { $0 }, 1)
+    }
+
+    func testCancellingOrStoppingStartReleasesTheSourceWithoutAFailure() async throws {
+        for cancel in [true, false] {
+            let source = DirectMediaStalledSource()
+            let (host, client) = DirectMediaTestLink.pair()
+            let session = try DirectMediaTestSession(.test(), desktop: HostDesktop { _, _, _, _ in source },
+                                                     host: host, client: client)
+            let start = Task { try await session.sender.start() }
+            try await eventually { source.starts == 1 }
+            if cancel { start.cancel() } else { session.sender.stop() }
+            do {
+                try await start.value
+                XCTFail("Start returned after \(cancel ? "cancellation" : "stop")")
+            } catch is CancellationError {}
+            XCTAssertGreaterThanOrEqual(source.stops, 1)
+            XCTAssertEqual(host.counters.submitted, 0)
+            session.stop()
+            session.assertNoFailures()
+        }
+    }
+
+    func testClosedLinksFailEachEndpointOnce() async throws {
+        let (host, client) = DirectMediaTestLink.pair()
+        let session = try DirectMediaTestSession(.test(), host: host, client: client)
+        defer { session.stop() }
+        try await session.start()
+        try await eventually { session.decoder.accepted >= 2 }
+        client.close()
+        try await eventually { !session.clientFailures.errors.isEmpty }
+        host.close()
+        try await eventually { !session.hostFailures.errors.isEmpty }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(session.clientFailures.errors.map { $0 as? DirectMediaError }, [.link])
+        XCTAssertEqual(session.hostFailures.errors.map { $0 as? DirectMediaError }, [.link])
+    }
+
+    func testPersistentlyMalformedDatagramsEndTheReceiver() async throws {
+        let (host, client) = DirectMediaTestLink.pair()
+        let failures = DirectMediaTestFailures()
+        let receiver = try DirectMediaReceiver(configuration: .test(), link: client, video: { _, _ in true },
+                                               sendControl: { _ in }, failed: failures.record)
+        defer { receiver.stop() }
+        receiver.start()
+        // A valid envelope around a payload that is not a video packet, and an unknown version.
+        let unusable = DirectMediaDatagram.unsent(.video, Data(repeating: 7, count: 40))
+        let unknown = Data(repeating: 9, count: 11)
+        for index in 0..<300 {
+            host.sendDatagram(index.isMultiple(of: 2) ? unusable : unknown) { _ in }
+        }
+        try await eventually { !failures.errors.isEmpty }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(failures.errors.map { $0 as? DirectMediaError }, [.malformed])
+        XCTAssertEqual(receiver.statistics.invalid, 256)
+    }
+
+    // MARK: Loopback QUIC
+
+    func testLoopbackQUICCarriesFullBitrateH264At1440pAnd4K() async throws {
+        for (width, height, bitrate) in Self.modes {
+            try await measureLoopback(.h264, width: width, height: height, bitrateKbps: bitrate)
+        }
+    }
+
+    func testLoopbackQUICCarriesFullBitrateHEVCAt1440pAnd4K() async throws {
+        try XCTSkipUnless(VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC), "No hardware HEVC decoder")
+        for (width, height, bitrate) in Self.modes {
+            try await measureLoopback(.hevc, width: width, height: height, bitrateKbps: bitrate)
+        }
+    }
+
+    /// The same picture sizes and bitrates as the LAN motion measurements.
+    private static let modes = [(2560, 1440, 35_000), (3840, 2160, 60_000)]
+
+    /// Noise makes the encoder use its whole bitrate, so the pacer, parity
+    /// and QUIC datagrams carry a busy desktop's load rather than a trickle.
+    private func measureLoopback(_ codec: HostVideoCodec, width: Int, height: Int, bitrateKbps: Int) async throws {
+        let extended = ProcessInfo.processInfo.environment["DAYLIGHT_HOST_VIDEO_LOAD_TEST"] == "1"
+        let peers = try DirectLoopbackPeers()
+        let (host, client) = try await peers.connect()
+        defer {
+            host.stop()
+            client.stop()
+        }
+        let source = try DirectMediaNoiseSource(width: width, height: height)
+        let configuration = DirectMediaConfiguration.test(width: width, height: height, codec: codec,
+                                                          start: bitrateKbps)
+        let session = try DirectMediaTestSession(configuration, desktop: HostDesktop { _, _, _, _ in source },
+                                                 host: host, client: client,
+                                                 decoder: DirectMediaTestDecoder(record: false))
+        defer { session.stop() }
+        let opened = ContinuousClock.now
+        try await session.start()
+        try await eventually(timeout: .seconds(5)) { session.decoder.decoder.latest != nil }
+        let firstPicture = (ContinuousClock.now - opened) / .milliseconds(1)
+        XCTAssertEqual(session.decoder.decoder.latest?.size, CGSize(width: width, height: height))
+        let begin = (time: ContinuousClock.now, decoded: session.decoder.accepted, sent: session.sender.statistics)
+        try await Task.sleep(for: extended ? .seconds(30) : .seconds(1))
+        let end = (time: ContinuousClock.now, decoded: session.decoder.accepted, sent: session.sender.statistics)
+        let received = session.receiver.statistics
+        let seconds = (end.time - begin.time) / .seconds(1)
+        let decoded = end.decoded - begin.decoded, encoded = end.sent.pictures - begin.sent.pictures
+        let mbps = Double(end.sent.bytes - begin.sent.bytes) * 8 / seconds / 1_000_000
+        print("Direct loopback QUIC \(codec) \(width)x\(height) target=\(bitrateKbps / 1000)Mbps " +
+              "fps=\(String(format: "%.1f", Double(decoded) / seconds)) " +
+              "encodedFps=\(String(format: "%.1f", Double(encoded) / seconds)) " +
+              "wireMbps=\(String(format: "%.1f", mbps)) firstPictureMS=\(String(format: "%.0f", firstPicture)) " +
+              "keyframes=\(end.sent.keyframes) forced=\(end.sent.forcedKeyframes) " +
+              "skippedTicks=\(end.sent.skippedTicks) peakQueued=\(end.sent.peakQueuedDatagrams) " +
+              "recovered=\(received.recoveredPackets) skippedPictures=\(received.skippedPictures) " +
+              "requests=\(received.keyframeRequests) discarded=\(received.discarded) " +
+              "sendErrors=\(end.sent.sendErrors)")
+        XCTAssertEqual(end.sent.sendErrors, 0)
+        XCTAssertEqual(received.invalid, 0)
+        XCTAssertEqual(received.refused, 0)
+        // Loopback loses nothing: every encoded picture decodes, give or take those in flight.
+        XCTAssertGreaterThanOrEqual(decoded, encoded - 3)
+        // A floor that only a stalled pipeline misses. The encoder sets the real rate.
+        XCTAssertGreaterThanOrEqual(Double(decoded) / seconds, 25)
+        session.assertNoFailures()
+    }
+}

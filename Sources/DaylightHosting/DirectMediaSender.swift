@@ -1,0 +1,326 @@
+import Foundation
+import Network
+import os
+
+/// Streams one direct desktop over an authenticated datagram link: capture,
+/// hardware encoding, the existing GameStream packet and parity layout and
+/// a paced datagram train. The owner creates it after admission and keeps
+/// it for one launch. A serial media queue owns all mutable state and runs
+/// every callback. Reading a surface and submitting it to VideoToolbox can
+/// block, so one job at a time runs on a separate video worker.
+final class DirectMediaSender: @unchecked Sendable {
+    struct Statistics: Equatable, Sendable {
+        var pictures = 0
+        var keyframes = 0
+        var keyframeRequests = 0
+        var forcedKeyframes = 0
+        /// Picture intervals skipped because the pacer still held video.
+        var skippedTicks = 0
+        var datagrams = 0
+        var bytes = 0
+        var sendErrors = 0
+        var peakQueuedDatagrams = 0
+        var bitrateKbps = 0
+    }
+
+    let configuration: DirectMediaConfiguration
+    private let desktop: HostDesktop
+    private let link: any DirectDatagramLink
+    private let queue = DispatchQueue(label: "app.daylight.direct.media.send", qos: .userInteractive)
+    private let videoWorker = DispatchQueue(label: "app.daylight.direct.media.video", qos: .userInteractive)
+    private let key = DispatchSpecificKey<Bool>()
+    private let epoch = DispatchTime.now().uptimeNanoseconds
+    private let counters = OSAllocatedUnfairLock(initialState: Statistics())
+
+    // Owned by the queue.
+    private enum Phase { case idle, starting, running, stopped }
+    private var phase = Phase.idle
+    private var sendControl: (@Sendable (Data) -> Void)?
+    private var failed: (@Sendable (Error) -> Void)?
+    private var source: HostMediaSource?
+    private var encoder: HostVideoEncoder?
+    private let packetizer: DirectVideoSender
+    private var pacer: DirectPacer
+    private var keyframes = DirectKeyframePolicy()
+    private var videoTimer: DispatchSourceTimer?
+    private var pacingTimer: DispatchSourceTimer?
+    private var pacingDeadline: UInt64?
+    private var keyframeTimer: DispatchSourceTimer?
+    private var lastVideoTick: UInt64?
+    private var preparingVideo = false
+    private var forceKeyframe = true
+    private var sequence: UInt32 = 0
+    private var consecutiveSendErrors = 0
+
+    init(configuration: DirectMediaConfiguration, desktop: HostDesktop, link: any DirectDatagramLink,
+         sendControl: @escaping @Sendable (Data) -> Void, failed: @escaping @Sendable (Error) -> Void) throws {
+        guard link.maximumDatagramLength >= DirectMediaDatagram.headerSize + DirectMediaDatagram.videoStride
+        else { throw DirectError.unavailable }
+        self.configuration = configuration
+        self.desktop = desktop
+        self.link = link
+        self.sendControl = sendControl
+        self.failed = failed
+        packetizer = try DirectVideoSender(codec: configuration.codec)
+        pacer = DirectPacer(videoKbps: configuration.startBitrateKbps, datagramLength: link.maximumDatagramLength)
+        counters.withLock { $0.bitrateKbps = configuration.startBitrateKbps }
+        queue.setSpecific(key: key, value: true)
+        // The first submitted picture is a keyframe.
+        encoder = try HostVideoEncoder(width: configuration.width, height: configuration.height,
+                                       fps: configuration.fps, bitrateKbps: configuration.startBitrateKbps,
+                                       codec: configuration.codec) { [weak self] bytes, keyframe, ticks in
+            self?.queue.async { self?.send(bytes, keyframe: keyframe, ticks: ticks) }
+        }
+    }
+
+    deinit { stop() }
+
+    var statistics: Statistics { counters.withLock { $0 } }
+
+    /// Open the desktop source and start streaming once it runs. Throws
+    /// CancellationError if stopped first. Call once.
+    func start() async throws {
+        let source: HostMediaSource = try await perform { [self] in
+            guard phase == .idle else { throw phase == .stopped ? CancellationError() : DirectError.unavailable }
+            phase = .starting
+            let opened = try desktop.open(configuration.width, configuration.height, configuration.fps) {
+                [weak self] in self?.queue.async { self?.fail(DirectMediaError.capture) }
+            }
+            self.source = opened
+            return opened
+        }
+        do {
+            try await withTaskCancellationHandler {
+                try await source.start()
+            } onCancel: { [weak self] in self?.stop() }
+            try await perform { [self] in
+                guard phase == .starting else { throw CancellationError() }
+                phase = .running
+                startVideoClock()
+            }
+        } catch {
+            stop()
+            throw error
+        }
+    }
+
+    func receiveControl(_ message: Data) {
+        queue.async { [self] in
+            guard phase == .starting || phase == .running, let control = DirectMediaControl(wire: message) else {
+                return
+            }
+            switch control {
+            case .keyframeRequest(let newest): requestKeyframe(newestFrame: newest)
+            case .report, .bitrate: break
+            }
+        }
+    }
+
+    /// Idempotent. Releases capture, the encoder and queued datagrams. No
+    /// callback runs after this returns. Safe to call from a callback.
+    func stop() {
+        if DispatchQueue.getSpecific(key: key) == nil { queue.sync(execute: teardown) } else { teardown() }
+    }
+
+    private func perform<T>(_ body: @escaping () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { continuation.resume(with: Result(catching: body)) }
+        }
+    }
+
+    private var now: UInt64 { DispatchTime.now().uptimeNanoseconds }
+
+    private func teardown() {
+        guard phase != .stopped else { return }
+        phase = .stopped
+        sendControl = nil
+        failed = nil
+        for timer in [videoTimer, pacingTimer, keyframeTimer] { timer?.cancel() }
+        videoTimer = nil
+        pacingTimer = nil
+        keyframeTimer = nil
+        source?.stop()
+        source = nil
+        // Waits for a delivery in progress, which only queues work here.
+        encoder?.stop()
+        encoder = nil
+        pacer.removeQueued()
+    }
+
+    private func fail(_ error: Error) {
+        guard phase != .stopped else { return }
+        let failed = self.failed
+        teardown()
+        failed?(error)
+    }
+
+    // MARK: Video
+
+    private func startVideoClock() {
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now(), repeating: .nanoseconds(1_000_000_000 / configuration.fps),
+                       leeway: .microseconds(500))
+        timer.setEventHandler { [weak self] in self?.tick() }
+        videoTimer = timer
+        timer.resume()
+    }
+
+    private func tick() {
+        guard phase == .running, let videoTimer else { return }
+        // Count every elapsed interval, including coalesced timer firings.
+        lastVideoTick = lastVideoTick.map { $0 + UInt64(max(1, videoTimer.data)) } ?? 0
+        prepareLatestVideo()
+    }
+
+    /// Keep one job in progress. While busy, replace only the requested
+    /// tick so the next job fetches the newest available surface.
+    private func prepareLatestVideo() {
+        guard phase == .running, !preparingVideo, let tick = lastVideoTick, let source, let encoder,
+              source.hasVideo else { return }
+        // Never let video wait in the pacer for more than one picture interval.
+        guard pacer.videoBacklogSeconds <= 1 / Double(configuration.fps) else {
+            counters.withLock { $0.skippedTicks += 1 }
+            return
+        }
+        preparingVideo = true
+        let force = forceKeyframe
+        forceKeyframe = false
+        videoWorker.async { [weak self] in
+            let submitted: Bool
+            do {
+                if let buffer = source.latestVideo() {
+                    try encoder.encode(buffer, frame: tick, forceKeyframe: force)
+                    submitted = true
+                } else { submitted = false }
+            } catch HostVideoEncoder.Failure.backpressure {
+                submitted = false
+            } catch {
+                self?.queue.async { self?.fail(DirectMediaError.encoder) }
+                return
+            }
+            self?.queue.async {
+                guard let self, self.encoder === encoder else { return }
+                self.preparingVideo = false
+                if force && !submitted { self.forceKeyframe = true }
+                if self.lastVideoTick != tick { self.prepareLatestVideo() }
+            }
+        }
+    }
+
+    private func send(_ bytes: Data, keyframe: Bool, ticks: UInt32) {
+        guard phase == .running else { return }
+        var frame: UInt32?
+        do {
+            try packetizer.packetize(bytes, keyframe: keyframe, ticks: ticks) { packet in
+                if frame == nil { frame = DirectVideoSender.frame(of: packet) }
+                pacer.enqueue(DirectMediaDatagram.unsent(.video, packet), .video)
+                return true
+            }
+        } catch {
+            // The packetizer requires a keyframe after any failure.
+            forceKeyframe = true
+            return
+        }
+        if keyframe, let frame { keyframes.emitted(keyframe: frame) }
+        let queued = pacer.queuedDatagrams
+        counters.withLock {
+            $0.pictures += 1
+            if keyframe { $0.keyframes += 1 }
+            $0.peakQueuedDatagrams = max($0.peakQueuedDatagrams, queued)
+        }
+        pump()
+    }
+
+    private func requestKeyframe(newestFrame: UInt32?) {
+        counters.withLock { $0.keyframeRequests += 1 }
+        switch keyframes.request(newestFrame: newestFrame, now: now) {
+        case .force: forceNextPicture()
+        case .ignore: break
+        case .wait(let until): scheduleKeyframe(at: until)
+        }
+    }
+
+    private func forceNextPicture() {
+        forceKeyframe = true
+        counters.withLock { $0.forcedKeyframes += 1 }
+    }
+
+    private func scheduleKeyframe(at deadline: UInt64) {
+        if keyframeTimer == nil {
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.setEventHandler { [weak self] in
+                guard let self, self.phase == .running, self.keyframes.fire(now: self.now) else { return }
+                self.forceNextPicture()
+            }
+            timer.resume()
+            keyframeTimer = timer
+        }
+        keyframeTimer?.schedule(deadline: DispatchTime(uptimeNanoseconds: deadline), leeway: .milliseconds(1))
+    }
+
+    // MARK: Pacing
+
+    /// Release whatever the pacer allows now, then wait for a completion or
+    /// the time at which the next datagram may leave.
+    private func pump() {
+        guard phase == .running else { return }
+        let time = now
+        let sent = UInt32(truncatingIfNeeded: (time - epoch) / 1000)
+        while true {
+            switch pacer.next(now: time) {
+            case .send(var datagram, _):
+                DirectMediaDatagram.stamp(&datagram, sequence: sequence, sent: sent)
+                sequence &+= 1
+                let size = datagram.count
+                counters.withLock {
+                    $0.datagrams += 1
+                    $0.bytes += size
+                }
+                link.sendDatagram(datagram) { [weak self] error in
+                    self?.queue.async { self?.completed(error) }
+                }
+            case .blocked, .idle:
+                return
+            case .wait(let until):
+                return schedulePacing(at: until)
+            }
+        }
+    }
+
+    private func schedulePacing(at deadline: UInt64) {
+        if let pacingDeadline, pacingDeadline <= deadline { return }
+        pacingDeadline = deadline
+        if pacingTimer == nil {
+            let timer = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
+            timer.setEventHandler { [weak self] in
+                self?.pacingDeadline = nil
+                self?.pump()
+            }
+            timer.resume()
+            pacingTimer = timer
+        }
+        pacingTimer?.schedule(deadline: DispatchTime(uptimeNanoseconds: deadline), leeway: .microseconds(50))
+    }
+
+    private func completed(_ error: NWError?) {
+        guard phase == .running else { return }
+        pacer.completed()
+        if let error {
+            counters.withLock { $0.sendErrors += 1 }
+            consecutiveSendErrors += 1
+            // A cancelled flow never recovers. Persistent refusals mean the same.
+            if error == .posix(.ECANCELED) || consecutiveSendErrors >= 64 { return fail(DirectMediaError.link) }
+        } else {
+            consecutiveSendErrors = 0
+        }
+        pump()
+    }
+}
+
+extension DirectMediaSender: DirectHostMedia {
+    /// The pipeline a direct host session starts once its client plays.
+    static let make: DirectHostMediaFactory = { configuration, desktop, transport, sendControl, failed in
+        try DirectMediaSender(configuration: configuration, desktop: desktop, link: transport,
+                              sendControl: sendControl, failed: failed)
+    }
+}

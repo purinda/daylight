@@ -2,7 +2,7 @@ import CDaylightHost
 import Foundation
 
 /// One serial receiver per authenticated QUIC video stream. Wire layout is
-/// defined by daylight-host/src/video.rs. Every datagram contains one shard.
+/// defined by daylight-host/src/video.rs. Every packet contains one shard.
 final class DirectVideoReceiver {
     struct Picture: Sendable {
         let bytes: Data
@@ -12,22 +12,30 @@ final class DirectVideoReceiver {
     }
 
     private let codec: HostVideoCodec
-    init(codec: HostVideoCodec) { self.codec = codec }
+    private let width: Int
 
-    private static let width = DirectTransport.maximumDatagramSize
+    /// The stride must match the sender's: the whole RTP packet, header included.
+    init(codec: HostVideoCodec, stride: Int = DirectMediaDatagram.videoStride) {
+        self.codec = codec
+        width = stride
+    }
+
     private static let header = 32
-    private static let capacity = width - header
     private static let window: UInt32 = 3
 
     // At most four blocks of 1023 unprotected (or 255 protected) shards
     // per frame. Modular differences also handle wrapping frame counters.
     private var pending = [UInt32: Frame]()
-    private var newest: UInt32?
+    private(set) var newest: UInt32?
     private var delivered: UInt32?
     private(set) var needsKeyframe = true
+    /// Data packets rebuilt from parity.
+    private(set) var recoveredPackets = 0
+    /// Pictures between two delivered ones that were never delivered.
+    private(set) var skippedPictures = 0
 
     func receive(_ packet: Data) throws -> Picture? {
-        let route = try packet.withUnsafeBytes { try Route($0) }
+        let route = try packet.withUnsafeBytes { try Route($0, width: width) }
         let id = route.frame
         if let delivered, Int32(bitPattern: id &- delivered) <= 0 { return takeReady() }
         if let newest, Int32(bitPattern: id &- newest) <= 0 {
@@ -38,9 +46,9 @@ final class DirectVideoReceiver {
             if let delivered, id &- delivered > Self.window { needsKeyframe = true }
         }
 
-        let frame = pending[id] ?? Frame(route)
+        let frame = pending[id] ?? Frame(route, width: width)
         do {
-            try frame.insert(packet, route, codec: codec)
+            recoveredPackets += try frame.insert(packet, route, codec: codec)
             pending[id] = frame
             if let picture = frame.picture, picture.keyframe { return deliver(picture) }
             return takeReady()
@@ -57,6 +65,7 @@ final class DirectVideoReceiver {
     }
 
     private func deliver(_ picture: Picture) -> Picture {
+        if let delivered { skippedPictures += Int(picture.frame &- delivered &- 1) }
         delivered = picture.frame
         needsKeyframe = false
         pending = pending.filter { Int32(bitPattern: $0.key &- picture.frame) > 0 }
@@ -68,7 +77,7 @@ final class DirectVideoReceiver {
         let blocks, index, data, parity, shard: Int
         let base: UInt16
 
-        init(_ bytes: UnsafeRawBufferPointer) throws {
+        init(_ bytes: UnsafeRawBufferPointer, width: Int) throws {
             guard (header + 1 ... width).contains(bytes.count), bytes[0] == 0x90, bytes[1] == 96,
                   bytes.loadUnaligned(fromByteOffset: 8, as: UInt64.self) == 0, bytes[27] & 15 == 0
             else { throw DirectError.invalidResponse }
@@ -101,72 +110,82 @@ final class DirectVideoReceiver {
 
     private final class Block {
         let route: Route
+        let width: Int
         var bytes: Data
         var missing: [UInt8]
         var received = 0
         var lastLength: Int?
         var complete: Bool { received == route.data }
 
-        init(_ route: Route) {
+        init(_ route: Route, width: Int) {
             self.route = route
+            self.width = width
             let count = route.data + route.parity
             bytes = Data(count: count * width)
             missing = [UInt8](repeating: 1, count: count)
         }
 
-        func insert(_ packet: Data, _ r: Route) throws {
+        /// Returns the number of data packets rebuilt from parity.
+        func insert(_ packet: Data, _ r: Route) throws -> Int {
             guard route.data == r.data, route.parity == r.parity, route.base == r.base
             else { throw DirectError.invalidResponse }
-            if complete { return }
+            if complete { return 0 }
             let offset = r.shard * width
             let range = offset ..< offset + packet.count
             if missing[r.shard] == 0 {
                 guard (r.shard != r.data - 1 || lastLength == packet.count), bytes[range].elementsEqual(packet)
                 else { throw DirectError.invalidResponse }
-                return
+                return 0
             }
             bytes.replaceSubrange(range, with: packet)
             missing[r.shard] = 0
             received += 1
             if r.shard == r.data - 1 { lastLength = packet.count }
-            guard complete, missing.prefix(r.data).contains(1) else { return }
+            guard complete, missing.prefix(r.data).contains(1) else { return 0 }
 
             let recovered = bytes.withUnsafeMutableBytes { buffer in
                 dl_fec_reconstruct(buffer.bindMemory(to: UInt8.self).baseAddress, buffer.count,
                                    UInt32(r.data), UInt32(r.parity), UInt32(width), missing, missing.count)
             }
             guard recovered else { throw DirectError.invalidResponse }
+            let width = width
             try bytes.withUnsafeBytes { buffer in
                 for i in 0 ..< r.data where missing[i] == 1 {
                     try r.validate(UnsafeRawBufferPointer(rebasing: buffer[(i * width)...]), at: i)
                 }
             }
+            return missing.prefix(r.data).filter { $0 == 1 }.count
         }
     }
 
     private final class Frame {
         let first: Route
+        let width: Int
         var blocks: [Block?]
         var picture: Picture?
 
-        init(_ route: Route) {
+        init(_ route: Route, width: Int) {
             first = route
+            self.width = width
             blocks = Array(repeating: nil, count: route.blocks)
         }
 
-        func insert(_ packet: Data, _ r: Route, codec: HostVideoCodec) throws {
+        /// Returns the number of data packets rebuilt from parity.
+        func insert(_ packet: Data, _ r: Route, codec: HostVideoCodec) throws -> Int {
             guard r.ticks == first.ticks, r.blocks == first.blocks, (r.parity == 0) == (first.parity == 0)
             else { throw DirectError.invalidResponse }
-            if picture != nil { return }
-            let block = blocks[r.index] ?? Block(r)
-            try block.insert(packet, r)
+            if picture != nil { return 0 }
+            let block = blocks[r.index] ?? Block(r, width: width)
+            let recovered = try block.insert(packet, r)
             blocks[r.index] = block
-            guard blocks.allSatisfy({ $0?.complete == true }) else { return }
+            guard blocks.allSatisfy({ $0?.complete == true }) else { return recovered }
             picture = try assemble(blocks.compactMap { $0 }, codec: codec)
             blocks.removeAll()
+            return recovered
         }
 
         private func assemble(_ ordered: [Block], codec: HostVideoCodec) throws -> Picture {
+            let capacity = width - header
             let count = ordered.reduce(0) { $0 + $1.route.data }
             let protected = first.parity > 0
             let limit = protected ? 212 : 1023

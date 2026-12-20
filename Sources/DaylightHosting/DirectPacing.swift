@@ -1,0 +1,128 @@
+import Foundation
+
+/// Releases queued media datagrams no faster than a token bucket allows, so
+/// a keyframe reaches the QUIC stack as a paced train instead of one burst.
+/// Audio goes first and never waits for tokens, although it spends them.
+/// A bounded number of datagrams can await the stack's completion at once.
+/// The owner's serial queue makes every call and supplies the clock.
+struct DirectPacer {
+    enum Priority: Sendable {
+        case audio, video
+    }
+
+    enum Decision: Equatable {
+        case send(Data, Priority)
+        /// The stack holds the maximum number of datagrams. Wait for a completion.
+        case blocked
+        /// Tokens are exhausted. Try again at this uptime in nanoseconds.
+        case wait(until: UInt64)
+        case idle
+    }
+
+    /// Pace video at this multiple of its target bitrate. A keyframe several
+    /// times the average picture size drains over a few frame intervals.
+    static let headroom = 2.5
+    private static let burstSeconds = 0.002
+    private static let stackSeconds = 0.008
+
+    private(set) var bytesPerSecond: Double = 0
+    private(set) var burstBytes: Double = 0
+    private(set) var maximumInFlight = 0
+    private(set) var inFlight = 0
+    private(set) var queuedVideoBytes = 0
+    private let datagramLength: Int
+    private var tokens: Double = 0
+    private var refilled: UInt64?
+    private var audio = DatagramQueue()
+    private var video = DatagramQueue()
+
+    init(videoKbps: Int, datagramLength: Int = DirectTransport.maximumDatagramSize) {
+        self.datagramLength = datagramLength
+        setRate(videoKbps: videoKbps)
+        tokens = burstBytes
+    }
+
+    var queuedDatagrams: Int { audio.count + video.count }
+
+    /// Time to release the queued video at the current rate.
+    var videoBacklogSeconds: Double { Double(queuedVideoBytes) / bytesPerSecond }
+
+    mutating func setRate(videoKbps: Int) {
+        bytesPerSecond = Double(max(1, videoKbps)) * 1000 / 8 * Self.headroom
+        burstBytes = max(Double(2 * datagramLength), bytesPerSecond * Self.burstSeconds)
+        tokens = min(tokens, burstBytes)
+        maximumInFlight = max(8, min(64, Int(bytesPerSecond * Self.stackSeconds) / datagramLength))
+    }
+
+    mutating func enqueue(_ datagram: Data, _ priority: Priority) {
+        switch priority {
+        case .audio: audio.append(datagram)
+        case .video:
+            video.append(datagram)
+            queuedVideoBytes += datagram.count
+        }
+    }
+
+    mutating func next(now: UInt64) -> Decision {
+        if let refilled, now > refilled {
+            tokens = min(burstBytes, tokens + Double(now - refilled) * bytesPerSecond / 1e9)
+        }
+        refilled = max(refilled ?? now, now)
+        guard !audio.isEmpty || !video.isEmpty else { return .idle }
+        guard inFlight < maximumInFlight else { return .blocked }
+        if let datagram = audio.popFirst() {
+            tokens -= Double(datagram.count)
+            inFlight += 1
+            return .send(datagram, .audio)
+        }
+        // A positive balance releases one datagram. Debt delays the next one.
+        guard tokens > 0, let datagram = video.popFirst() else {
+            let nanoseconds = UInt64(((1 - tokens) / bytesPerSecond * 1e9).rounded(.up))
+            return .wait(until: now + max(1, nanoseconds))
+        }
+        tokens -= Double(datagram.count)
+        queuedVideoBytes -= datagram.count
+        inFlight += 1
+        return .send(datagram, .video)
+    }
+
+    /// The stack consumed one released datagram, successfully or not.
+    mutating func completed() {
+        precondition(inFlight > 0, "Completion without a released datagram")
+        inFlight -= 1
+    }
+
+    /// Discard everything not yet released. Released datagrams stay counted
+    /// until their completions arrive.
+    mutating func removeQueued() {
+        audio = DatagramQueue()
+        video = DatagramQueue()
+        queuedVideoBytes = 0
+    }
+}
+
+/// First in, first out without moving the remaining elements on removal.
+private struct DatagramQueue {
+    private var items = [Data]()
+    private var head = 0
+
+    var count: Int { items.count - head }
+    var isEmpty: Bool { head == items.count }
+
+    mutating func append(_ item: Data) { items.append(item) }
+
+    mutating func popFirst() -> Data? {
+        guard head < items.count else { return nil }
+        let item = items[head]
+        items[head] = Data()
+        head += 1
+        if head == items.count {
+            items.removeAll(keepingCapacity: true)
+            head = 0
+        } else if head >= 1024, head * 2 >= items.count {
+            items.removeFirst(head)
+            head = 0
+        }
+        return item
+    }
+}

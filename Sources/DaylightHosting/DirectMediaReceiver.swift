@@ -1,0 +1,241 @@
+import CoreMedia
+import Foundation
+import Network
+import os
+
+/// Receives one direct desktop's media datagrams: rebuilds pictures with
+/// the existing parity, hands them to the decoder in order and asks the host
+/// for a keyframe when loss or the decoder leaves no way forward. One serial
+/// queue owns the receive loop and its state. The owner's callbacks run on a
+/// separate delivery queue, so a slow decoder never stalls the link.
+final class DirectMediaReceiver: @unchecked Sendable {
+    struct Statistics: Equatable, Sendable {
+        var datagrams = 0
+        var bytes = 0
+        var invalid = 0
+        var pictures = 0
+        var decoded = 0
+        var refused = 0
+        var discarded = 0
+        var recoveredPackets = 0
+        var skippedPictures = 0
+        var keyframeRequests = 0
+    }
+
+    /// Repeat an unanswered keyframe request no sooner than this.
+    static let keyframeInterval: UInt64 = 250_000_000
+    /// After the first datagram, wait this long for the first keyframe.
+    static let startupGrace: UInt64 = 300_000_000
+    static let firstMediaTimeout: UInt64 = 10_000_000_000
+    static let mediaTimeout: UInt64 = 5_000_000_000
+    private static let checkInterval = DispatchTimeInterval.milliseconds(250)
+    private static let invalidLimit = 256
+
+    let configuration: DirectMediaConfiguration
+    private let link: any DirectDatagramLink
+    private let queue = DispatchQueue(label: "app.daylight.direct.media.receive", qos: .userInteractive)
+    private let key = DispatchSpecificKey<Bool>()
+    private let counters = OSAllocatedUnfairLock(initialState: Statistics())
+    private var delivery: DirectMediaDelivery!
+
+    // Owned by the queue.
+    private enum Phase { case idle, running, stopped }
+    private var phase = Phase.idle
+    private let video: DirectVideoReceiver
+    private var checks: DispatchSourceTimer?
+    private var started: UInt64 = 0
+    private var lastDatagram: UInt64?
+    private var firstVideo: UInt64?
+    private var deliveredAny = false
+    private var decoderStopped = false
+    /// The newest picture the decoder refused since it last decoded one.
+    private var refusedFrame: UInt32?
+    private var lastKeyframeRequest: UInt64?
+    private var videoSinceRequest = 0
+    private var consecutiveInvalid = 0
+
+    init(configuration: DirectMediaConfiguration, link: any DirectDatagramLink,
+         video: @escaping @Sendable (Data, CMVideoCodecType) -> Bool,
+         sendControl: @escaping @Sendable (Data) -> Void, failed: @escaping @Sendable (Error) -> Void) throws {
+        guard link.maximumDatagramLength >= DirectMediaDatagram.headerSize + DirectMediaDatagram.videoStride
+        else { throw DirectError.unavailable }
+        self.configuration = configuration
+        self.link = link
+        self.video = DirectVideoReceiver(codec: configuration.codec)
+        queue.setSpecific(key: key, value: true)
+        delivery = DirectMediaDelivery(codec: configuration.codec, decode: video, control: sendControl,
+                                       failure: failed) { [weak self] frame in
+            self?.queue.async { self?.decoderRefused(frame) }
+        }
+    }
+
+    deinit { stop() }
+
+    var statistics: Statistics {
+        var value = counters.withLock { $0 }
+        let decoding = delivery.statistics
+        value.decoded = decoding.decoded
+        value.refused = decoding.refused
+        value.discarded = decoding.discarded
+        return value
+    }
+
+    /// The change to suggest for the next automatic session, in percent of
+    /// the starting bitrate. Zero until the session has evidence either way.
+    var bitrateAdjustmentPercent: Int { 0 }
+
+    func start() {
+        queue.async { [self] in
+            guard phase == .idle else { return }
+            phase = .running
+            started = now
+            receiveNext()
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now() + Self.checkInterval, repeating: Self.checkInterval,
+                           leeway: .milliseconds(10))
+            timer.setEventHandler { [weak self] in self?.check() }
+            checks = timer
+            timer.resume()
+        }
+    }
+
+    func receiveControl(_ message: Data) {
+        queue.async { [self] in
+            guard phase == .running, DirectMediaControl(wire: message) != nil else { return }
+        }
+    }
+
+    /// Idempotent. No callback starts after this returns, and one in
+    /// progress has finished unless stop() was called from inside it.
+    func stop() {
+        if DispatchQueue.getSpecific(key: key) == nil { queue.sync(execute: teardown) } else { teardown() }
+        delivery?.stop()
+    }
+
+    private var now: UInt64 { DispatchTime.now().uptimeNanoseconds }
+
+    private func teardown() {
+        guard phase != .stopped else { return }
+        phase = .stopped
+        checks?.cancel()
+        checks = nil
+    }
+
+    private func fail(_ error: Error) {
+        guard phase != .stopped else { return }
+        teardown()
+        delivery.fail(error)
+    }
+
+    // MARK: Receive loop
+
+    private func receiveNext() {
+        link.receiveDatagram { [weak self] data, error in
+            self?.queue.async { self?.received(data, error) }
+        }
+    }
+
+    private func received(_ data: Data?, _ error: NWError?) {
+        guard phase == .running else { return }
+        if error == .posix(.EMSGSIZE) {
+            // The link discarded one datagram of an unusable size. The flow continues.
+            invalid()
+        } else {
+            guard error == nil, let data else { return fail(DirectMediaError.link) }
+            let time = now
+            lastDatagram = time
+            handle(data, at: time)
+        }
+        if phase == .running { receiveNext() }
+    }
+
+    private func handle(_ data: Data, at time: UInt64) {
+        guard let datagram = try? DirectMediaDatagram(data) else { return invalid() }
+        counters.withLock {
+            $0.datagrams += 1
+            $0.bytes += data.count
+        }
+        switch datagram.channel {
+        case .video: receiveVideo(datagram.payload, at: time)
+        case .audio: consecutiveInvalid = 0
+        }
+    }
+
+    private func invalid() {
+        counters.withLock { $0.invalid += 1 }
+        consecutiveInvalid += 1
+        if consecutiveInvalid >= Self.invalidLimit { fail(DirectMediaError.malformed) }
+    }
+
+    // MARK: Video
+
+    private func receiveVideo(_ packet: Data, at time: UInt64) {
+        if firstVideo == nil { firstVideo = time }
+        videoSinceRequest += 1
+        do {
+            var picture = try video.receive(packet)
+            consecutiveInvalid = 0
+            while let ready = picture {
+                deliveredAny = true
+                delivery.picture(ready)
+                counters.withLock { $0.pictures += 1 }
+                picture = video.takeReady()
+            }
+        } catch {
+            invalid()
+        }
+        let recovered = video.recoveredPackets, skipped = video.skippedPictures
+        counters.withLock {
+            $0.recoveredPackets = recovered
+            $0.skippedPictures = skipped
+        }
+        if video.needsKeyframe { requestKeyframe(at: time) }
+    }
+
+    private func decoderRefused(_ frame: UInt32) {
+        guard phase == .running else { return }
+        decoderStopped = true
+        refusedFrame = DirectKeyframePolicy.newer(refusedFrame, frame)
+        requestKeyframe(at: now)
+    }
+
+    /// Ask the host for a keyframe at most every `keyframeInterval`, and
+    /// only once pictures are flowing. The host ignores a request that a
+    /// keyframe already in flight answers.
+    private func requestKeyframe(at time: UInt64) {
+        guard phase == .running else { return }
+        if !deliveredAny, let firstVideo, time - firstVideo < Self.startupGrace { return }
+        if let lastKeyframeRequest, time - lastKeyframeRequest < Self.keyframeInterval { return }
+        lastKeyframeRequest = time
+        videoSinceRequest = 0
+        counters.withLock { $0.keyframeRequests += 1 }
+        // A refused picture arrived whole, so a keyframe with its number cannot help.
+        let newest = DirectKeyframePolicy.newer(video.newest, refusedFrame.map { $0 &+ 1 })
+        delivery.send(DirectMediaControl.keyframeRequest(newestFrame: newest).wire)
+    }
+
+    private func check() {
+        guard phase == .running else { return }
+        let time = now
+        let silence = time - (lastDatagram ?? started)
+        if silence > (lastDatagram == nil ? Self.firstMediaTimeout : Self.mediaTimeout) {
+            return fail(DirectMediaError.timedOut)
+        }
+        if decoderStopped && !delivery.statistics.awaitingKeyframe {
+            decoderStopped = false
+            refusedFrame = nil
+        }
+        // Repeat while pictures keep arriving that cannot be decoded.
+        if (video.needsKeyframe || decoderStopped), videoSinceRequest > 0, firstVideo != nil {
+            requestKeyframe(at: time)
+        }
+    }
+}
+
+extension DirectMediaReceiver: DirectClientMedia {
+    /// The pipeline a direct client session reads before it asks to play.
+    static let make: DirectClientMediaFactory = { configuration, transport, video, sendControl, failed in
+        try DirectMediaReceiver(configuration: configuration, link: transport, video: video,
+                                sendControl: sendControl, failed: failed)
+    }
+}

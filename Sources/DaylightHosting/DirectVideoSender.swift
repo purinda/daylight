@@ -1,63 +1,66 @@
 import CDaylightHost
 import Foundation
-import Network
-import os
 
 /// One instance per serial encoder output. Reuse the host's GameStream
 /// packet layout, frame numbering and parity, inside QUIC's encryption.
 final class DirectVideoSender {
+    private static let rtpHeader = 16
+    let stride: Int
     private let packetizer: OpaquePointer
 
-    init(codec: HostVideoCodec) throws {
-        let size = UInt32(DirectTransport.maximumDatagramSize - 16) // RTP header
-        guard let handle = dl_video_create_fec_for_format(size, codec.rawValue, dl_fec_encode) else {
+    /// The stride is the whole RTP packet, header included. The parity
+    /// encoder accepts multiples of 16 from 528 to 1424 bytes.
+    init(codec: HostVideoCodec, stride: Int = DirectMediaDatagram.videoStride) throws {
+        guard (528...1424).contains(stride), stride % 16 == 0,
+              let handle = dl_video_create_fec_for_format(UInt32(stride - Self.rtpHeader), codec.rawValue,
+                                                          dl_fec_encode) else {
             throw DirectError.unavailable
         }
+        self.stride = stride
         packetizer = handle
     }
 
     deinit { dl_video_destroy(packetizer) }
 
-    func packets(_ bytes: Data, keyframe: Bool, ticks: UInt32) throws -> [Data] {
-        var result = [Data]()
-        let emitted = withUnsafeMutablePointer(to: &result) { buffer in
-            bytes.withUnsafeBytes { raw in
-                dl_video_packetize(packetizer, raw.bindMemory(to: UInt8.self).baseAddress,
-                                   raw.count, keyframe, ticks, buffer) { context, data, length, _ in
-                    guard let context, let data,
-                          (33...DirectTransport.maximumDatagramSize).contains(length) else { return false }
-                    context.assumingMemoryBound(to: [Data].self).pointee.append(Data(bytes: data, count: length))
-                    return true
-                }
-            }
-        }
-        guard emitted else { throw DirectError.invalidResponse }
-        return result
+    /// The packetizer's frame number. Every packet of a picture carries it.
+    static func frame(of packet: UnsafeRawBufferPointer) -> UInt32? {
+        guard packet.count >= 24 else { return nil }
+        return UInt32(littleEndian: packet.loadUnaligned(fromByteOffset: 20, as: UInt32.self))
     }
 
-    /// Never enqueue a whole keyframe into Network.framework at once.
-    /// Await each batch before submitting more or allowing a new frame.
-    func send(_ bytes: Data, keyframe: Bool, ticks: UInt32, over transport: DirectTransport) async throws {
-        try Task.checkCancellation()
-        let packets = try packets(bytes, keyframe: keyframe, ticks: ticks)
-        let window = 12
-        for offset in stride(from: 0, to: packets.count, by: window) {
-            try Task.checkCancellation()
-            let batch = packets[offset...].prefix(window)
-            let pending = OSAllocatedUnfairLock(initialState: (count: batch.count, failure: NWError?.none))
-            try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
-                for packet in batch {
-                    transport.sendDatagram(packet) { error in
-                        pending.withLock { state in
-                            if state.failure == nil { state.failure = error }
-                            state.count -= 1
-                            guard state.count == 0 else { return }
-                            if let failure = state.failure { done.resume(throwing: failure) }
-                            else { done.resume() }
-                        }
+    /// Hand each packet, in transmission order, to `emit` while borrowing it.
+    /// A false return interrupts this picture. After any failure the next
+    /// picture must be a keyframe.
+    func packetize(_ bytes: Data, keyframe: Bool, ticks: UInt32,
+                   _ emit: (UnsafeRawBufferPointer) -> Bool) throws {
+        let emitted = withoutActuallyEscaping(emit) { emit -> Bool in
+            var emission = Emission(limit: stride, emit: emit)
+            return withUnsafeMutablePointer(to: &emission) { context in
+                bytes.withUnsafeBytes { raw in
+                    dl_video_packetize(packetizer, raw.bindMemory(to: UInt8.self).baseAddress, raw.count,
+                                       keyframe, ticks, context) { context, data, length, _ in
+                        guard let context, let data else { return false }
+                        let emission = context.assumingMemoryBound(to: Emission.self).pointee
+                        guard (33...emission.limit).contains(length) else { return false }
+                        return emission.emit(UnsafeRawBufferPointer(start: data, count: length))
                     }
                 }
             }
         }
+        guard emitted else { throw DirectError.invalidResponse }
+    }
+
+    private struct Emission {
+        let limit: Int
+        let emit: (UnsafeRawBufferPointer) -> Bool
+    }
+
+    func packets(_ bytes: Data, keyframe: Bool, ticks: UInt32) throws -> [Data] {
+        var result = [Data]()
+        try packetize(bytes, keyframe: keyframe, ticks: ticks) {
+            result.append(Data($0))
+            return true
+        }
+        return result
     }
 }
