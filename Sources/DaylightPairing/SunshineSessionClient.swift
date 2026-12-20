@@ -38,6 +38,15 @@ public actor SunshineSessionClient {
         return daylight ? .daylight : .paired
     }
 
+    /// Only a pairing marked by the authenticated Daylight handshake can
+    /// participate in rendezvous. An in-memory legacy picker label is insufficient.
+    package func directPeerIdentity(for id: UUID) throws -> DirectPeerIdentity {
+        try Task.checkCancellation()
+        guard !busy else { throw SessionError.busy }
+        guard let pairing = try store.load(id), pairing.daylight == true else { throw SessionError.missingPairing }
+        return try DirectPeerIdentity(local: pairing.client, peerDER: pairing.serverDER, role: .client)
+    }
+
     public func forget(id: UUID) async throws {
         try Task.checkCancellation()
         guard !busy else { throw SessionError.busy }

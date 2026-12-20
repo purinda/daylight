@@ -60,8 +60,8 @@ package struct ClientCredentials: Codable, Sendable {
 struct Pairing: Codable, Sendable {
     let client: ClientCredentials
     let serverDER: Data
-    // Optional so existing Keychain records still decode. This only labels
-    // the picker. Every launch must verify the live host and its endpoint.
+    // Older records lack this authenticated host marker. A true value
+    // permits direct discovery, but the saved certificate still pins the peer.
     var daylight: Bool?
 }
 
