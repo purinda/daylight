@@ -5,6 +5,16 @@ extension SharingPermissions {
         if contains(send) { return contains(receive) ? "Both directions" : "Send only" }
         return contains(receive) ? "Receive only" : "Off"
     }
+
+    func hint(for deviceName: String) -> String {
+        var hints: [String] = []
+        if !isDisjoint(with: [.sendText, .receiveText]) {
+            hints.append("Newly copied text syncs automatically.")
+        }
+        if contains(.receiveFiles) { hints.append("Incoming files save to Downloads/Daylight and stay closed.") }
+        else if contains(.sendFiles) { hints.append("Choose a file to send to \(deviceName).") }
+        return hints.joined(separator: " ")
+    }
 }
 
 @MainActor
@@ -50,11 +60,7 @@ struct HostSharingControls: View {
     private var hint: String {
         let grants = model.permissions
         if grants.isEmpty { return "Both devices must use compatible versions of Daylight and allow sharing." }
-        var hints: [String] = []
-        if syncsText { hints.append("Newly copied text syncs automatically.") }
-        if grants.contains(.receiveFiles) { hints.append("Incoming files save to Downloads/Daylight and stay closed.") }
-        else if grants.contains(.sendFiles) { hints.append("Choose a file to send to \(deviceName).") }
-        return hints.joined(separator: " ")
+        return grants.hint(for: deviceName)
     }
 
     private func row(_ title: String, icon: String, @ViewBuilder controls: () -> some View) -> some View {

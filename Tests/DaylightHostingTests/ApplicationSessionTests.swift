@@ -123,22 +123,42 @@ final class ApplicationSessionTests: LoopbackTestCase {
         let all: SharingPermissions = [.sendText, .receiveText, .sendFiles, .receiveFiles]
         let device = try XCTUnwrap(host.selectedDevice)
         let localBoard = SharingPasteboard(board), remoteBoard = SharingPasteboard(fixture.clipboard)
-        for grants: SharingPermissions in [all, [.receiveText], []] {
+        let limited = HostAccess(connections: true, sharing: [.receiveText])
+        let sessions: [HostAccess] = [.all, .all, limited, HostAccess(connections: true)]
+        for (index, expected) in sessions.enumerated() {
+            let grants = expected.sharing
             let initial = try localBoard.write("Existing client text", ifUnchanged: localBoard.changeCount)
             let previous = try remoteBoard.write("Existing host text", ifUnchanged: remoteBoard.changeCount)
-            host.beginApproval()
-            host.allow(device, access: HostAccess(sharing: grants))
-            try await fixture.wait { host.session != nil }
+            if grants.isEmpty {
+                await host.showDevices()
+                await host.saveDevices([device.id: expected])
+            }
+            XCTAssertEqual(host.permissions[device.id], expected)
             app.connect(computer, displayPixels: CGSize(width: 1920, height: 1080))
             await app.operation?.value
             XCTAssertNil(app.failure)
             let sharing = try XCTUnwrap(app.sharing)
-            try await fixture.wait { sharing.state != .connecting && host.sharing.permissions == grants }
+            try await fixture.wait { sharing.state != .connecting && host.connected && host.sharing.permissions == grants }
             XCTAssertEqual(app.phase, .playing)
+            XCTAssertNil(host.sheet)
+            XCTAssertEqual(host.access, expected)
+            XCTAssertEqual(app.captured, expected.input)
+            XCTAssertEqual(app.surface?.inputEnabled, expected.input)
             XCTAssertEqual(sharing.state, grants.isEmpty ? .denied : .connected)
             XCTAssertEqual(localBoard.changeCount, initial)
             XCTAssertEqual(remoteBoard.changeCount, previous)
-            if grants == all {
+            if index == 1 {
+                // Stop Sharing on the previous session didn't revoke the
+                // saved rights. Restricting them now must retire this stream.
+                XCTAssertEqual(sharing.model.permissions, all)
+                await host.showDevices()
+                await host.saveDevices([device.id: limited])
+                XCTAssertNil(host.session)
+                XCTAssertTrue(host.sharing.permissions.isEmpty)
+                try await fixture.wait { !app.busy }
+                XCTAssertTrue(sharing.model.permissions.isEmpty)
+                continue
+            } else if grants == all {
                 try renderSharing(sharing, "10-client-sharing")
                 let clientChange = try localBoard.write("Mac → Mac ☀️", ifUnchanged: initial)
                 try await fixture.wait { fixture.clipboard.string(forType: .string) == "Mac → Mac ☀️" }

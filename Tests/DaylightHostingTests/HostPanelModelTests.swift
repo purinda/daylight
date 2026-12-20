@@ -14,6 +14,7 @@ final class HostPanelFixture {
     let clock = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
     let host: EmbeddedHost
     var screenAccess = true
+    var canInput = true
     var screenRequests = 0
     var inputRequests = 0
     var opened: HostPermission?
@@ -22,11 +23,13 @@ final class HostPanelFixture {
     var networks = [HostNetworkChoice(id: "en0", title: "Ethernet · 192.168.1.12", address: "192.168.1.12") {
         $0.isEmpty || $0 == "192.168.1.42" ? .loopback : nil
     }]
-    var granted: (CGDirectDisplayID, HostAccess)?
+    private let launched = OSAllocatedUnfairLock<(CGDirectDisplayID, HostAccess)?>(initialState: nil)
+    var granted: (CGDirectDisplayID, HostAccess)? { launched.withLock { $0 } }
     let clipboard = NSPasteboard.withUniqueName()
     deinit { clipboard.releaseGlobally() }
 
     init() throws {
+        _ = NSApplication.shared
         host = try XCTUnwrap(EmbeddedHost(workspace: workspace, store: HostIdentityStore(storage: storage),
                                          now: { [clock] in clock.withLock { $0 } }))
     }
@@ -34,14 +37,14 @@ final class HostPanelFixture {
     func makeModel(downloads: URL = .downloadsDirectory) async -> HostPanelModel {
         let source = HostConfigurationSource(networks: { [self] in
             AsyncStream { $0.yield(networks); $0.finish() }
-        }, displays: { self.displays }, screenAccess: { self.screenAccess }, inputAccess: { false },
+        }, displays: { self.displays }, screenAccess: { self.screenAccess }, inputAccess: { self.canInput },
             requestScreenAccess: { self.screenRequests += 1; return false },
             requestInputAccess: { self.inputRequests += 1; return false },
             openSettings: { self.opened = $0; return true })
         let model = HostPanelModel(host: host, configuration: source, identity: HostIdentityStore(storage: storage),
                                    name: "Harbor", hostname: "harbor.local",
                                    sharing: HostSharingModel(board: SharingPasteboard(clipboard), downloads: downloads)) { display, access, _ in
-            self.granted = (display, access)
+            self.launched.withLock { $0 = (display, access) }
             return .synthetic
         }
         await model.observeChoices()
@@ -60,7 +63,7 @@ final class HostPanelFixture {
         }
     }
 
-    func pair(_ model: HostPanelModel, decline: Bool = false,
+    func pair(_ model: HostPanelModel, decline: Bool = false, access: HostAccess = .all,
               onRequest: (HostPairingRequest) throws -> Void = { _ in }) async throws
         -> (SunshineSessionClient, HostEndpoint) {
         let run = try XCTUnwrap(model.run)
@@ -77,7 +80,7 @@ final class HostPanelFixture {
         let pin = try XCTUnwrap(code.withLock { $0 })
         model.decide(request, pin: "1a34")
         XCTAssertEqual(model.sheet, .pair(request))
-        model.decide(request, pin: decline ? nil : pin)
+        model.decide(request, pin: decline ? nil : pin, access: access)
         XCTAssertNil(model.sheet)
         if decline {
             do { try await pairing.value; XCTFail("Declined client paired") } catch is SessionError {}
@@ -147,7 +150,7 @@ final class HostPanelModelTests: LoopbackTestCase {
         XCTAssertEqual(fixture.host.status, .stopped)
     }
 
-    func testPairDenyInputCancelExpireAndForgetWhileOffline() async throws {
+    func testPairDenyInputEditAndForgetWhileOffline() async throws {
         let fixture = try HostPanelFixture()
         let model = await fixture.makeModel()
         defer { model.stop() }
@@ -155,32 +158,34 @@ final class HostPanelModelTests: LoopbackTestCase {
         try await fixture.wait { model.hosting }
         _ = try await fixture.pair(model, decline: true)
         XCTAssertNotNil(model.issue)
-        _ = try await fixture.pair(model)
+        fixture.canInput = false
+        let limited = HostAccess(connections: true, audio: true)
+        _ = try await fixture.pair(model, access: limited)
         let device = try XCTUnwrap(model.selectedDevice)
-        model.beginApproval()
-        XCTAssertEqual(model.sheet, .access(device))
-        model.allow(device, access: HostAccess(input: true))
+        XCTAssertEqual(model.permissions[device.id], limited)
+        await model.showDevices()
+        await model.saveDevices([device.id: .all])
         XCTAssertEqual(model.permission, .accessibility)
         XCTAssertEqual(fixture.inputRequests, 1)
         XCTAssertNil(fixture.granted)
-        model.allow(device, access: HostAccess(audio: true))
-        try await fixture.wait { model.session != nil }
-        let first = try XCTUnwrap(model.session)
-        model.endSession(first.id)
+        XCTAssertEqual(model.permissions[device.id], limited)
+        XCTAssertEqual(model.sheet, .devices)
+        fixture.canInput = true
+        model.checkSettings()
+        await model.saveDevices([device.id: .all])
+        XCTAssertEqual(model.permissions[device.id], .all)
+        XCTAssertNil(model.sheet)
         XCTAssertEqual(model.access, HostAccess())
-        model.beginApproval()
-        model.allow(device, access: HostAccess())
-        try await fixture.wait { model.session != nil }
-        model.endSession(first.id)
-        XCTAssertNotNil(model.session)
         fixture.clock.withLock { $0 += .seconds(61) }
-        try await fixture.wait { model.session == nil }
-        XCTAssertTrue(model.issue?.contains("expired") == true)
         fixture.workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
         try await fixture.wait { !model.hosting }
         XCTAssertEqual(fixture.host.status, .stopped)
         await model.showDevices()
         XCTAssertEqual(model.devices, [device])
+        XCTAssertEqual(model.permissions[device.id], .all)
+        await model.saveDevices([device.id: .review])
+        await model.showDevices()
+        XCTAssertEqual(model.permissions[device.id], .review)
         await model.manageDevices(removing: device)
         XCTAssertTrue(model.devices.isEmpty)
         model.sheet = nil
@@ -210,6 +215,53 @@ final class HostPanelModelTests: LoopbackTestCase {
         XCTAssertNotNil(model.issue)
         XCTAssertFalse(model.canStart)
     }
+
+    func testReviewBeforeListeningIsOnlyNeededOnceAndDoesNotApproveUnselectedDevices() async throws {
+        let fixture = try HostPanelFixture()
+        let store = HostIdentityStore(storage: fixture.storage)
+        var old = try store.loadOrCreate()
+        let first = try ClientCredentials.certificateDER(ClientCredentials.generate().certificate)
+        let second = try ClientCredentials.certificateDER(ClientCredentials.generate().certificate)
+        old.trusted = [first, second]
+        try store.save(old)
+        let model = await fixture.makeModel()
+        defer { model.stop() }
+        model.start()
+        try await fixture.wait { model.reviewingBeforeStart }
+        XCTAssertEqual(fixture.host.status, .stopped)
+        XCTAssertNil(model.run)
+        fixture.storage.fail(.replace)
+        await model.saveDevices([first: .all, second: .review])
+        XCTAssertFalse(model.hosting)
+        XCTAssertNotNil(model.deviceIssue)
+        XCTAssertEqual(model.sheet, .devices)
+        fixture.storage.fail(nil)
+        await model.saveDevices([first: .all, second: .review])
+        try await fixture.wait { model.hosting }
+        XCTAssertFalse(model.reviewingBeforeStart)
+        XCTAssertNil(model.sheet)
+        model.stop()
+        model.start()
+        try await fixture.wait { model.hosting }
+        XCTAssertNil(model.sheet)
+        XCTAssertEqual(model.permissions, [first: .all, second: .review])
+
+        // A lost system permission shouldn't prevent revoking other rights.
+        fixture.canInput = false
+        await model.showDevices()
+        await model.saveDevices([first: .all, second: HostAccess()])
+        XCTAssertNil(model.sheet)
+        XCTAssertEqual(fixture.inputRequests, 0)
+        model.stop()
+        model.start()
+        try await fixture.wait { model.permission == .accessibility }
+        XCTAssertFalse(model.hosting)
+        await model.showDevices()
+        await model.saveDevices([first: HostAccess(connections: true), second: HostAccess()])
+        model.start()
+        try await fixture.wait { model.hosting }
+        XCTAssertNil(model.sheet)
+    }
 }
 
 extension LoopbackStreamTests {
@@ -220,18 +272,17 @@ extension LoopbackStreamTests {
         model.displayID = 42
         model.start()
         try await fixture.wait { model.hosting }
-        let (client, endpoint) = try await fixture.pair(model)
+        let access = HostAccess(connections: true, sharing: [.sendText, .receiveFiles])
+        let (client, endpoint) = try await fixture.pair(model, access: access)
         let device = try XCTUnwrap(model.selectedDevice)
         XCTAssertNil(fixture.granted)
-        model.beginApproval()
-        let access = HostAccess(sharing: [.sendText, .receiveFiles])
-        model.allow(device, access: access)
+        fixture.clock.withLock { $0 += .seconds(3600) }
+        let launch = try await client.launchDesktop(id: XCTUnwrap(model.run?.id), endpoint: endpoint, width: 1280,
+                                                    height: 720, fps: 60, bitrateKbps: 15_000)
         try await fixture.wait { model.session != nil }
         let session = try XCTUnwrap(model.session)
         XCTAssertEqual(fixture.granted?.0, 42)
         XCTAssertEqual(fixture.granted?.1, access)
-        let launch = try await client.launchDesktop(id: XCTUnwrap(model.run?.id), endpoint: endpoint, width: 1280,
-                                                    height: 720, fps: 60, bitrateKbps: 15_000)
         let termination = LoopbackTermination()
         try await receivePictures(launch, from: fixture.host, termination: termination) {
             try await fixture.wait { model.connected }

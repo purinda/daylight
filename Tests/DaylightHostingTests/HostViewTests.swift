@@ -1,6 +1,7 @@
 import SwiftUI
 import XCTest
 @testable import DaylightHosting
+@testable import DaylightPairing
 
 @MainActor
 extension XCTestCase {
@@ -46,6 +47,7 @@ extension LoopbackStreamTests {
         let wallpaper = try XCTUnwrap(NSImage(contentsOf: root.appending(path: "docs/mockups/alpine-dawn.png")))
         let fixture = try HostPanelFixture()
         let model = await fixture.makeModel()
+        model.peer = ""
         defer { model.stop() }
 
         @MainActor func panel(_ name: String, width: CGFloat = 699, height: CGFloat = 650) throws {
@@ -57,13 +59,19 @@ extension LoopbackStreamTests {
 
         @MainActor func sheet(_ name: String) throws {
             let sheet = try XCTUnwrap(model.sheet)
-            try renderHostView(HostSheet(model: model, sheet: sheet), named: name, width: 476, maxHeight: 620)
+            let width: CGFloat
+            switch sheet {
+            case .pair: width = 682
+            case .devices: width = model.devices.isEmpty ? 476 : 682
+            case .details: width = 476
+            }
+            try renderHostView(HostSheet(model: model, sheet: sheet), named: name, width: width, maxHeight: 620)
         }
 
         try panel("01-setup")
         await model.showDevices()
         try sheet("01-empty")
-        model.sheet = nil
+        model.cancelDevices()
         fixture.screenAccess = false
         model.start()
         try panel("01-denied", width: 540, height: 550)
@@ -73,26 +81,64 @@ extension LoopbackStreamTests {
         try panel("02-starting")
         try await fixture.wait { model.hosting }
         try panel("02-pair")
-        let (client, endpoint) = try await fixture.pair(model) { _ in try sheet("03-pin") }
+        let (client, endpoint) = try await fixture.pair(model) { request in
+            try sheet("03-pin")
+            fixture.canInput = false
+            model.decide(request, pin: "1234")
+            XCTAssertEqual(model.permission, .accessibility)
+            try sheet("03-input-permission")
+            fixture.canInput = true
+            model.checkSettings()
+        }
+        let device = try XCTUnwrap(model.selectedDevice)
+        XCTAssertEqual(model.permissions[device.id], .all)
+        _ = try await fixture.pair(model, access: .review)
+        XCTAssertEqual(model.devices.count, 2)
+        let saved = model.permissions
         await model.showDevices()
         try sheet("04-devices")
-        model.sheet = nil
-        let device = try XCTUnwrap(model.selectedDevice)
-        model.beginApproval()
-        try sheet("05-allow")
-        model.allow(device, access: HostAccess(input: true))
-        try sheet("05-denied")
-        model.allow(device, access: HostAccess())
-        try await fixture.wait { model.session != nil }
+        await model.saveDevices(saved.mapValues { _ in .review })
+        try panel("05-blocked")
+        await model.showDevices()
+        try sheet("05-blocked-device")
+        await model.saveDevices(saved)
+        XCTAssertNil(model.sheet)
+        XCTAssertNil(model.session)
         try panel("06-waiting")
         let launch = try await client.launchDesktop(id: XCTUnwrap(model.run?.id), endpoint: endpoint, width: 1280,
                                                    height: 720, fps: 60, bitrateKbps: 15_000)
         try await receivePictures(launch, from: fixture.host) {
             try await fixture.wait { model.connected }
+            let invitation = try await client.sharingInvitation(for: XCTUnwrap(launch.sharingRequest))
+            let remote = try await SharingSession.connect(invitation, grants: HostAccess.all.sharing)
+            defer { remote.stop() }
+            try await fixture.wait { model.sharing.permissions == HostAccess.all.sharing }
             try panel("07-connected")
             try panel("07-compact", width: 540, height: 550)
+            await model.showDevices()
+            try sheet("07-active-device")
+            model.cancelDevices()
             model.sheet = .details(try XCTUnwrap(model.session?.id))
             try sheet("07-details")
         }
+    }
+
+    func testNativeLegacyDeviceReviewBeforeHosting() async throws {
+        let fixture = try HostPanelFixture()
+        let store = HostIdentityStore(storage: fixture.storage)
+        var existing = try store.loadOrCreate()
+        let peer = try ClientCredentials.certificateDER(ClientCredentials.generate().certificate)
+        existing.trusted.insert(peer)
+        try store.save(existing)
+        let model = await fixture.makeModel()
+        defer { model.stop() }
+        model.start()
+        try await fixture.wait { model.sheet == .devices }
+        XCTAssertTrue(model.reviewingBeforeStart)
+        XCTAssertFalse(model.hosting)
+        try renderHostView(HostSheet(model: model, sheet: .devices), named: "04-review", width: 682, maxHeight: 620)
+        model.cancelDevices()
+        XCTAssertFalse(model.hosting)
+        XCTAssertNil(model.permissions[peer])
     }
 }

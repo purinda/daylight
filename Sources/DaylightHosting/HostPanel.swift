@@ -74,7 +74,7 @@ package struct HostPanel: View {
             Button("Cancel", role: .cancel) {}
             Button("End Session", role: .destructive) { model.endSession(id) }
         } message: { _ in
-            Text("Disconnect \(model.deviceName) and cancel unfinished transfers. This Mac will stay available for a new session.")
+            Text("Disconnect \(model.deviceName) and cancel unfinished transfers. Allowed devices can reconnect while hosting stays on.")
         }
         .onChange(of: model.session?.id) { _, _ in
             ending = nil
@@ -100,7 +100,7 @@ package struct HostPanel: View {
                 Label("Paired Devices…", systemImage: "lock")
             }
             .fixedSize()
-            .disabled(model.starting || model.managing)
+            .disabled(model.starting || model.managing || model.verifying != nil)
         }
     }
 
@@ -178,15 +178,26 @@ package struct HostPanel: View {
             Divider()
             field("Local discovery", "wifi") { Text(model.advertise ? "On" : "Off") }
             if let issue = model.issue {
-                Label(issue, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+                AccessIssue(model: model, message: issue)
             } else {
-                Text(model.devices.isEmpty
-                     ? "No paired devices. You’ll be asked to enter a PIN when the device requests pairing."
-                     : "Pairing is saved. Session permissions expire when you disconnect.")
+                Text(savedAccessHint)
                     .foregroundStyle(Color.hostDetail)
                     .padding(.leading, 29)
             }
         }
+    }
+
+    private var savedAccessHint: String {
+        if model.devices.isEmpty { return "No paired devices. You’ll be asked to enter a PIN when the device requests pairing." }
+        let allowed = model.devices.filter { model.permissions[$0.id]?.connections == true }
+        if allowed.isEmpty { return "No paired devices currently meet both access requirements." }
+        // IP filtering applies to each connection. A saved device can move
+        // between addresses, so avoid showing a guessed address by its name.
+        if !model.address.isEmpty {
+            return "Allowed devices can connect from \(model.address) without another approval while hosting is on."
+        }
+        let who = allowed.count <= 2 ? allowed.map(\.name).joined(separator: " and ") : "\(allowed.count) devices"
+        return "\(who) can connect without another approval while hosting is on."
     }
 
     private var setupButtons: some View {
@@ -206,7 +217,7 @@ package struct HostPanel: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
-                if model.permission == .screenRecording {
+                if model.permission != nil {
                     Button("Open System Settings…", action: model.openSettings)
                         .buttonStyle(.borderedProminent).controlSize(.large)
                 } else {
@@ -227,27 +238,18 @@ package struct HostPanel: View {
             .controlSize(.large)
             Spacer()
             if let session = model.session {
-                switch session.phase {
-                case .approved:
-                    Button("Cancel Approval") { model.endSession(session.id) }.controlSize(.large)
-                case .starting, .streaming:
-                    if model.connected {
-                        Button("Session Details…") { model.sheet = .details(session.id) }
-                    }
-                    Button("End Session", role: .destructive) { ending = session.id }
-                        .buttonStyle(.borderedProminent).tint(.red).controlSize(.large)
+                if model.connected {
+                    Button("Session Details…") { model.sheet = .details(session.id) }
                 }
-            } else if model.verifying != nil || model.authorizing {
+                Button("End Session", role: .destructive) { ending = session.id }
+                    .buttonStyle(.borderedProminent).tint(.red).controlSize(.large)
+            } else if model.verifying != nil {
                 ProgressView().controlSize(.small)
-                Text(model.verifying == nil ? "Allowing session…" : "Verifying device…")
+                Text("Verifying device…")
             } else if model.devices.isEmpty {
                 Text("Waiting for a pairing request…").foregroundStyle(Color.hostDetail)
-            } else if model.selectedDevice == nil {
-                Button("Choose Device…") { Task { await model.showDevices() } }
-                    .buttonStyle(.borderedProminent).controlSize(.large)
             } else {
-                Button("Allow Session…", action: model.beginApproval)
-                    .buttonStyle(.borderedProminent).controlSize(.large)
+                Text("Manage access in Paired Devices.").foregroundStyle(Color.hostDetail)
             }
         }
     }
@@ -276,28 +278,23 @@ private struct HostSummary: View {
     let compact: Bool
     @Environment(\.colorScheme) private var scheme
 
+    private var hasAllowedDevice: Bool { model.permissions.values.contains(where: \.connections) }
+
     private var title: String {
         switch model.session?.phase {
-        case .approved: return compact ? "Waiting for connection" : "Waiting for \(model.deviceName)"
-        case .starting: return "Connecting…"
+        case .approved, .starting: return "Connecting…"
         case .streaming: return compact ? "Connected" : "\(model.deviceName) is connected"
         case nil: break
         }
         if model.starting { return "Starting hosting…" }
         guard model.hosting else { return "Hosting is off" }
-        if let device = model.selectedDevice { return compact ? "Device paired" : "\(device.name) is paired" }
-        return model.devices.isEmpty ? "Ready to pair" : "Choose a paired device"
+        if model.devices.isEmpty { return "Ready to pair" }
+        return hasAllowedDevice ? "Ready for connections" : "No devices allowed"
     }
 
     @ViewBuilder private var detail: some View {
         switch model.session?.phase {
-        case .approved(let until):
-            Text("Open Desktop on the paired device.")
-            HStack(spacing: 4) {
-                Text("Approval expires in")
-                HostCountdown(deadline: until)
-            }
-        case .starting:
+        case .approved, .starting:
             Text("Starting the stream on \(model.display?.title ?? "this Mac")…")
         case .streaming(let width, let height, let fps):
             Text(verbatim: "\(model.display?.title ?? "") · \(width) × \(height) · \(fps) fps")
@@ -309,8 +306,10 @@ private struct HostSummary: View {
                 Text(model.advertise ? "Choose \(model.name) in Daylight on the other device, then select Pair." :
                      "Add \(model.network?.address ?? "") in Daylight on the other device, then select Pair.")
                     .textSelection(.enabled)
+            } else if hasAllowedDevice {
+                Text("Choose Desktop on an allowed device. Only one device can connect at a time.")
             } else {
-                Text("Approve a session before the device can view or control this Mac.")
+                Text("Check Paired Devices and the allowed IP address before connecting.")
             }
         }
     }

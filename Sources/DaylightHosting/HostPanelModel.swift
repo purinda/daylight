@@ -15,30 +15,31 @@ struct HostDevice: Identifiable, Equatable {
 
     // A GameStream client does not provide an authenticated display name.
     // Always bind the decision to the complete certificate, never this label.
-    var name: String { "Device " + fingerprint.prefix(4).map { String(format: "%02X", $0) }.joined() }
+    static func name(for fingerprint: Data) -> String {
+        "Device " + fingerprint.prefix(4).map { String(format: "%02X", $0) }.joined()
+    }
+    var name: String { Self.name(for: fingerprint) }
 }
 
 enum HostPanelSheet: Identifiable, Equatable {
     case devices
     case pair(HostPairingRequest)
-    case access(HostDevice)
     case details(UUID)
 
     var id: String {
         switch self {
         case .devices: "devices"
         case .pair(let request): request.id.uuidString
-        case .access(let device): device.fingerprint.base64EncodedString()
         case .details(let session): session.uuidString
         }
     }
 }
 
 /// The app owns this model, so switching sidebar items never drops an active
-/// stream. Only the operator can start a run, pair a peer or grant a launch.
+/// stream. Only the operator can start a run, pair a peer or edit access.
 @MainActor
 package final class HostPanelModel: ObservableObject {
-    typealias DesktopFactory = (CGDirectDisplayID, HostAccess, HostInputGate?) -> HostDesktop
+    typealias DesktopFactory = @Sendable (CGDirectDisplayID, HostAccess, HostInputGate?) -> HostDesktop
 
     @Published private(set) var starting = false
     @Published private(set) var run: HostRun?
@@ -46,6 +47,8 @@ package final class HostPanelModel: ObservableObject {
     @Published private(set) var access = HostAccess()
     @Published private(set) var verifying: HostPairingRequest?
     @Published private(set) var devices = [HostDevice]()
+    @Published private(set) var permissions = [Data: HostAccess]()
+    @Published private(set) var reviewingBeforeStart = false
     @Published private(set) var managing = false
     @Published private(set) var issue: String?
     @Published private(set) var deviceIssue: String?
@@ -60,7 +63,7 @@ package final class HostPanelModel: ObservableObject {
         didSet { if !hosting && permission == nil { issue = nil } }
     }
     @Published var advertise = false
-    @Published var selectedDevice: HostDevice?
+    @Published private(set) var selectedDevice: HostDevice?
     @Published var sheet: HostPanelSheet?
     let name: String
     let hostname: String
@@ -73,7 +76,7 @@ package final class HostPanelModel: ObservableObject {
     private let controls = HostLocalControls()
     private var lifetime: Task<Void, Never>?
     private var revision = 0
-    @Published private(set) var authorizing = false
+    private var blockedAttempt: UUID?
 
     package convenience init(host: EmbeddedHost?) {
         let computer = SCDynamicStoreCopyComputerName(nil, nil) as String?
@@ -129,7 +132,7 @@ package final class HostPanelModel: ObservableObject {
             return "Enter one IPv4 address for another device or leave blank for any IP."
         }
         let who = address.isEmpty ? "Any IP" : "Only \(address)"
-        return "\(who) can request pairing on this network.\nEnter a PIN to pair. Approve each session separately."
+        return "\(who) can request pairing on this network.\nAllowed devices can reconnect without asking while hosting is on."
     }
 
     func observeChoices() async {
@@ -137,7 +140,7 @@ package final class HostPanelModel: ObservableObject {
         for await choices in configuration.networks() {
             guard !Task.isCancelled else { return }
             discovering = false
-            let lost = (hosting || starting) && !choices.contains(where: { $0.id == networkID })
+            let lost = (hosting || starting || reviewingBeforeStart) && !choices.contains(where: { $0.id == networkID })
             if lost { stop() }
             networks = choices
             if network == nil { networkID = choices.first?.id }
@@ -147,7 +150,7 @@ package final class HostPanelModel: ObservableObject {
 
     func refreshDisplays() {
         let choices = configuration.displays()
-        if (hosting || starting), !choices.contains(where: { $0.id == displayID }) {
+        if (hosting || starting || reviewingBeforeStart), !choices.contains(where: { $0.id == displayID }) {
             stop()
             issue = "The selected display disconnected. Select a display and start hosting again."
         }
@@ -160,6 +163,7 @@ package final class HostPanelModel: ObservableObject {
             permission == .accessibility && configuration.inputAccess() {
             permission = nil
             issue = nil
+            deviceIssue = nil
         }
     }
 
@@ -171,7 +175,7 @@ package final class HostPanelModel: ObservableObject {
     }
 
     func start() {
-        guard canStart, let host, let route = network?.route(peer: address) else { return }
+        guard canStart, sheet == nil, let host, let display, let route = network?.route(peer: address) else { return }
         issue = nil
         permission = nil
         guard configuration.screenAccess() || configuration.requestScreenAccess() else {
@@ -179,19 +183,34 @@ package final class HostPanelModel: ObservableObject {
             permission = .screenRecording
             return
         }
+        // The input gate belongs to the hosting run, including every
+        // reconnect. Remote events must never operate the local settings.
+        guard let gate = controls.begin() else {
+            issue = "Couldn’t protect the local controls. Reopen Daylight and try again."
+            return
+        }
+        let policy = HostRuntime.SavedHosting(inputReady: configuration.inputAccess()) { [desktop] access in
+            desktop(display.id, access, access.input ? gate : nil)
+        }
         starting = true
         lifetime = Task { [weak self, name, identity, advertise] in
             do {
                 try Task.checkCancellation()
                 let run = try await host.start(name: name, on: route, streaming: true, sharing: true,
-                                               advertise: advertise, allowHEVC: true, lanStore: identity)
+                                               advertise: advertise, allowHEVC: true, lanStore: identity,
+                                               savedHosting: policy)
+                let initial = await run.activity()
                 guard !Task.isCancelled else { return }
+                guard let initial else { throw CancellationError() }
                 self?.run = run
                 self?.starting = false
-                while !Task.isCancelled, let revision = self?.revision {
+                self?.apply(initial)
+                while !Task.isCancelled {
+                    try await Task.sleep(for: .milliseconds(250))
+                    guard let revision = self?.revision, self?.managing == false else { continue }
                     let status = await run.activity()
                     guard !Task.isCancelled else { return }
-                    if self?.revision == revision {
+                    if self?.revision == revision && self?.managing == false {
                         guard let status else {
                             self?.stop()
                             self?.issue = "Hosting stopped. Check the display and network, then start hosting again."
@@ -199,12 +218,23 @@ package final class HostPanelModel: ObservableObject {
                         }
                         self?.apply(status)
                     }
-                    try await Task.sleep(for: .milliseconds(250))
                 }
             } catch {
-                guard !Task.isCancelled else { return }
-                self?.starting = false
-                self?.issue = Self.startFailure(error)
+                guard let self, !Task.isCancelled else { return }
+                controls.end()
+                starting = false
+                switch error {
+                case HostRuntime.SetupRequired.review(let list):
+                    loadDevices(list)
+                    reviewingBeforeStart = true
+                    deviceIssue = nil
+                    sheet = .devices
+                case HostRuntime.SetupRequired.inputPermission:
+                    permission = .accessibility
+                    issue = "Allow keyboard and mouse control in System Settings or turn it off in Paired Devices."
+                default:
+                    issue = Self.startFailure(error)
+                }
             }
         }
     }
@@ -228,6 +258,7 @@ package final class HostPanelModel: ObservableObject {
         lifetime?.cancel()
         lifetime = nil
         host?.stop()
+        controls.end()
         clearAccess()
         run = nil
         starting = false
@@ -237,28 +268,37 @@ package final class HostPanelModel: ObservableObject {
         permission = nil
         selectedDevice = nil
         devices = []
+        permissions = [:]
+        blockedAttempt = nil
+        reviewingBeforeStart = false
+        deviceIssue = nil
         revision += 1
     }
 
     private func clearAccess() {
-        controls.end()
         sharing.detach()
         session = nil
-        authorizing = false
         access = HostAccess()
         if case .details = sheet { sheet = nil }
     }
 
-    private func updateDevices(_ certificates: [Data]) {
-        guard devices.map(\.id) != certificates else { return }
-        devices = certificates.map(HostDevice.init)
+    func loadDevices(_ list: HostAccessList) {
+        if permissions != list.permissions { permissions = list.permissions }
+        guard devices.map(\.id) != list.certificates else { return }
+        devices = list.certificates.map(HostDevice.init)
         if selectedDevice.map(devices.contains) != true {
             selectedDevice = devices.count == 1 ? devices.first : nil
         }
     }
 
     private func apply(_ status: HostActivity) {
-        updateDevices(status.certificates)
+        loadDevices(status.devices)
+        if blockedAttempt != status.blockedAttempt {
+            blockedAttempt = status.blockedAttempt
+            if blockedAttempt != nil && status.session == nil {
+                issue = "Connection blocked. Check this device’s access in Paired Devices."
+            }
+        }
         if let request = verifying, status.verifying != request.id {
             verifying = nil
             if status.pairedRequest == request.id,
@@ -284,80 +324,47 @@ package final class HostPanelModel: ObservableObject {
         }
 
         if let current = status.session {
-            authorizing = false
+            if session?.id != current.id {
+                clearAccess()
+                access = permissions[current.peer] ?? HostAccess()
+                selectedDevice = devices.first { $0.id == current.peer }
+                issue = nil
+            }
             if session != current { session = current }
             sharing.attach(status.sharing)
-        } else if session != nil || authorizing {
-            switch session?.phase {
-            case .approved: issue = "Approval expired or the launch failed. Allow a new session to try again."
-            case .starting, nil: issue = "Couldn’t start the stream. Check Screen Recording and allow a new session."
-            case .streaming: issue = nil
-            }
+        } else if let session {
+            issue = session.phase == .starting ? "Couldn’t start the stream. Check Screen Recording and reconnect." : nil
             clearAccess()
         }
     }
 
-    func decide(_ request: HostPairingRequest, pin: String?) {
+    private static let inputHint =
+        "Allow keyboard and mouse control in System Settings or turn it off to continue."
+
+    private func canEnableInput(_ access: HostAccess) -> Bool {
+        !access.connections || !access.input || configuration.inputAccess() || configuration.requestInputAccess()
+    }
+
+    func decide(_ request: HostPairingRequest, pin: String?, access: HostAccess = .all) {
         guard let run, sheet == .pair(request) else { return }
-        if let pin, !(pin.utf8.count == 4 && pin.utf8.allSatisfy({ (48...57).contains($0) })) { return }
+        if let pin {
+            guard pin.utf8.count == 4, pin.utf8.allSatisfy({ (48...57).contains($0) }) else { return }
+            guard canEnableInput(access) else {
+                permission = .accessibility
+                issue = Self.inputHint
+                return
+            }
+        }
         revision += 1
         sheet = nil
+        permission = nil
+        issue = nil
         do {
-            try run.decidePairing(request.id, pin)
+            try run.decidePairing(request.id, pin, access: access)
             if pin == nil { issue = "Pairing declined. No device was added." }
             else { verifying = request }
         } catch {
             issue = "Pairing expired. Request a new PIN on the other device."
-        }
-    }
-
-    func beginApproval() {
-        guard hosting, session == nil, !authorizing, verifying == nil, sheet == nil,
-              let device = selectedDevice, devices.contains(device) else { return }
-        permission = nil
-        issue = nil
-        sheet = .access(device)
-    }
-
-    func allow(_ device: HostDevice, access requested: HostAccess) {
-        guard let run, sheet == .access(device), device == selectedDevice, devices.contains(device),
-              session == nil, !authorizing, let display else { return }
-        permission = nil
-        issue = nil
-        guard configuration.screenAccess() else {
-            sheet = nil
-            stop()
-            permission = .screenRecording
-            issue = "Allow Screen Recording in System Settings, then start hosting again."
-            return
-        }
-        if requested.input && !configuration.inputAccess() && !configuration.requestInputAccess() {
-            permission = .accessibility
-            issue = "macOS hasn’t allowed keyboard and mouse control. Review Privacy & Security or turn off keyboard and mouse to continue."
-            return
-        }
-        let gate = requested.input ? controls.begin() : nil
-        guard !requested.input || gate != nil else {
-            issue = "Keyboard and mouse control is unavailable. Turn it off to continue."
-            return
-        }
-        revision += 1
-        do {
-            try run.authorize(device.id, desktop(display.id, requested, gate), requested.sharing)
-            access = requested
-            authorizing = true
-            sheet = nil
-        } catch {
-            controls.end()
-            issue = "Couldn’t allow this session. Check the paired device and try again."
-        }
-    }
-
-    func cancelAccess() {
-        if case .access = sheet {
-            sheet = nil
-            permission = nil
-            issue = nil
         }
     }
 
@@ -378,36 +385,94 @@ package final class HostPanelModel: ObservableObject {
     }
 
     func showDevices() async {
-        guard !starting, !managing, sheet == nil else { return }
+        guard !starting, !managing, sheet == nil, verifying == nil else { return }
         deviceIssue = nil
         sheet = .devices
         if !hosting { await manageDevices() }
     }
 
-    func manageDevices(removing peer: HostDevice? = nil) async {
+    func cancelDevices() {
+        guard !managing, sheet == .devices else { return }
+        reviewingBeforeStart = false
+        deviceIssue = nil
+        permission = nil
+        sheet = nil
+    }
+
+    func saveDevices(_ changes: [Data: HostAccess]) async {
         guard !managing, !starting, sheet == .devices else { return }
+        let expected = HostAccessList(certificates: devices.map(\.id), permissions: permissions)
+        guard Set(changes.keys) == Set(expected.certificates), changes.values.allSatisfy(\.isValid) else {
+            deviceIssue = "Paired devices changed. Close this window and review them again."
+            return
+        }
+        // Revoking one device must work even if an unrelated client has
+        // input enabled and macOS has since withdrawn that permission.
+        let enablesInput = changes.contains { id, access in
+            guard access.connections && access.input else { return false }
+            let previous = permissions[id]
+            return reviewingBeforeStart || previous?.connections != true || previous?.input != true
+        }
+        if enablesInput && !configuration.inputAccess() && !configuration.requestInputAccess() {
+            permission = .accessibility
+            deviceIssue = Self.inputHint
+            return
+        }
         managing = true
-        defer { managing = false }
         deviceIssue = nil
         let operation = revision
         do {
-            let certificates = try await Task.detached { [run, identity] in
+            let list = try await Task.detached { [run, identity] in
+                if let run { return try run.updateAccess(changes, expected) }
+                return try identity.updateAccess(changes, expected: expected)
+            }.value
+            managing = false
+            guard revision == operation else { return }
+            revision += 1
+            if let peer = session?.peer, permissions[peer] != list.permissions[peer] { clearAccess() }
+            loadDevices(list)
+            issue = nil
+            let shouldStart = reviewingBeforeStart
+            cancelDevices()
+            if shouldStart { start() }
+        } catch {
+            managing = false
+            guard revision == operation else { return }
+            deviceFailure("Couldn’t save access. Check Keychain access and review Paired Devices before starting again.")
+        }
+    }
+
+    func manageDevices(removing peer: HostDevice? = nil) async {
+        guard !managing, !starting, sheet == .devices else { return }
+        managing = true
+        deviceIssue = nil
+        let operation = revision
+        do {
+            let list = try await Task.detached { [run, identity] in
                 if let run {
                     if let peer { try run.revoke(peer.id) }
-                    return run.pairedCertificates()
+                    guard let status = await run.activity() else { throw CancellationError() }
+                    return status.devices
                 }
-                return try identity.devices(removing: peer?.id)
+                return try identity.accessList(removing: peer?.id)
             }.value
+            managing = false
             guard revision == operation else { return }
             revision += 1
             if let peer, session?.peer == peer.id { clearAccess() }
-            updateDevices(certificates)
+            loadDevices(list)
+            if peer != nil { cancelDevices() }
         } catch {
-            let message = peer == nil ? "Couldn’t read paired devices. Check Daylight’s Keychain access." :
-                "Couldn’t save the change. Check Keychain access and forget the device again before quitting."
-            if hosting { stop() }
-            if sheet == .devices { deviceIssue = message }
-            else { issue = message }
+            managing = false
+            guard revision == operation else { return }
+            deviceFailure(peer == nil ? "Couldn’t read paired devices. Check Daylight’s Keychain access." :
+                "Couldn’t save the change. Check Keychain access and forget the device again before quitting.")
         }
+    }
+
+    private func deviceFailure(_ message: String) {
+        if hosting { stop() }
+        if sheet == .devices { deviceIssue = message }
+        else { issue = message }
     }
 }
