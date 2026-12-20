@@ -116,9 +116,13 @@ on an explicit unprivileged port at 127.0.0.1. It refuses redirects.
    freed.
 7. Video and audio travel as paced datagrams carrying the existing GameStream
    packets and parity. A lost picture brings a rate-limited keyframe. The
-   client puts audio back in order, waits for a missing packet only until it
-   is evidently late, conceals it with Opus and feeds the existing playback
-   queue. Input travels on the control stream in moonlight's own byte format.
+   client puts audio back in order and waits for a missing packet only until
+   it is evidently late. It then rebuilds the packet from its block's parity
+   if four of the block's six packets have arrived, and conceals it with Opus
+   otherwise. The client feeds the existing playback queue and reads how much
+   audio waits from that queue itself, so switching to an output that reads
+   less at a time cannot cut the sound. Input travels on the control stream
+   in moonlight's own byte format.
    Clipboard and files use one more stream of the same connection, bound by
    the same gate and Rust grant check as on LAN, and only in directions both
    Macs allow.
