@@ -76,9 +76,18 @@ streaming libraries under `.build/daylight-deps`. Subsequent builds reuse
 them. See the [dependency list](Scripts/dependencies.md) for details.
 The versioned build and ZIP use ad hoc signing. These scripts do
 not install or notarize the app. Run `./Scripts/build-app.sh debug` for a debug
-build or `./Scripts/package-app.sh` for a ZIP and checksum. Third-party
-notices are in the bundle under `Contents/Resources/Licenses`. Review
-[licensing and source obligations](docs/architecture.md) before distribution.
+build or `./Scripts/package-app.sh` for a ZIP and checksum.
+
+### Licence and source
+
+Daylight is licensed under the [GNU General Public License, version 3 only](LICENSE)
+(`GPL-3.0-only`). The app includes the licence and third-party notices in
+`Contents/Resources/Licenses`. Third-party components retain their own licences.
+
+For the release build, use the [1.3.0 source](https://github.com/purinda/daylight/archive/refs/tags/v1.3.0.zip)
+and the [build instructions](#build-and-open). The [native dependency list](Scripts/dependencies.md)
+and [Cargo lockfile](Rust/daylight-host/Cargo.lock) identify the exact sources
+used by the build.
 
 ### Sign local builds with Apple Development
 

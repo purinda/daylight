@@ -47,6 +47,7 @@ mv "$executable" "$app/Contents/MacOS/Daylight"
 install -m 644 Packaging/Info.plist "$app/Contents/"
 install -m 644 Packaging/Daylight.icns docs/mockups/alpine-dawn.png "$app/Contents/Resources/"
 install -m 644 Linux/daylight_clipboard.py "$app/Contents/Resources/"
+install -m 644 LICENSE "$app/Contents/Resources/Licenses/Daylight.txt"
 install -m 644 .build/daylight-deps/licenses/*.txt "$app/Contents/Resources/Licenses/"
 if [ "$(uname -m)" = arm64 ]; then
   install -m 644 .build/daylight-host/notices.txt "$app/Contents/Resources/Licenses/daylight-host-dependencies.txt"

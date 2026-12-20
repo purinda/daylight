@@ -20,10 +20,10 @@ and mapping errors into Swift.
 and behaviour reference. A Mac-only app can use native views and media APIs
 without taking on Qt, SDL or the full FFmpeg rendering stack.
 
-The core is [GPLv3](https://github.com/moonlight-stream/moonlight-common-c/blob/master/LICENSE.txt).
-Plan for GPL-compatible distribution of a linked client, including notices and
-corresponding source. Review dependencies and distribution terms before shipping.
-No licence has been chosen for Daylight.
+Daylight is licensed under [GPLv3 only](../LICENSE). The app bundles
+Daylight’s licence alongside the [Moonlight core’s licence](https://github.com/moonlight-stream/moonlight-common-c/blob/bf0fe07b3df9b1250c9627bbebe18c30c7b5118b/LICENSE.txt)
+and the other dependency notices. See [licence and source](../README.md#licence-and-source)
+for the matching release source and build instructions.
 
 ## From address to first frame
 

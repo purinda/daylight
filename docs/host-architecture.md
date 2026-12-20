@@ -225,10 +225,10 @@ stops the media and input. Both keep pairing and the listener intact.
    modes that have passed negotiation and hardware checks.
 
 No Sunshine installation, game launcher, WAN forwarding or web admin
-interface is required. Write original host code from protocol observations
-and interoperability tests. Before distribution review dependency notices,
-source delivery for the [existing linked core](architecture.md), host
-dependencies and codec terms. This design makes no project licence change.
+interface is required. The embedded host is original code based on protocol
+observations and interoperability tests. It shares Daylight’s [GPLv3 licence](../LICENSE).
+The [dependency list](../Scripts/dependencies.md) describes the native and
+Rust libraries and how the build collects their notices.
 
 ### Current loopback stream
 
