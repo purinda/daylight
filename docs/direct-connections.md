@@ -91,7 +91,12 @@ on an explicit unprivileged port at 127.0.0.1. It refuses redirects.
    client retries. A newer request from the same device replaces its older one.
 2. A paired client and active host each acquire a cancellable lease. The
    host checks its current pairing, connection permission and source
-   restriction. The coordinator cannot enroll or approve a device.
+   restriction. The coordinator cannot enroll or approve a device. The client
+   takes its lease and starts the attempt's 12-second deadline before it
+   sends the wake request. The deadline, forgetting the host, a newer attempt
+   or cancelling the attempt ends it at once, without waiting for the wake
+   request, and a wake request that arrives late goes no further. A request
+   the directory queued for an attempt that ended is withdrawn exactly once.
 3. The peers use the existing pairing certificates to derive a shared
    lookup identifier. They sign their observed IPv4 address and UDP port,
    timestamp, random attempt ID and fresh TLS certificate fingerprint.
@@ -117,16 +122,31 @@ on an explicit unprivileged port at 127.0.0.1. It refuses redirects.
 7. Video and audio travel as paced datagrams carrying the existing GameStream
    packets and parity. A lost picture brings a rate-limited keyframe. If the
    lost picture had no parity, the host lowers the bitrate first, so the
-   keyframe sent in answer has parity. The client puts audio back in order and waits for a missing packet only until
+   keyframe sent in answer has parity. A repeated request that arrives while
+   that keyframe is still being sent, or within 500 ms after it left, is
+   taken as answered. A later one brings another keyframe, so losing the
+   answer cannot stop recovery. At most eight pictures, about 133 ms at 60
+   frames a second, wait for the client's decoder. A picture that finds no
+   room drops the waiting chain, and decoding resumes at the next keyframe,
+   which the client asks for. Reports and keyframe requests never wait behind
+   a slow decode. If pictures stop decoding while other media still arrives,
+   the client asks for a keyframe every second. It ends the desktop when no
+   picture has decoded 10 seconds after it started, or 5 seconds after the
+   last one, so input never goes on behind a frozen picture.
+   The client puts audio back in order and waits for a missing packet only until
    it is evidently late. It then rebuilds the packet from its block's parity
    if four of the block's six packets have arrived, and conceals it with Opus
    otherwise. The client feeds the existing playback queue and reads how much
    audio waits from that queue itself, so switching to an output that reads
-   less at a time cannot cut the sound. Input travels on the control stream
-   in moonlight's own byte format.
+   less at a time cannot cut the sound. An output that reads up to 4,096
+   frames at a time still gets whole reads, from a queue of 8,192 frames.
+   The LAN stream keeps its queue of 4,096. Audio delay grows with the read:
+   on a steady simulated path, about 60 ms at 512 frames and about 245 ms at
+   4,096. Input travels on the control stream in moonlight's own byte format.
    Clipboard and files use one more stream of the same connection, bound by
    the same gate and Rust grant check as on LAN, and only in directions both
-   Macs allow.
+   Macs allow. Cancelling a wait for that stream ends only that wait, and a
+   client that cancels before opening it can still open it later.
 8. Either side says why a desktop ended: the client stopped, the host ended
    it, access changed, hosting stopped, media failed, a protocol error, or the
    link was lost. Changing access or stopping hosting stops media, input and
@@ -138,7 +158,11 @@ on an explicit unprivileged port at 127.0.0.1. It refuses redirects.
    about five seconds after the network goes. The host gives up after ten
    seconds of silence. A client that reconnects sooner gets its desktop back:
    the host ends that device's old desktop and sharing as the new link
-   arrives, and the new link's launch starts afresh.
+   arrives, and the new link's launch starts afresh. Releasing the client's
+   session ends its desktop as stopping it would. No ending waits for a
+   picture still being decoded: the host, the link, audio and the owner
+   learn of it at once, and the receiver's last bitrate suggestion stays
+   readable as the desktop ends and afterwards.
 
 The video path uses VideoToolbox, the existing Rust GameStream packetizer and
 the existing nanors recovery format. The receiver bounds reordering to three
@@ -221,7 +245,8 @@ crossed a real network or router.**
 Input and both sharing directions ran on the same link as 1440p and 4K video.
 Client audio playback is tested in virtual time over steady, jittery, lossy,
 stalled and drifting paths, and through an impaired in-memory link into a
-simulated output device. Nothing plays on a real device in tests.
+simulated output device that reads from 256 to 8,192 frames at a time, or
+changes its read size while it plays. Nothing plays on a real device in tests.
 `./Scripts/test-direct.py` runs every direct suite against the local
 coordinator.
 
@@ -257,3 +282,8 @@ coordinator.
 - [ ] Measure sustained frame rate and latency across real networks.
 - [ ] Typing Mac text as keystrokes needs moonlight's text session, so it is
   off for direct desktops. The shared clipboard works.
+- [ ] Decide whether the LAN stream should use the larger audio queue. Today
+  an output that reads 4,096 frames at a time never gets a whole read on LAN.
+  Direct desktops already use 8,192 frames.
+- [ ] Lower the audio delay on outputs that read thousands of frames at a
+  time. It needs playback timed to the output's reads.
