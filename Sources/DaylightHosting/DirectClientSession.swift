@@ -22,7 +22,8 @@ typealias DirectClientMediaFactory = @Sendable (
 
 /// The client side of one direct desktop over an authenticated link. The host
 /// decides the configuration. Media starts only when the client plays, after
-/// its receiver is reading.
+/// its receiver is reading. The desktop lasts only while its owner holds the
+/// session: releasing one that has not ended ends it as `stop()` would.
 final class DirectClientSession: @unchecked Sendable {
     enum Failure: Error, Equatable {
         case refused(DirectRefusal)
@@ -63,6 +64,18 @@ final class DirectClientSession: @unchecked Sendable {
         queue.setSpecific(key: queueKey, value: true)
     }
 
+    /// The owner let go of a desktop it never stopped. Nothing here can hold
+    /// the session, and `ended` is not called.
+    deinit {
+        if case .ended = phase { return }
+        let (media, channel, link, queue) = (media, channel, link, queue)
+        queue.async {
+            media?.stop()
+            channel.finish(.end(.disconnected))
+            queue.asyncAfter(deadline: .now() + Self.endingGrace) { link.stop() }
+        }
+    }
+
     /// Ask the host for a desktop over a new link. Returns once the host has
     /// committed to a configuration. The link is closed on any failure.
     static func launch(_ request: DirectLaunchRequest, over link: DirectSession,
@@ -71,7 +84,8 @@ final class DirectClientSession: @unchecked Sendable {
         let queue = DispatchQueue(label: "app.daylight.direct.client", qos: .userInteractive)
         let channel = DirectControlChannel(connection: link.transport.connection, queue: queue)
         let router = Router()
-        channel.start { [router] result in router.receive(result, channel: channel) }
+        // Weak, so the channel never keeps itself or the session alive.
+        channel.start { [router, weak channel] result in router.receive(result, channel: channel) }
         let reply: DirectLaunchReply
         do {
             reply = try await withTaskCancellationHandler {
@@ -100,7 +114,8 @@ final class DirectClientSession: @unchecked Sendable {
 
     /// Arm the receiver, then ask the host to start capture. Throws if the
     /// desktop has already ended. `ended` reports a later ending once, on the
-    /// session's queue: never wait there for another queue.
+    /// session's queue, unless the owner lets go first: never wait there for
+    /// another queue. It may release the session.
     func play(video: @escaping Video, ended: @escaping Ended) throws {
         dispatchPrecondition(condition: .notOnQueue(queue))
         try queue.sync {
@@ -219,9 +234,11 @@ final class DirectClientSession: @unchecked Sendable {
     }
 
     /// Owns deliveries until the session exists, then hands them over in order.
+    /// It holds the session weakly, so the owner alone decides how long it lasts.
     private final class Router: @unchecked Sendable {
         private var negotiation: CheckedContinuation<DirectLaunchReply, Error>?
-        private var session: DirectClientSession?
+        private weak var session: DirectClientSession?
+        private var attached = false
         private var early = [Result<DirectControlMessage, Error>]()
         private var negotiating = true
         private var failure: Error?
@@ -233,9 +250,9 @@ final class DirectClientSession: @unchecked Sendable {
             send()
         }
 
-        func receive(_ result: Result<DirectControlMessage, Error>, channel: DirectControlChannel) {
+        func receive(_ result: Result<DirectControlMessage, Error>, channel: DirectControlChannel?) {
             guard negotiating else {
-                if let session { session.handle(result) } else { early.append(result) }
+                if attached { session?.handle(result) } else { early.append(result) }
                 return
             }
             switch result {
@@ -244,7 +261,7 @@ final class DirectClientSession: @unchecked Sendable {
             case .success(.end(let reason)): resolve(.failure(Failure.ended(reason)))
             case .failure(let error): resolve(.failure(Failure.ended(DirectClientSession.reason(for: error))))
             case .success:
-                channel.finish(.end(.protocolError))
+                channel?.finish(.end(.protocolError))
                 resolve(.failure(Failure.ended(.protocolError)))
             }
         }
@@ -266,6 +283,7 @@ final class DirectClientSession: @unchecked Sendable {
 
         func attach(_ session: DirectClientSession) {
             self.session = session
+            attached = true
             early.forEach(session.handle)
             early.removeAll()
         }

@@ -237,6 +237,139 @@ final class DirectClientSessionTests: LoopbackTestCase {
         }
     }
 
+    func testReleasingADesktopWithoutStoppingItEndsItsMediaLinkAndSharingOnBothDevices() async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        let (client, peer) = try await pairDirectClient(hosting.run)
+        var asking = request
+        asking.sharing = HostAccess.all.sharing
+        let receivers = FakeClientMediaFactory()
+        let link = try await link(hosting.run, client, peer)
+        let ended = OSAllocatedUnfairLock<[DirectEndReason]>(initialState: [])
+        weak var released: DirectClientSession?
+        let remote: SharingSession
+        do {
+            let session = try await DirectClientSession.launch(asking, over: link, media: receivers.factory)
+            try session.play(video: { _, _ in true }, ended: { reason in ended.withLock { $0.append(reason) } })
+            try await wait { hosting.media.media.first?.calls.started == 1 }
+            remote = try await SharingSession.connect(direct: session, grants: asking.sharing)
+            released = session
+        }
+        defer { remote.stop() }
+        try await wait { hosting.run.sharing() != nil }
+        let local = try XCTUnwrap(hosting.run.sharing())
+
+        // Its owner let go while it played, and nothing else holds it.
+        try await wait { released == nil }
+        let receiver = try XCTUnwrap(receivers.media.first)
+        try await wait { receiver.calls.stopped == 1 }
+        // The control stream that carries keepalives closes with the link.
+        try await wait { link.isRevoked && link.transport.connection.state == .cancelled }
+        try await wait { await hosting.run.activity()?.session == nil }
+        XCTAssertEqual(hosting.media.media.first?.calls.stopped, 1)
+        try await wait { remote.permissions.isEmpty && local.permissions.isEmpty && hosting.run.sharing() == nil }
+        // Nothing reaches an owner that let go, even from media reporting late.
+        receiver.failed(DirectError.network)
+        receiver.sendControl(Data([9]))
+        XCTAssertEqual(ended.withLock { $0 }, [])
+
+        // A desktop released before it plays ends on the host too.
+        let unplayed = try await self.link(hosting.run, client, peer)
+        weak var launched: DirectClientSession?
+        do {
+            let session = try await DirectClientSession.launch(request, over: unplayed, media: receivers.factory)
+            launched = session
+            let activity = await hosting.run.activity()
+            XCTAssertNotNil(activity?.session)
+        }
+        try await wait { launched == nil }
+        try await wait { unplayed.isRevoked }
+        try await wait { await hosting.run.activity()?.session == nil }
+        XCTAssertEqual(receivers.media.count, 1, "An unplayed desktop made media")
+    }
+
+    func testStopIsIdempotentAndEveryRacingEndingReportsOnce() async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        let (client, peer) = try await pairDirectClient(hosting.run)
+        typealias Playing = (session: DirectClientSession, link: DirectSession, receiver: FakeClientMedia,
+                             ended: OSAllocatedUnfairLock<[DirectEndReason]>)
+        let playing = { () async throws -> Playing in
+            let receivers = FakeClientMediaFactory()
+            let link = try await self.link(hosting.run, client, peer)
+            let session = try await DirectClientSession.launch(self.request, over: link, media: receivers.factory)
+            let ended = OSAllocatedUnfairLock<[DirectEndReason]>(initialState: [])
+            try session.play(video: { _, _ in true }, ended: { reason in ended.withLock { $0.append(reason) } })
+            try await self.wait { hosting.media.media.last?.calls.started == 1 }
+            return (session, link, try XCTUnwrap(receivers.media.first), ended)
+        }
+        /// Play waits for the session's queue, so every ending queued before it has run.
+        func settled(_ session: DirectClientSession) {
+            XCTAssertThrowsError(try session.play(video: { _, _ in true }, ended: { _ in }))
+        }
+
+        // Stops from several threads end the desktop once, and later ones change nothing.
+        do {
+            let desktop = try await playing()
+            DispatchQueue.concurrentPerform(iterations: 8) { _ in desktop.session.stop() }
+            try await wait { await hosting.run.activity()?.session == nil }
+            desktop.session.stop()
+            settled(desktop.session)
+            XCTAssertEqual(desktop.ended.withLock { $0 }, [.disconnected])
+            XCTAssertEqual(desktop.receiver.calls.stopped, 1)
+        }
+
+        // Media failing just before a stop, or the host ending just after one, adds no second ending.
+        for hostEnds in [false, true] {
+            let desktop = try await playing()
+            let activity = await hosting.run.activity()
+            let id = try XCTUnwrap(activity?.session?.id)
+            if !hostEnds { desktop.receiver.failed(DirectError.network) }
+            desktop.session.stop()
+            if hostEnds { hosting.run.endSession(id) }
+            try await wait { await hosting.run.activity()?.session == nil }
+            // The link closes after the grace a media failure waits for the host's reason.
+            try await wait { desktop.link.isRevoked }
+            settled(desktop.session)
+            XCTAssertEqual(desktop.ended.withLock { $0 }, [.disconnected])
+            XCTAssertEqual(desktop.receiver.calls.stopped, 1)
+        }
+
+        // An owner may let go of the desktop from its own ending callback.
+        do {
+            let owner = OSAllocatedUnfairLock<DirectClientSession?>(initialState: nil)
+            weak var released: DirectClientSession?
+            do {
+                let session = try await DirectClientSession.launch(request, over: link(hosting.run, client, peer),
+                                                                   media: FakeClientMediaFactory().factory)
+                try session.play(video: { _, _ in true }, ended: { _ in owner.withLock { $0 = nil } })
+                owner.withLock { $0 = session }
+                released = session
+            }
+            try await wait { hosting.media.media.last?.calls.started == 1 }
+            let activity = await hosting.run.activity()
+            hosting.run.endSession(try XCTUnwrap(activity?.session?.id))
+            try await wait { released == nil }
+            XCTAssertNil(owner.withLock { $0 })
+        }
+
+        // An owner that lets go just as the host ends the desktop hears of it at most once.
+        do {
+            weak var released: DirectClientSession?
+            let ended: OSAllocatedUnfairLock<[DirectEndReason]>
+            do {
+                let desktop = try await playing()
+                ended = desktop.ended
+                released = desktop.session
+                let activity = await hosting.run.activity()
+                hosting.run.endSession(try XCTUnwrap(activity?.session?.id))
+            }
+            try await wait { released == nil }
+            try await wait { await hosting.run.activity()?.session == nil }
+            XCTAssertTrue([[], [.endedByHost]].contains(ended.withLock { $0 }), "\(ended.withLock { $0 })")
+        }
+    }
+
     func testDirectInputArrivesExactlyAsItDoesThroughMoonlight() async throws {
         let hosting = try await startHosting()
         defer { hosting.host.stop() }
