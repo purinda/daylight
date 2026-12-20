@@ -82,9 +82,12 @@ final class DirectTransport: @unchecked Sendable {
     }
 
     /// Client only: open the one additional reliable stream, started on
-    /// `queue`. It shares this connection's authentication. Once per connection.
+    /// `queue`. It shares this connection's authentication. Once per
+    /// connection: a caller cancelled before the open leaves the stream for a
+    /// later call, but one cancelled while it opens ends that stream.
     func openStream(on queue: DispatchQueue, timeout: Duration = .seconds(5)) async throws -> NWConnection {
         guard !host, !stopped.withLock({ $0 }) else { throw Failure.closed }
+        try Task.checkCancellation()
         let created = await withCheckedContinuation { continuation in
             self.queue.async { [group, streams] in continuation.resume(returning: streams.open(in: group)) }
         }
@@ -96,6 +99,9 @@ final class DirectTransport: @unchecked Sendable {
         }
         return opened
     }
+
+    /// True while a host's accept waits for the client's stream. Read only.
+    var isAwaitingStream: Bool { streams.isWaiting }
 
     /// Host only: the one additional stream the peer opened, started on
     /// `queue`. A stream that arrives before this call waits for it. Without
@@ -218,6 +224,8 @@ final class DirectTransport: @unchecked Sendable {
         init(retaining: [NWConnection]) {
             state = OSAllocatedUnfairLock(initialState: State(retained: retaining))
         }
+
+        var isWaiting: Bool { state.withLock { $0.waiting != nil } }
 
         func open(in group: NWConnectionGroup) -> NWConnection? {
             state.withLock { state in

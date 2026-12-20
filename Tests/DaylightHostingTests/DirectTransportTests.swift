@@ -106,7 +106,7 @@ final class DirectTransportTests: XCTestCase {
         defer { host.stop(); client.stop() }
         let queue = DispatchQueue(label: "test.daylight.direct.stream")
         // Without a timeout, only its cancellation can end this accept.
-        let cancelled = Accepting(cancelledFirst: true) { try await host.acceptStream(on: queue) }
+        let cancelled = StreamCall(cancelledFirst: true) { try await host.acceptStream(on: queue) }
         try await until(.seconds(1), "The cancelled accept kept waiting") { cancelled.ending != nil }
         assertCancelled(cancelled)
         try await assertTheNextAcceptTakesTheClientsStream(host, client, on: queue)
@@ -116,13 +116,22 @@ final class DirectTransportTests: XCTestCase {
         let (host, client) = try await DirectLoopbackPeers().connect()
         defer { host.stop(); client.stop() }
         let queue = DispatchQueue(label: "test.daylight.direct.stream")
-        let waiting = Accepting { try await host.acceptStream(on: queue) }
-        // The accept asks for the stream as soon as it starts. Whether or not
-        // it already waits when the cancellation lands, it ends at once.
-        try await until { waiting.started }
+        let waiting = StreamCall { try await host.acceptStream(on: queue) }
+        try await until(.seconds(1), "The accept never waited for the stream") { host.isAwaitingStream }
         waiting.cancel()
         try await until(.seconds(1), "The cancelled accept kept waiting") { waiting.ending != nil }
         assertCancelled(waiting)
+        XCTAssertFalse(host.isAwaitingStream)
+        try await assertTheNextAcceptTakesTheClientsStream(host, client, on: queue)
+    }
+
+    func testAnOpenCancelledBeforeItStartsLeavesTheClientsStreamForTheNext() async throws {
+        let (host, client) = try await DirectLoopbackPeers().connect()
+        defer { host.stop(); client.stop() }
+        let queue = DispatchQueue(label: "test.daylight.direct.stream")
+        let cancelled = StreamCall(cancelledFirst: true) { try await client.openStream(on: queue) }
+        try await until(.seconds(1), "The cancelled open kept going") { cancelled.ending != nil }
+        assertCancelled(cancelled)
         try await assertTheNextAcceptTakesTheClientsStream(host, client, on: queue)
     }
 
@@ -131,8 +140,8 @@ final class DirectTransportTests: XCTestCase {
         defer { host.stop(); client.stop() }
         let queue = DispatchQueue(label: "test.daylight.direct.stream")
         // A cancelled accept ends alone, whether the other already waits or not.
-        let waiting = Accepting { try await host.acceptStream(on: queue) }
-        let cancelled = Accepting(cancelledFirst: true) { try await host.acceptStream(on: queue) }
+        let waiting = StreamCall { try await host.acceptStream(on: queue) }
+        let cancelled = StreamCall(cancelledFirst: true) { try await host.acceptStream(on: queue) }
         try await until(.seconds(1), "The cancelled accept kept waiting") { cancelled.ending != nil }
         assertCancelled(cancelled)
         // The other accept takes the client's stream, with its data.
@@ -146,10 +155,9 @@ final class DirectTransportTests: XCTestCase {
         XCTAssertEqual(greeting, Data("hello".utf8))
     }
 
-    private func assertCancelled(_ accepting: Accepting, file: StaticString = #filePath, line: UInt = #line) {
-        guard case .failure(let error) = accepting.ending, error is CancellationError else {
-            return XCTFail("The cancelled accept ended with \(String(describing: accepting.ending))",
-                           file: file, line: line)
+    private func assertCancelled(_ call: StreamCall, file: StaticString = #filePath, line: UInt = #line) {
+        guard case .failure(let error) = call.ending, error is CancellationError else {
+            return XCTFail("The cancelled call ended with \(String(describing: call.ending))", file: file, line: line)
         }
     }
 
@@ -158,7 +166,12 @@ final class DirectTransportTests: XCTestCase {
     private func assertTheNextAcceptTakesTheClientsStream(_ host: DirectTransport, _ client: DirectTransport,
                                                           on queue: DispatchQueue, file: StaticString = #filePath,
                                                           line: UInt = #line) async throws {
-        let opened = try await client.openStream(on: queue)
+        let opened: NWConnection
+        do {
+            opened = try await client.openStream(on: queue)
+        } catch {
+            return XCTFail("The client could not open its stream: \(error)", file: file, line: line)
+        }
         try await write(Data("hello".utf8), to: opened)
         let accepted = try await host.acceptStream(on: queue, within: .seconds(2))
         let greeting = try await read(5, from: accepted)
@@ -261,31 +274,25 @@ final class DirectTransportTests: XCTestCase {
     }
 }
 
-/// An accept running in its own task. It keeps how the accept ended, so a
-/// test can wait for that without awaiting a task that may never end.
-private struct Accepting {
-    private struct State {
-        var started = false
-        var ending: Result<NWConnection, Error>?
-    }
-    private let state: OSAllocatedUnfairLock<State>
+/// An open or accept running in its own task. It keeps how the call ended,
+/// so a test can wait for that without awaiting a task that may never end.
+private struct StreamCall {
+    private let state: OSAllocatedUnfairLock<Result<NWConnection, Error>?>
     private let task: Task<Void, Never>
 
-    /// - Parameter cancelledFirst: cancel the task before the accept starts.
-    init(cancelledFirst: Bool = false, _ accept: @escaping @Sendable () async throws -> NWConnection) {
-        let state = OSAllocatedUnfairLock(initialState: State())
+    /// - Parameter cancelledFirst: cancel the task before the call starts.
+    init(cancelledFirst: Bool = false, _ call: @escaping @Sendable () async throws -> NWConnection) {
+        let state = OSAllocatedUnfairLock<Result<NWConnection, Error>?>(initialState: nil)
         self.state = state
         task = Task {
             if cancelledFirst { withUnsafeCurrentTask { $0?.cancel() } }
-            state.withLock { $0.started = true }
             let ending: Result<NWConnection, Error>
-            do { ending = .success(try await accept()) } catch { ending = .failure(error) }
-            state.withLock { $0.ending = ending }
+            do { ending = .success(try await call()) } catch { ending = .failure(error) }
+            state.withLock { $0 = ending }
         }
     }
 
-    var started: Bool { state.withLock { $0.started } }
-    var ending: Result<NWConnection, Error>? { state.withLock { $0.ending } }
+    var ending: Result<NWConnection, Error>? { state.withLock { $0 } }
 
     func cancel() { task.cancel() }
 }
