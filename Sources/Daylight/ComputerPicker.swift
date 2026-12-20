@@ -114,7 +114,7 @@ struct ComputerPicker: View {
             List(selection: $sidebarSelection) {
                 ForEach(library.computers) { computer in
                     ComputerSidebarLabel(name: computer.name, online: accountHosts.host(id: computer.id) != nil)
-                        .listRowBackground(accountHosts.state == .disabled ? nil : selectionBackground(.computer(computer.id)))
+                        .listRowBackground(selectionBackground(.computer(computer.id)))
                         .help(computer.endpoint.displayAddress)
                         .contextMenu {
                             Button("Forget Computer…") { pendingRemoval = computer }
@@ -137,7 +137,7 @@ struct ComputerPicker: View {
                 .font(.system(size: 15, weight: .medium))
                 .padding(.vertical, 9)
                 .accessibilityValue(hosting.connected ? "Connected" : hosting.hosting ? "Available" : "Off")
-                .listRowBackground(accountHosts.state == .disabled ? nil : selectionBackground(.hosting))
+                .listRowBackground(selectionBackground(.hosting))
                 .accessibilityIdentifier("host-this-mac")
                 .tag(ComputerLibrary.Destination.hosting)
                 #endif
