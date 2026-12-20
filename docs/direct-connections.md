@@ -14,7 +14,7 @@ migration of saved devices or credentials.
 ## Find another Mac
 
 The coordinator project lives alongside this checkout in
-`../daylight-cordinator`. Its `docs/architecture.md` is the product-facing guide.
+`../daylight-coordinator`. Its `docs/architecture.md` is the product-facing guide.
 See its README for the local test credential file and
 `docs/dashboard.md` for owner access. The coordinator is a separate service.
 Daylight's embedded host still runs only while the app is open.

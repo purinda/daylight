@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
-server = Path(os.environ.get("DAYLIGHT_COORDINATOR_DIR", root.parent / "daylight-cordinator"))
+server = Path(os.environ.get("DAYLIGHT_COORDINATOR_DIR", root.parent / "daylight-coordinator"))
 if not (server / "Cargo.toml").is_file():
     sys.exit("Set DAYLIGHT_COORDINATOR_DIR to the coordinator source directory.")
 os.chdir(root)
@@ -28,7 +28,7 @@ subprocess.run(["./Scripts/prepare-dependencies.sh"], env=env, check=True)
 build = subprocess.check_output(["cargo", "build", "--locked", "--message-format=json-render-diagnostics"],
                                 cwd=server, env=env, text=True)
 binary = next(item["executable"] for item in map(json.loads, build.splitlines())
-              if item.get("executable") and item["target"]["name"] == "daylight-cordinator")
+              if item.get("executable") and item["target"]["name"] == "daylight-coordinator")
 with tempfile.TemporaryDirectory(prefix="daylight-tests-") as directory:
     credentials = Path(directory) / "devices.json"
     accounts = []
