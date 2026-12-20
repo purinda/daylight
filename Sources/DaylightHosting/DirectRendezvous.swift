@@ -85,7 +85,7 @@ struct DirectRendezvous {
     let identity: DirectPeerIdentity
     let fingerprint: Data
     let localAddress: IPv4Address
-    var allowedAddress: IPv4Address?
+    var allowedAddress: HostSource?
 
     private static let size = 408
     private static var now: UInt64 { UInt64(max(0, Date().timeIntervalSince1970)) }
@@ -175,7 +175,7 @@ struct DirectRendezvous {
                     let peer = try DirectClaim.verified(data.suffix(320), by: identity, coordinator: coordinator,
                                                         at: Self.now)
                     guard peer.endpoint != observed, peer.session != session, peer.fingerprint != fingerprint,
-                          allowedAddress == nil || allowedAddress == peer.endpoint.address
+                          allowedAddress == nil || allowedAddress == HostSource(peer.endpoint.address)
                     else { throw DirectError.untrustedPeer }
                     candidate = peer
                 default: break

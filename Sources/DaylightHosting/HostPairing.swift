@@ -285,6 +285,11 @@ final class HostPairing {
 
     func isTrusted(_ der: Data) -> Bool { record.trusted.contains(der) }
 
+    func directIdentity(for peer: Data) throws -> DirectPeerIdentity {
+        guard isTrusted(peer), record.permissions[peer]?.connections == true else { throw Failure.denied }
+        return try DirectPeerIdentity(local: record.credentials, peerDER: peer, role: .host)
+    }
+
     func revoke(_ der: Data) throws {
         if step?.client?.der == der || waiting?.client.der == der { clearPending() }
         guard record.remove(der) else { return }

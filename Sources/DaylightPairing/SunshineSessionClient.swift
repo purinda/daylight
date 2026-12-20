@@ -17,6 +17,9 @@ public actor SunshineSessionClient {
     // Older pairings have no picker label. Remember a verified Daylight
     // client ID for this run without rewriting any credentials on Connect.
     private var legacyDaylightClients = [UUID: UUID]()
+    private var directPeers = [UUID: DirectPeerLease]()
+
+    deinit { directPeers.values.forEach { $0.revoke() } }
 
     public init() { self.init(store: KeychainStore()) }
     init(store: any PairingStore, send: @escaping SendRequest = { http, path, query, timeout in
@@ -47,10 +50,17 @@ public actor SunshineSessionClient {
         return try DirectPeerIdentity(local: pairing.client, peerDER: pairing.serverDER, role: .client)
     }
 
+    package func beginDirectConnection(to id: UUID) throws -> DirectPeerLease {
+        let lease = try DirectPeerLease(directPeerIdentity(for: id))
+        directPeers.updateValue(lease, forKey: id)?.revoke()
+        return lease
+    }
+
     public func forget(id: UUID) async throws {
         try Task.checkCancellation()
         guard !busy else { throw SessionError.busy }
         try store.remove(id)
+        directPeers.removeValue(forKey: id)?.revoke()
         legacyDaylightClients[id] = nil
     }
 
@@ -72,6 +82,7 @@ public actor SunshineSessionClient {
         pairing.daylight = verified.daylightEndpoint != nil
         try Task.checkCancellation()
         try store.save(pairing, for: id)
+        directPeers.removeValue(forKey: id)?.revoke()
         legacyDaylightClients[id] = nil
     }
 

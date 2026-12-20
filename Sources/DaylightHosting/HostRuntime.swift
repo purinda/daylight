@@ -1,6 +1,7 @@
 import CDaylightHost
 import CryptoKit
 import DaylightHosts
+import DaylightPairing
 import Foundation
 
 /// A local session ID follows one launch through setup and the first picture.
@@ -38,6 +39,7 @@ struct HostRun: Sendable {
     let port: UInt16
     let securePort: UInt16
     let streamPort: UInt16?
+    let directPeer: @Sendable (Data) throws -> (DirectPeerLease, HostRoute.Binding)
     let approve: @Sendable (String) throws -> Void
     let pendingPairing: @Sendable () -> HostPairingRequest?
     let pairWithAccess: @Sendable (UUID, String?, HostAccess) throws -> Void
@@ -101,6 +103,7 @@ final class HostRuntime: @unchecked Sendable {
         var hevc: HEVCOffer?
         var authorization: Authorization?
         var savedHosting: SavedHosting?
+        var directPeers = [Data: DirectPeerLease]()
         var blockedAttempt: UUID?
         var current: HostActivity.Session?
         let sharing: SharingGate?
@@ -143,6 +146,8 @@ final class HostRuntime: @unchecked Sendable {
         }
 
         func stop() {
+            directPeers.values.forEach { $0.revoke() }
+            directPeers.removeAll()
             publication?.stop()
             monitor.cancel()
             authorization = nil
@@ -285,7 +290,16 @@ final class HostRuntime: @unchecked Sendable {
                 }
                 guard configured else { throw Failure.invalidConfiguration }
                 return HostRun(id: id, address: route.local, port: port, securePort: securePort,
-                               streamPort: streamPort, approve: { [weak self] pin in
+                               streamPort: streamPort, directPeer: { [weak self] peer in
+                    guard let self else { throw CancellationError() }
+                    return try self.queue.sync {
+                        guard let service = self.service, service.generation == generation,
+                              service.savedHosting != nil, service.route.available else { throw CancellationError() }
+                        let lease = try DirectPeerLease(service.pairing.directIdentity(for: peer))
+                        service.directPeers.updateValue(lease, forKey: peer)?.revoke()
+                        return (lease, service.route.binding)
+                    }
+                }, approve: { [weak self] pin in
                     guard let self else { throw CancellationError() }
                     try self.queue.sync {
                         guard let service = self.service, service.generation == generation else { throw CancellationError() }
@@ -385,6 +399,9 @@ final class HostRuntime: @unchecked Sendable {
                 throw CancellationError()
             }
             guard service.pairing.accessList == expected else { throw HostIdentityError.conflict }
+            for peer in expected.certificates where expected.permissions[peer] != permissions[peer] {
+                service.directPeers.removeValue(forKey: peer)?.revoke()
+            }
             if let peer = service.current?.peer, expected.permissions[peer] != permissions[peer] {
                 service.endStream()
                 _ = daylight_host_revoke(handle, Array(SHA256.hash(data: peer)))
@@ -418,6 +435,7 @@ final class HostRuntime: @unchecked Sendable {
         try queue.sync {
             guard let service, service.generation == generation else { throw CancellationError() }
             if service.authorization?.peer == der { service.authorization = nil }
+            service.directPeers.removeValue(forKey: der)?.revoke()
             if daylight_host_revoke(handle, Array(SHA256.hash(data: der))) { service.endStream() }
             do { try service.pairing.revoke(der) }
             catch {
