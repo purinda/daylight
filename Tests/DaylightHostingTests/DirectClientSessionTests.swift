@@ -248,16 +248,19 @@ final class DirectClientSessionTests: LoopbackTestCase {
         let ended = OSAllocatedUnfairLock<[DirectEndReason]>(initialState: [])
         weak var released: DirectClientSession?
         let remote: SharingSession
+        let local: SharingSession
         do {
             let session = try await DirectClientSession.launch(asking, over: link, media: receivers.factory)
             try session.play(video: { _, _ in true }, ended: { reason in ended.withLock { $0.append(reason) } })
             try await wait { hosting.media.media.first?.calls.started == 1 }
             remote = try await SharingSession.connect(direct: session, grants: asking.sharing)
+            try await wait { hosting.run.sharing() != nil }
+            local = try XCTUnwrap(hosting.run.sharing())
             released = session
+            // Everything above needs the desktop playing. Only now may its owner let go.
+            withExtendedLifetime(session) {}
         }
         defer { remote.stop() }
-        try await wait { hosting.run.sharing() != nil }
-        let local = try XCTUnwrap(hosting.run.sharing())
 
         // Its owner let go while it played, and nothing else holds it.
         try await wait { released == nil }
@@ -281,6 +284,7 @@ final class DirectClientSessionTests: LoopbackTestCase {
             launched = session
             let activity = await hosting.run.activity()
             XCTAssertNotNil(activity?.session)
+            withExtendedLifetime(session) {}
         }
         try await wait { launched == nil }
         try await wait { unplayed.isRevoked }
@@ -363,6 +367,7 @@ final class DirectClientSessionTests: LoopbackTestCase {
                 released = desktop.session
                 let activity = await hosting.run.activity()
                 hosting.run.endSession(try XCTUnwrap(activity?.session?.id))
+                withExtendedLifetime(desktop.session) {}
             }
             try await wait { released == nil }
             try await wait { await hosting.run.activity()?.session == nil }
