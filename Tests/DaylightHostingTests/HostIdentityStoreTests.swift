@@ -165,9 +165,11 @@ final class HostIdentityStoreTests: XCTestCase {
         credentials = try XCTUnwrap(root["credentials"] as? [String: Any])
         credentials["id"] = "00000000-0000-0000-0000-000000000000"
         for data in [
-            Data(), Data([0xff]), Data(count: 65537), try altered("version", 2),
-            try altered("trusted", [pin, pin]), try altered("trusted", [Data([0xff])]),
-            try altered("trusted", Array(repeating: pin, count: 33)),
+            Data(), Data([0xff]), Data(count: 65537), try altered("version", 3),
+            try altered("version", 1), try altered("trusted", [pin]),
+            try altered("devices", [["certificate": pin], ["certificate": pin]]),
+            try altered("devices", [["certificate": Data([0xff])]]),
+            try altered("devices", Array(repeating: ["certificate": pin], count: 33)),
             mismatched, try altered("credentials", credentials)
         ] {
             let broken = MemoryHostIdentityStorage(item: data)
@@ -176,5 +178,84 @@ final class HostIdentityStoreTests: XCTestCase {
             }
             XCTAssertTrue(try broken.read() == data)
         }
+    }
+
+    func testLegacyTrustRemainsBlockedUntilReviewAndMigratesWithoutChangingIdentity() throws {
+        struct Original: Encodable {
+            let version = 1
+            let credentials: ClientCredentials
+            let trusted: [Data]
+        }
+        let one = try peer(), two = try peer()
+        let old = Original(credentials: try .generate(), trusted: [one, two])
+        let data = try PropertyListEncoder().encode(old)
+        let storage = MemoryHostIdentityStorage(item: data)
+        let manager = HostIdentityStore(storage: storage)
+        let initial = try manager.accessList()
+        XCTAssertTrue(initial.permissions.isEmpty)
+        XCTAssertEqual(Set(initial.certificates), [one, two])
+        XCTAssertEqual(try storage.read(), data)
+        let restricted = HostAccess(connections: true, audio: true, sharing: [.receiveFiles])
+        let options: [Data: HostAccess] = [one: .review, two: restricted]
+        storage.fail(.replace)
+        XCTAssertThrowsError(try manager.updateAccess(options, expected: initial))
+        XCTAssertEqual(try storage.read(), data)
+        storage.fail(nil)
+        let saved = try manager.updateAccess(options, expected: initial)
+        XCTAssertEqual(saved.permissions, options)
+        let loaded = try HostIdentityStore(storage: storage).loadOrCreate()
+        XCTAssertEqual(loaded.accessList, saved)
+        XCTAssertEqual(loaded.credentials.certificate, old.credentials.certificate)
+        XCTAssertEqual(loaded.credentials.id, old.credentials.id)
+        XCTAssertFalse(try XCTUnwrap(saved.permissions[one]).connections)
+        XCTAssertTrue(try XCTUnwrap(saved.permissions[two]).connections)
+    }
+
+    func testAccessRejectsPartialStaleOrUnknownChoicesAndCannotReviveForgottenDevice() throws {
+        let storage = MemoryHostIdentityStorage()
+        let manager = HostIdentityStore(storage: storage)
+        var record = try manager.loadOrCreate()
+        let one = try peer(), two = try peer()
+        record.trusted = [one, two]
+        record.permissions = [one: .all, two: .review]
+        try manager.save(record)
+        let expected = try manager.accessList()
+        let unknown = HostAccess(connections: true, sharing: SharingPermissions(rawValue: 0x80))
+        XCTAssertThrowsError(try manager.updateAccess([one: .all], expected: expected))
+        XCTAssertThrowsError(try manager.updateAccess([one: .all, try peer(): .all], expected: expected))
+        XCTAssertThrowsError(try manager.updateAccess([one: unknown, two: .all], expected: expected))
+        XCTAssertEqual(try manager.accessList(), expected)
+        let blocked = try manager.updateAccess([one: .review, two: .review], expected: expected)
+        XCTAssertThrowsError(try manager.updateAccess(expected.permissions, expected: expected))
+        XCTAssertEqual(try manager.accessList(), blocked)
+        let remaining = try manager.accessList(removing: one)
+        XCTAssertEqual(remaining, HostAccessList(certificates: [two], permissions: [two: .review]))
+        XCTAssertThrowsError(try manager.updateAccess(expected.permissions, expected: blocked))
+        XCTAssertEqual(try HostIdentityStore(storage: storage).accessList(), remaining)
+    }
+
+    func testCorruptPermissionBitsAndMissingOptionsDoNotRestoreAccess() throws {
+        let storage = MemoryHostIdentityStorage()
+        let store = HostIdentityStore(storage: storage)
+        var record = try store.loadOrCreate()
+        let cert = try peer()
+        record.trusted = [cert]
+        record.permissions = [cert: .all]
+        try store.save(record)
+        var root = try XCTUnwrap(PropertyListSerialization.propertyList(
+            from: try XCTUnwrap(storage.read()), format: nil) as? [String: Any])
+        var devices = try XCTUnwrap(root["devices"] as? [[String: Any]])
+        var settings = try XCTUnwrap(devices[0]["access"] as? [String: Any])
+        settings["sharing"] = 0x80
+        devices[0]["access"] = settings
+        root["devices"] = devices
+        try storage.replace(PropertyListSerialization.data(fromPropertyList: root, format: .binary, options: 0))
+        XCTAssertThrowsError(try store.accessList())
+        devices[0]["access"] = nil
+        root["devices"] = devices
+        try storage.replace(PropertyListSerialization.data(fromPropertyList: root, format: .binary, options: 0))
+        let reviewed = try store.accessList()
+        XCTAssertTrue(reviewed.permissions.isEmpty)
+        XCTAssertEqual(reviewed.certificates, [cert])
     }
 }

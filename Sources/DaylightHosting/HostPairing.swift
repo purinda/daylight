@@ -61,6 +61,7 @@ final class HostPairing {
     // Retain the local ID through the exchange so failure of the initial
     // HTTP reply can withdraw the challenge even after a valid PIN.
     private var decisionID: UUID?
+    private var pendingAccess: HostAccess?
     private var source: HostSource?
     private(set) var lastPairedRequest: UUID?
 
@@ -85,8 +86,15 @@ final class HostPairing {
         self.now = now
     }
 
-    var pairedCertificates: [Data] {
-        record.trusted.sorted { $0.lexicographicallyPrecedes($1) }
+    var accessList: HostAccessList { record.accessList }
+    var pairedCertificates: [Data] { accessList.certificates }
+
+    func updateAccess(_ permissions: [Data: HostAccess], expected: HostAccessList) throws -> HostAccessList {
+        var proposed = record
+        try proposed.updateAccess(permissions, expected: expected)
+        try store?.save(proposed)
+        record = proposed
+        return accessList
     }
 
     var pending: HostPairingRequest? {
@@ -129,6 +137,7 @@ final class HostPairing {
         let code = try Self.validPIN(pin)
         try reserveAttempt(at: instant)
         deadline = instant.advanced(by: .seconds(120))
+        pendingAccess = .all
         step = .approved(pin: code)
     }
 
@@ -161,13 +170,15 @@ final class HostPairing {
         })
     }
 
-    func decide(_ id: UUID, pin: String?) throws {
+    func decide(_ id: UUID, pin: String?, access: HostAccess = .all) throws {
         let instant = now()
         if expire(at: instant) { throw Failure.expired }
         guard let held = waiting, held.request.id == id else { throw Failure.denied }
         guard let pin else { return clearPending() }
         let code = try Self.validPIN(pin)
+        guard access.isValid else { throw Failure.invalid }
         waiting = nil
+        pendingAccess = access
         deadline = instant.advanced(by: .seconds(30))
         let fields = certificate(for: held.client, salt: held.salt, pin: code)
         held.reply("<root status_code=\"200\"><paired>1</paired>\(fields)</root>")
@@ -206,9 +217,14 @@ final class HostPairing {
         let commands = ["phrase", "clientchallenge", "serverchallengeresp", "clientpairingsecret"]
         guard commands.filter({ query[$0] != nil }).count == 1 else { throw Failure.invalid }
         if case let .confirmTLS(client) = current {
-            guard peerDER == client.der, query["phrase"] == "pairchallenge" else { throw Failure.denied }
+            guard peerDER == client.der, query["phrase"] == "pairchallenge",
+                  let pendingAccess else { throw Failure.denied }
             var proposed = record
-            proposed.trusted.insert(client.der)
+            // Pairing the same leaf again cannot reinstate disabled features.
+            // Only Paired Devices can change an existing decision.
+            if proposed.trusted.insert(client.der).inserted {
+                proposed.permissions[client.der] = pendingAccess
+            }
             guard proposed.trusted.count <= HostIdentityRecord.maximumPeers else { throw Failure.denied }
             // Never report a completed pairing before durable storage accepts it.
             try store?.save(proposed)
@@ -271,7 +287,7 @@ final class HostPairing {
 
     func revoke(_ der: Data) throws {
         if step?.client?.der == der || waiting?.client.der == der { clearPending() }
-        guard record.trusted.remove(der) != nil else { return }
+        guard record.remove(der) else { return }
         // Remove live trust first, including when a locked store rejects the write.
         try store?.save(record)
     }
@@ -284,6 +300,7 @@ final class HostPairing {
     func reset() {
         clearPending()
         record.trusted.removeAll()
+        record.permissions.removeAll()
     }
 
     @discardableResult
@@ -297,6 +314,7 @@ final class HostPairing {
         let held = waiting
         waiting = nil
         decisionID = nil
+        pendingAccess = nil
         source = nil
         step = nil
         deadline = nil

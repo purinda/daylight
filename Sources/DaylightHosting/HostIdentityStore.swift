@@ -3,12 +3,29 @@ import DaylightPairing
 import Foundation
 import Security
 
-/// Only the host identity and paired leaf certificates survive a host run.
-/// Session permissions, PINs and transport credentials are never encoded.
+/// A pairing and its access settings share one atomic Keychain write.
+/// PINs, sessions and transport credentials never enter this record.
 struct HostIdentityRecord: Sendable {
     static let maximumPeers = 32
     let credentials: ClientCredentials
     var trusted: Set<Data>
+    var permissions: [Data: HostAccess] = [:]
+
+    var accessList: HostAccessList {
+        HostAccessList(certificates: trusted.sorted { $0.lexicographicallyPrecedes($1) },
+                       permissions: permissions)
+    }
+
+    mutating func remove(_ peer: Data) -> Bool {
+        permissions[peer] = nil
+        return trusted.remove(peer) != nil
+    }
+
+    mutating func updateAccess(_ changes: [Data: HostAccess], expected: HostAccessList) throws {
+        guard expected == accessList, Set(changes.keys) == trusted else { throw HostIdentityError.conflict }
+        guard changes.values.allSatisfy(\.isValid) else { throw HostIdentityError.invalidRecord }
+        permissions = changes
+    }
 }
 
 protocol HostIdentityStorage: Sendable {
@@ -39,15 +56,25 @@ final class HostIdentityStore: @unchecked Sendable {
     /// Managing devices while stopped must not create a new identity. The
     /// active listener owns its in-memory copy and handles its own revocations.
     func devices(removing peer: Data? = nil) throws -> [Data] {
+        try accessList(removing: peer).certificates
+    }
+
+    func accessList(removing peer: Data? = nil) throws -> HostAccessList {
         try Self.lock.withLock {
-            guard let data = try storage.read() else { return [] }
+            guard let data = try storage.read() else { return HostAccessList(certificates: [], permissions: [:]) }
             var record = try load(data)
-            if let peer, record.trusted.remove(peer) != nil {
-                let updated = try Archive(record).encoded()
-                try storage.replace(updated)
-                remember(record, updated)
-            }
-            return record.trusted.sorted { $0.lexicographicallyPrecedes($1) }
+            if let peer, record.remove(peer) { try replace(record) }
+            return record.accessList
+        }
+    }
+
+    func updateAccess(_ permissions: [Data: HostAccess], expected: HostAccessList) throws -> HostAccessList {
+        try Self.lock.withLock {
+            guard let data = try storage.read() else { throw HostIdentityError.conflict }
+            var record = try load(data)
+            try record.updateAccess(permissions, expected: expected)
+            try replace(record)
+            return record.accessList
         }
     }
 
@@ -73,10 +100,14 @@ final class HostIdentityStore: @unchecked Sendable {
                   loaded.certificate == record.credentials.certificate,
                   let current = try storage.read(), current.count <= Archive.limit,
                   SHA256.hash(data: current) == loaded.digest else { throw HostIdentityError.conflict }
-            let data = try Archive(record).encoded()
-            try storage.replace(data)
-            remember(record, data)
+            try replace(record)
         }
+    }
+
+    private func replace(_ record: HostIdentityRecord) throws {
+        let data = try Archive(record).encoded()
+        try storage.replace(data)
+        remember(record, data)
     }
 
     private func remember(_ record: HostIdentityRecord, _ data: Data) {
@@ -96,13 +127,43 @@ final class HostIdentityStore: @unchecked Sendable {
         static let limit = 64 * 1024
         let version: Int
         let credentials: ClientCredentials
-        // Decode as an array so duplicate pins cannot silently collapse.
-        let trusted: [Data]
+        // Keep the original format readable without upgrading on read.
+        // Each v2 entry carries the complete leaf and its own decision.
+        let trusted: [Data]?
+        let devices: [Device]?
 
-        init(_ record: HostIdentityRecord) {
-            version = 1
+        struct Device: Codable {
+            let certificate: Data
+            let access: Options?
+        }
+
+        struct Options: Codable {
+            let connections: Bool
+            let input: Bool
+            let audio: Bool
+            let sharing: UInt8
+
+            init(_ access: HostAccess) {
+                connections = access.connections
+                input = access.input
+                audio = access.audio
+                sharing = access.sharing.rawValue
+            }
+
+            var value: HostAccess {
+                HostAccess(connections: connections, input: input, audio: audio,
+                           sharing: SharingPermissions(rawValue: sharing))
+            }
+        }
+
+        init(_ record: HostIdentityRecord) throws {
+            guard record.trusted.isSuperset(of: record.permissions.keys) else { throw HostIdentityError.invalidRecord }
+            version = 2
             credentials = record.credentials
-            trusted = record.trusted.sorted { $0.lexicographicallyPrecedes($1) }
+            trusted = nil
+            devices = record.accessList.certificates.map { der in
+                Device(certificate: der, access: record.permissions[der].map(Options.init))
+            }
         }
 
         func encoded() throws -> Data {
@@ -115,18 +176,32 @@ final class HostIdentityStore: @unchecked Sendable {
         }
 
         func validated() throws -> HostIdentityRecord {
-            guard version == 1, trusted.count <= HostIdentityRecord.maximumPeers,
+            let entries: [Device]
+            switch (version, trusted, devices) {
+            case (1, let pins?, nil):
+                entries = pins.map { Device(certificate: $0, access: nil) }
+            case (2, nil, let devices?):
+                entries = devices
+            default:
+                throw HostIdentityError.invalidRecord
+            }
+            guard entries.count <= HostIdentityRecord.maximumPeers,
                   credentials.id.uuidString != "00000000-0000-0000-0000-000000000000",
                   let host = try? ClientCredentials.certificateDER(credentials.certificate),
                   Self.validCertificate(host),
                   (try? credentials.identity()) != nil else { throw HostIdentityError.invalidRecord }
-            var peers = Set<Data>()
-            for der in trusted {
-                guard der != host, Self.validCertificate(der), peers.insert(der).inserted else {
+            var record = HostIdentityRecord(credentials: credentials, trusted: [])
+            for device in entries {
+                let der = device.certificate
+                guard der != host, Self.validCertificate(der), record.trusted.insert(der).inserted else {
                     throw HostIdentityError.invalidRecord
                 }
+                if let access = device.access?.value {
+                    guard access.isValid else { throw HostIdentityError.invalidRecord }
+                    record.permissions[der] = access
+                }
             }
-            return HostIdentityRecord(credentials: credentials, trusted: peers)
+            return record
         }
 
         private static func validCertificate(_ der: Data) -> Bool {
