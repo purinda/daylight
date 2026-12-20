@@ -18,8 +18,9 @@ final class FakeClientMedia: DirectClientMedia, @unchecked Sendable {
     let sendControl: @Sendable (Data) -> Void
     let failed: @Sendable (Error) -> Void
     private let state = OSAllocatedUnfairLock(initialState: Calls())
+    private let suggestion = OSAllocatedUnfairLock(initialState: (current: -20, atStop: Int?.none))
     var calls: Calls { state.withLock { $0 } }
-    var bitrateAdjustmentPercent: Int { -20 }
+    var bitrateAdjustmentPercent: Int { suggestion.withLock { $0.current } }
 
     init(_ configuration: DirectMediaConfiguration, sendControl: @escaping @Sendable (Data) -> Void,
          failed: @escaping @Sendable (Error) -> Void) {
@@ -28,9 +29,15 @@ final class FakeClientMedia: DirectClientMedia, @unchecked Sendable {
         self.failed = failed
     }
 
+    /// A report still being handled when stop arrives settles the last suggestion.
+    func settle(atStop percent: Int) { suggestion.withLock { $0.atStop = percent } }
+
     func start() { state.withLock { $0.started += 1 } }
     func receiveControl(_ message: Data) { state.withLock { $0.controls.append(message) } }
-    func stop() { state.withLock { $0.stopped += 1 } }
+    func stop() {
+        suggestion.withLock { if let settled = $0.atStop { $0.current = settled } }
+        state.withLock { $0.stopped += 1 }
+    }
 }
 
 final class FakeClientMediaFactory: Sendable {
@@ -194,6 +201,40 @@ final class DirectClientSessionTests: LoopbackTestCase {
             XCTAssertEqual(error as? DirectClientSession.Failure, .timedOut)
         }
         XCTAssertTrue(silent.isRevoked)
+    }
+
+    func testTheReceiversLastBitrateSuggestionOutlivesALocalOrRemoteEnding() async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        let (client, peer) = try await pairDirectClient(hosting.run)
+        for local in [true, false] {
+            let receivers = FakeClientMediaFactory()
+            let session = try await DirectClientSession.launch(request, over: link(hosting.run, client, peer),
+                                                               media: receivers.factory)
+            let endings = OSAllocatedUnfairLock<[(reason: DirectEndReason, percent: Int)]>(initialState: [])
+            try session.play(video: { _, _ in true }, ended: { [unowned session] reason in
+                // Whoever saves the next automatic rate reads it as the desktop ends.
+                endings.withLock { $0.append((reason, session.bitrateAdjustmentPercent)) }
+            })
+            try await wait { hosting.media.media.last?.calls.started == 1 }
+            let receiver = try XCTUnwrap(receivers.media.first)
+            XCTAssertEqual(session.bitrateAdjustmentPercent, -20)
+            receiver.settle(atStop: -35)
+            if local {
+                session.stop()
+            } else {
+                let activity = await hosting.run.activity()
+                hosting.run.endSession(try XCTUnwrap(activity?.session?.id))
+            }
+            try await wait { !endings.withLock { $0 }.isEmpty }
+            let ending = try XCTUnwrap(endings.withLock { $0.first })
+            XCTAssertEqual(ending.reason, local ? .disconnected : .endedByHost)
+            XCTAssertEqual(ending.percent, -35, "The ending lost the receiver's last suggestion")
+            XCTAssertEqual(session.bitrateAdjustmentPercent, -35, "Teardown lost the receiver's last suggestion")
+            XCTAssertEqual(receiver.calls.stopped, 1)
+            try await wait { await hosting.run.activity()?.session == nil }
+            XCTAssertEqual(endings.withLock { $0.count }, 1)
+        }
     }
 
     func testDirectInputArrivesExactlyAsItDoesThroughMoonlight() async throws {

@@ -49,6 +49,8 @@ final class DirectClientSession: @unchecked Sendable {
     private let accepting = OSAllocatedUnfairLock(initialState: false)
     private var phase = Phase.launched
     private var media: DirectClientMedia?
+    /// What the receiver last suggested, kept once it has stopped.
+    private var lastAdjustment = 0
     private var ended: Ended?
 
     private init(link: DirectSession, queue: DispatchQueue, channel: DirectControlChannel,
@@ -145,9 +147,16 @@ final class DirectClientSession: @unchecked Sendable {
     /// The latest round trip measured on the control stream.
     var estimatedRTT: Duration? { channel.estimatedRTT }
 
+    /// The receiver's suggestion for the next automatic session, in percent.
+    /// Its last one remains readable once the desktop ends, including in `ended`.
     var bitrateAdjustmentPercent: Int {
-        if DispatchQueue.getSpecific(key: queueKey) == true { return media?.bitrateAdjustmentPercent ?? 0 }
-        return queue.sync { media?.bitrateAdjustmentPercent ?? 0 }
+        if DispatchQueue.getSpecific(key: queueKey) == true { return adjustment }
+        return queue.sync { adjustment }
+    }
+
+    private var adjustment: Int {
+        dispatchPrecondition(condition: .onQueue(queue))
+        return media?.bitrateAdjustmentPercent ?? lastAdjustment
     }
 
     /// End the desktop from this side. Idempotent.
@@ -188,7 +197,11 @@ final class DirectClientSession: @unchecked Sendable {
         if case .ended = phase { return }
         phase = .ended(reason)
         accepting.withLock { $0 = false }
-        media?.stop()
+        if let media {
+            media.stop()
+            // Read once it has stopped, so a report it was still handling counts.
+            lastAdjustment = media.bitrateAdjustmentPercent
+        }
         media = nil
         if notify { channel.finish(.end(reason)) } else { channel.close() }
         queue.asyncAfter(deadline: .now() + Self.endingGrace) { [link] in link.stop() }
