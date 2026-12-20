@@ -1,8 +1,12 @@
 # Direct connections and account discovery
 
 This branch adds opt-in account discovery to the Mac debug build. It also
-implements a direct connection and video path tested between two endpoints on
-one Apple silicon Mac. **Connect still starts the existing LAN session.**
+implements a direct desktop between two paired Apple silicon Macs: a signed
+wake request, the host's normal admission with saved access, continuous video,
+host audio, input, and clipboard and file sharing, all on one authenticated
+QUIC connection. So far it has run only between two endpoints on one Mac.
+**Connect still starts the existing LAN session**, and the app does not yet
+answer wake requests, until the walkthrough for routing Connect is approved.
 Users of the release build keep their existing saved computers and pairing flow.
 No account is created, no coordinator address is built in, and there is no
 migration of saved devices or credentials.
@@ -72,42 +76,109 @@ on an explicit unprivileged port at 127.0.0.1. It refuses redirects.
 
 ## Direct connection lifecycle
 
-1. A paired client and active host each acquire a cancellable lease. The
+1. The client signs a wake request with its pairing key, in a context used
+   only for waking. The request names the host and carries a timestamp and a
+   random nonce. The account directory queues it for that host without
+   reading it. The host verifies it against its own pairing records, so only
+   a paired device with connection access can make the host act. Requests
+   more than 60 seconds from the host's clock, replayed, meant for another
+   host or from an unknown device are dropped without a reply. At most four
+   rendezvous attempts run at once and further requests are dropped until the
+   client retries. A newer request from the same device replaces its older one.
+2. A paired client and active host each acquire a cancellable lease. The
    host checks its current pairing, connection permission and source
    restriction. The coordinator cannot enroll or approve a device.
-2. The peers use the existing pairing certificates to derive a shared
+3. The peers use the existing pairing certificates to derive a shared
    lookup identifier. They sign their observed IPv4 address and UDP port,
    timestamp, random attempt ID and fresh TLS certificate fingerprint.
    The host and client have different signature contexts.
-3. The coordinator supplies address hints. Each peer checks the signature
+4. The coordinator supplies address hints. Each peer checks the signature
    with the pinned key before probing the address. Both peers must exchange
    matching probes before the socket hands its local port to QUIC.
-4. Network.framework checks both certificate fingerprints on one TLS 1.3
+5. Network.framework checks both certificate fingerprints on one TLS 1.3
    connection. Reliable control and up to 1,152 bytes per media datagram
    share the path. The coordinator sees timing, addresses and a stable pair
    identifier. It does not handle any of the encrypted session payloads.
-5. Stopping the host, changing the peer’s permissions or forgetting it
-   revokes the lease and tears down the connection. The direct link by itself
-   cannot launch capture, accept input or open sharing.
+6. The link by itself grants nothing. On the control stream the client asks
+   for a size, frame rate, codec, bitrates, audio and sharing. The host
+   applies the same saved access, one-controller rule and Rust session state
+   as a LAN launch. It answers with the configuration it will use, or refuses
+   with a reason: blocked, busy, invalid request, unsupported version or
+   unavailable. Capture and input start only once the client's receiver is
+   reading and it asks to play.
+7. Video and audio travel as paced datagrams carrying the existing GameStream
+   packets and parity. A lost picture brings a rate-limited keyframe. The
+   client puts audio back in order, waits for a missing packet only until it
+   is evidently late, conceals it with Opus and feeds the existing playback
+   queue. Input travels on the control stream in moonlight's own byte format.
+   Clipboard and files use one more stream of the same connection, bound by
+   the same gate and Rust grant check as on LAN, and only in directions both
+   Macs allow.
+8. Either side says why a desktop ended: the client stopped, the host ended
+   it, access changed, hosting stopped, media failed, a protocol error, or the
+   link was lost. Changing access or stopping hosting stops media, input and
+   sharing before the change returns. The link then carries only the reason,
+   for up to 300 ms, and closing it ends sharing at both ends even when the
+   network is already gone. Both ends ping every two seconds. The client
+   treats media that stops while the host is also silent as a lost link,
+   about five seconds after the network goes. The host gives up after ten
+   seconds of silence, so a client that reconnects sooner can ask to resume
+   its own desktop.
 
-The video test uses VideoToolbox, the existing Rust GameStream packetizer
-and the existing nanors recovery format. The receiver bounds reordering to
-three frames, validates the reconstructed Annex B prefix for the chosen codec
-and waits for a keyframe after an unrecoverable gap. The integrated test
-compares each HEVC access unit byte for byte and checks the decoded size.
-It uses generated frames. No user display is captured.
+The video path uses VideoToolbox, the existing Rust GameStream packetizer and
+the existing nanors recovery format. The receiver bounds reordering to three
+frames, validates the reconstructed Annex B prefix for the chosen codec and
+waits for a keyframe after an unrecoverable gap. Tests use generated frames
+and synthetic input and sharing peers. No user display, input, clipboard or
+file is touched.
+
+## Loopback results
+
+`DirectDesktopTests` run the whole path on one Apple M4 Pro with macOS 27.3:
+a relay delivers the signed wake request, the embedded host admits the device
+with saved access, and its encoder, pacer and parity feed the client's
+hardware decoder over loopback QUIC. Grey noise keeps the encoder at its full
+bitrate. A lossy UDP path stands in for the network. **None of these figures
+crossed a real network or router.**
+
+| Case | Result |
+| --- | --- |
+| 1440p H.264, 35 Mb/s | 59.9–60.0 fps decoded, 41 Mb/s on the wire, first picture 0.46–0.50 s after Connect |
+| 4K HEVC, 60 Mb/s | 53–54 fps decoded (48 with builds running), 79–82 Mb/s on the wire, first picture 0.64–0.71 s |
+| 1440p through the real coordinator | 59.9 fps, first picture 1.6 s including the signed UDP rendezvous |
+| 2% random loss each way, 1440p at 20 Mb/s | 60 fps; parity rebuilt 160–177 packets in 3 s with no keyframe request |
+| 3 s of silence | Desktop kept; pictures resumed 1.1 s after the path returned, after one keyframe request |
+| Network lost | Client ended with a lost link after 5.2 s, the host after 11.5–11.7 s; a new connection then opened normally |
+| Network lost, client reconnects at once | Desktop and sharing back 0.54–0.58 s after the client noticed, while the host still held the old desktop; the old sharing session had ended |
+| Access changed | Client ended with `revoked`; that device's later requests were ignored |
+| Hosting stopped or Mac asleep | Client ended with that reason; the desktop opened again once hosting resumed |
+
+Input and both sharing directions ran on the same link as 1440p and 4K video.
+Client audio playback is tested in virtual time over steady, jittery, lossy,
+stalled and drifting paths, and through an impaired in-memory link into a
+simulated output device. Nothing plays on a real device in tests.
+`./Scripts/test-direct.py` runs every direct suite against the local
+coordinator.
 
 ## Remaining work
 
 - [ ] Provision and revoke per-device credentials through sign-in. Use a
   protected directory service for deployment. No public deployment exists.
-- [ ] Coordinate connection requests for a specific paired host and client,
-  and route Connect through normal host admission and per-device access checks.
-  Keep the existing LAN and Sunshine paths working.
-- [ ] Wire continuous display capture, keyframe requests, audio, input and
-  sharing to the direct connection. Exercise loss, sleep and reconnect.
+- [ ] Queue connection requests in the coordinator. The Mac client and host
+  sides are done: the directory client, signed requests, host verification
+  and the wake service. The coordinator change awaits approval.
+- [ ] Route Connect over the internet when the local address does not answer,
+  show the connection on the host, and explain failures and endings. The
+  walkthrough and prototype await approval. Until then the app neither sends
+  nor answers wake requests.
+- [ ] Adapt the bitrate during a direct session from loss and delay, capped by
+  the user's choice.
+- [ ] Decide how blocked devices and an Allowed Device IP apply over the
+  internet. Today the host ignores wake requests from a device without
+  connection access, so that device finds the host unreachable rather than
+  refused. An Allowed Device IP also stops every internet connection.
 - [ ] Test separate Macs and routers, blocked UDP, port-dependent NATs and
   the oldest supported macOS. The current IPv4 path has no relay fallback.
-- [ ] Measure sustained frame rate, latency and loss at 1440p and 4K. The
-  current automatic bitrate chooses a starting rate and learns for the next
-  connection. Live adjustment needs receiver feedback and an encoder update.
+- [ ] Measure sustained frame rate and latency across real networks.
+- [ ] Typing Mac text as keystrokes needs moonlight's text session, so it is
+  off for direct desktops. The shared clipboard works.
