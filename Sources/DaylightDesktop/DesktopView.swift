@@ -12,7 +12,7 @@ public final class DesktopView: NSView, Sendable {
     private var stopped = false
     private var picture = CGSize.zero
     private var viewport: Viewport { Viewport(bounds: bounds, frameSize: picture) }
-    private let remote = RemoteInput()
+    private let remote: RemoteInput
     private let invisibleCursor = NSCursor(
         image: NSImage(size: NSSize(width: 1, height: 1), flipped: false) { _ in true }, hotSpot: .zero
     )
@@ -42,7 +42,18 @@ public final class DesktopView: NSView, Sendable {
     public var frameSize: CGSize { decoder.latest?.size ?? .zero }
     public var presentedFPS: Int { stopped ? 0 : presenter?.fps ?? 0 }
 
-    public override init(frame: NSRect) {
+    public override convenience init(frame: NSRect) {
+        self.init(frame: frame, remote: RemoteInput())
+    }
+
+    /// For a session that carries input on its own channel. Each event is
+    /// encoded exactly as moonlight-common-c would send it.
+    public convenience init(frame: NSRect, sendInput: @escaping RemoteInputPayloadSender) {
+        self.init(frame: frame, remote: RemoteInput(payloads: sendInput))
+    }
+
+    private init(frame: NSRect, remote: RemoteInput) {
+        self.remote = remote
         super.init(frame: frame)
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor

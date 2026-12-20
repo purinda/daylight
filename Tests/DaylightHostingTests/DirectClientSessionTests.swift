@@ -2,6 +2,7 @@ import CoreMedia
 import DaylightHosts
 import XCTest
 import os
+@testable import DaylightDesktop
 @testable import DaylightDiscovery
 @testable import DaylightHosting
 @testable import DaylightPairing
@@ -186,6 +187,19 @@ final class DirectClientSessionTests: LoopbackTestCase {
             XCTAssertEqual(error as? DirectClientSession.Failure, .timedOut)
         }
         XCTAssertTrue(silent.isRevoked)
+    }
+
+    func testDirectInputArrivesExactlyAsItDoesThroughMoonlight() async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        let (client, peer) = try await pair(hosting.run)
+        let session = try await DirectClientSession.launch(request, over: link(hosting.run, client, peer),
+                                                           media: FakeClientMediaFactory().factory)
+        defer { session.stop() }
+        try session.play(video: { _, _ in true }, ended: { _ in })
+        try await wait { hosting.media.media.first?.calls.started == 1 }
+        // The same assertions the LAN input path passes, through the client's encoder.
+        try await hosting.input.exercise { event in event.gameStreamPayload.map { session.send(input: $0) } ?? true }
     }
 
     func testClientWithoutControlAccessSendsNoInput() async throws {
