@@ -150,6 +150,42 @@ final class HostPanelModelTests: LoopbackTestCase {
         XCTAssertEqual(fixture.host.status, .stopped)
     }
 
+    func testPairingExpiresWhileReviewingInputAccessAndCanRetryWithoutRestart() async throws {
+        let fixture = try HostPanelFixture()
+        fixture.canInput = false
+        let model = await fixture.makeModel()
+        defer { model.stop() }
+        model.start()
+        try await fixture.wait { model.hosting }
+        let run = try XCTUnwrap(model.run)
+        let endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))
+        let client = SunshineSessionClient(store: IsolatedPairings())
+        let attempt = Task { try await client.pair(id: run.id, endpoint: endpoint) { _ in } }
+        defer { attempt.cancel() }
+        try await fixture.wait { model.sheet != nil }
+        guard case .pair(let request) = model.sheet else { return XCTFail("Missing PIN request") }
+        model.decide(request, pin: "1234")
+        XCTAssertEqual(model.sheet, .pair(request))
+        model.openSettings()
+        XCTAssertEqual(fixture.opened, .accessibility)
+        fixture.clock.withLock { $0 += .seconds(90) }
+        try await fixture.wait { model.sheet == nil }
+        do { try await attempt.value; XCTFail("Expired request paired") }
+        catch let error as SessionError { XCTAssertEqual(error, .pairingRejected) }
+        XCTAssertTrue(model.devices.isEmpty)
+        XCTAssertNil(model.permission)
+        let expired = try XCTUnwrap(model.issue)
+        XCTAssertTrue(expired.contains("Request a new PIN"))
+        fixture.canInput = true
+        model.checkSettings()
+        XCTAssertEqual(model.issue, expired)
+        XCTAssertTrue(model.hosting)
+        _ = try await fixture.pair(model)
+        XCTAssertNil(model.issue)
+        XCTAssertEqual(model.devices.count, 1)
+        XCTAssertEqual(fixture.inputRequests, 1)
+    }
+
     func testPairDenyInputEditAndForgetWhileOffline() async throws {
         let fixture = try HostPanelFixture()
         let model = await fixture.makeModel()

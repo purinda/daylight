@@ -73,11 +73,7 @@ final class HostConfigurationTests: XCTestCase {
             XCTAssertEqual(url?.path, "com.apple.preference.security")
         }
         XCTAssertEqual(screen?.query, "Privacy_ScreenCapture")
-        if #available(macOS 27, *) {
-            XCTAssertNil(input?.query)
-        } else {
-            XCTAssertEqual(input?.query, "Privacy_Accessibility")
-        }
+        XCTAssertEqual(input?.query, "Privacy_Accessibility")
     }
 
     private func makeLink(local: UInt32 = 0xc0a8_3211, mask: UInt32 = 0xffff_ff00) -> HostRoute.Link? {

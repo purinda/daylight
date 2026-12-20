@@ -311,6 +311,8 @@ package final class HostPanelModel: ObservableObject {
         }
         if case .pair(let shown) = sheet, status.request?.id != shown.id {
             sheet = nil
+            // Returning from Settings must not clear the expired PIN message.
+            permission = nil
             issue = "Pairing expired or was cancelled. Request a new PIN on the other device."
         }
         if let incoming = status.request, sheet == nil, !managing {

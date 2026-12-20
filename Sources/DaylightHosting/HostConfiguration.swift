@@ -37,8 +37,8 @@ enum HostPermission: Sendable {
         case .screenRecording:
             return URL(string: security + "?Privacy_ScreenCapture")
         case .accessibility:
-            // macOS 27 separates keyboard and pointer access from Accessibility.
-            if #available(macOS 27, *) { return URL(string: security) }
+            // macOS 27.3 still uses this anchor for System & App Protection
+            // Override, which controls posting remote input.
             return URL(string: security + "?Privacy_Accessibility")
         }
     }
