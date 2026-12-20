@@ -29,3 +29,6 @@ DLPlayback *DLPlaybackCreate(const OPUS_MULTISTREAM_CONFIGURATION *config);
 void DLPlaybackDestroy(DLPlayback *playback);
 void DLPlaybackDecode(DLPlayback *playback, const unsigned char *packet, int length);
 uint32_t DLPlaybackRead(DLPlayback *playback, int16_t *interleaved, uint32_t frames);
+// Frames decoded and not yet read or discarded by a read. Exact on the
+// producer's thread, apart from a read that completes during the call.
+uint32_t DLPlaybackQueuedFrames(DLPlayback *playback);

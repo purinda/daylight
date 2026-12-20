@@ -91,6 +91,15 @@ uint32_t DLPlaybackRead(DLPlayback *p, int16_t *out, uint32_t frames) {
     return count;
 }
 
+uint32_t DLPlaybackQueuedFrames(DLPlayback *p) {
+    if (!p) return 0;
+    // Load read first. Neither index moves backwards and written never
+    // trails read, so the 32-bit difference cannot wrap below zero.
+    uint32_t r = atomic_load_explicit(&p->read, memory_order_acquire);
+    uint32_t w = atomic_load_explicit(&p->written, memory_order_acquire);
+    return w - r;
+}
+
 static OSStatus render(void *context, AudioUnitRenderActionFlags *flags,
                        const AudioTimeStamp *time, UInt32 bus, UInt32 frames,
                        AudioBufferList *buffers) {

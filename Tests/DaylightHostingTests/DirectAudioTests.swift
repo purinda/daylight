@@ -202,6 +202,9 @@ final class DirectAudioTests: XCTestCase {
         /// Host packets per 5 ms of output time. Above one, the host's clock runs fast.
         var hostRate = 1.0
         var quantum = 512
+        /// From this many milliseconds of output time on, the output reads
+        /// this many frames at a time instead, as after a change of device.
+        var resize: (at: Double, quantum: Int)?
         /// Milliseconds of output time before its first read.
         var firstRead = 0.0
         /// Milliseconds from sending to arrival, by send order and send time.
@@ -243,7 +246,7 @@ final class DirectAudioTests: XCTestCase {
 
             let receiver = DirectAudioReceiver()
             let playback = try XCTUnwrap(DirectAudioPlayback())
-            var pcm = [Int16](repeating: 0, count: quantum * 2)
+            var pcm = [Int16](repeating: 0, count: max(quantum, resize?.quantum ?? 0) * 2)
             var started = false
             let end = (arrivals.last?.time ?? 0) + tail
             var next = 0, tick = 0.0, read = firstRead
@@ -263,11 +266,14 @@ final class DirectAudioTests: XCTestCase {
                     tick += Double(DirectAudioPacket.duration)
                     service(now)
                 } else {
-                    read += Double(quantum) / 48
-                    let count = pcm.withUnsafeMutableBufferPointer { playback.read(into: $0) }
-                    if count == quantum {
+                    let frames = resize.map { now >= $0.at ? $0.quantum : quantum } ?? quantum
+                    read += Double(frames) / 48
+                    let count = pcm.withUnsafeMutableBufferPointer {
+                        playback.read(into: UnsafeMutableBufferPointer(rebasing: $0.prefix(frames * 2)))
+                    }
+                    if count == frames {
                         started = true
-                        result.recent = Array((result.recent + pcm).suffix(2048))
+                        result.recent = Array((result.recent + pcm.prefix(frames * 2)).suffix(2048))
                     } else if started {
                         result.shortReads.append(now)
                     }
@@ -303,6 +309,24 @@ final class DirectAudioTests: XCTestCase {
                 XCTAssertLessThan(result.maximumQueued, result.levels.high + DirectAudioPacket.frames, label)
                 assertTones(result.recent)
             }
+        }
+    }
+
+    func testAudioContinuesWhenTheOutputStartsReadingLessAtATime() throws {
+        // An output that reads less at a time, such as the next device the
+        // user picks, makes the playback queue discard whatever lies beyond
+        // its read plus 1,440 frames. Unless the receiver sees what remains,
+        // it waits for audio the queue no longer holds and the output falls
+        // silent. Wherever in the old output's cycle the change comes:
+        for phase in [0.0, 0.25, 0.5, 0.75] {
+            let at = 2000 + phase * 1024 / 48
+            let result = try Simulation(seconds: 4, quantum: 1024, resize: (at: at, quantum: 256)).run()
+            let label = "reads fell from 1,024 to 256 frames at \(at) ms"
+            XCTAssertEqual(result.shortReads, [], label)
+            // Only the playback queue's own discard is lost. The receiver
+            // neither conceals, skips nor refills.
+            XCTAssertEqual(result.statistics, .init(packets: 800, parity: 400, fills: 1), label)
+            assertTones(result.recent)
         }
     }
 
@@ -421,6 +445,19 @@ final class DirectAudioTests: XCTestCase {
         XCTAssertEqual(playback.queuedFrames, 9 * DirectAudioPacket.frames - 480)
         XCTAssertEqual(render(600), noErr)
         XCTAssertEqual(playback.queuedFrames, 9 * DirectAudioPacket.frames - 1080)
+    }
+
+    func testPlaybackCountsNoAudioTheQueueRefusesOrDiscards() throws {
+        let playback = try XCTUnwrap(DirectAudioPlayback())
+        // The queue holds 4,096 frames and refuses a packet that would overflow it.
+        for _ in 0..<18 { playback.conceal() }
+        XCTAssertEqual(playback.queuedFrames, 17 * DirectAudioPacket.frames)
+        // A read that finds more than itself plus 1,440 frames keeps only
+        // the newest 480 beyond what it takes.
+        var pcm = [Int16](repeating: 0, count: 256 * 2)
+        XCTAssertEqual(pcm.withUnsafeMutableBufferPointer { playback.read(into: $0) }, 256)
+        XCTAssertEqual(playback.queuedFrames, 480)
+        XCTAssertEqual(playback.quantumFrames, 256)
     }
 
     func testPlaybackWaitsForTheOutputsFirstRead() throws {

@@ -22,9 +22,9 @@ protocol DirectAudioOutput: AnyObject {
 /// Nil when no output can start. The desktop then continues without sound.
 typealias DirectAudioOutputFactory = @Sendable () -> (any DirectAudioOutput)?
 
-/// Decodes direct audio into the client's single-reader stereo queue and
-/// counts what its reader takes, so the receiver knows exactly how much
-/// audio is waiting to play. A real-time thread reads it through `context`.
+/// Decodes direct audio into the client's single-reader stereo queue, which
+/// tells the receiver exactly how much audio is waiting to play. A
+/// real-time thread reads it through `context`.
 final class DirectAudioPlayback: DirectAudioOutput {
     /// Shared with the reading thread through a raw pointer. That thread
     /// never allocates, blocks or retains anything here.
@@ -32,15 +32,10 @@ final class DirectAudioPlayback: DirectAudioOutput {
         let playback: OpaquePointer
         let lock: UnsafeMutablePointer<os_unfair_lock>
         /// Guarded by the lock.
-        var consumed: UInt64 = 0
         var quantum: UInt32 = 0
-        /// Owned by the reading thread until it can take the lock.
-        var unpublished: UInt64 = 0
     }
 
     private let shared: UnsafeMutablePointer<Shared>
-    /// Frames decoded, owned by the writing queue.
-    private var decoded: UInt64 = 0
 
     init?() {
         var config = OPUS_MULTISTREAM_CONFIGURATION(
@@ -65,18 +60,10 @@ final class DirectAudioPlayback: DirectAudioOutput {
     /// For a render callback, valid for the lifetime of this object.
     var context: UnsafeMutableRawPointer { UnsafeMutableRawPointer(shared) }
 
-    /// Exact while the playback queue keeps all it is handed. The queue
-    /// discards audio when a read finds more than the read plus 1,440
-    /// frames waiting. The receiver's levels rule that out unless reads
-    /// shrink by more than 24 frames between services, as when the user
-    /// switches to an output that reads less at a time. The count then
-    /// stays too high.
-    var queuedFrames: Int {
-        os_unfair_lock_lock(shared.pointee.lock)
-        let consumed = shared.pointee.consumed
-        os_unfair_lock_unlock(shared.pointee.lock)
-        return max(0, Int(truncatingIfNeeded: decoded &- consumed))
-    }
+    /// Read from the playback queue itself, so it leaves out audio the
+    /// queue discarded, as when the user switches to an output that reads
+    /// less at a time, and packets it refused because it was full.
+    var queuedFrames: Int { Int(DLPlaybackQueuedFrames(shared.pointee.playback)) }
 
     var quantumFrames: Int {
         os_unfair_lock_lock(shared.pointee.lock)
@@ -85,19 +72,16 @@ final class DirectAudioPlayback: DirectAudioOutput {
         return Int(quantum)
     }
 
+    /// An undecodable packet is concealed instead.
     func play(_ opus: Data) {
         opus.withUnsafeBytes { bytes in
             DLPlaybackDecode(shared.pointee.playback, bytes.bindMemory(to: UInt8.self).baseAddress,
                              Int32(bytes.count))
         }
-        // Undecodable packets are concealed instead, so every call adds a
-        // packet. The receiver keeps the queue far below its capacity.
-        decoded &+= UInt64(DirectAudioPacket.frames)
     }
 
     func conceal() {
         DLPlaybackDecode(shared.pointee.playback, nil, 0)
-        decoded &+= UInt64(DirectAudioPacket.frames)
     }
 
     func stop() {}
@@ -114,11 +98,9 @@ final class DirectAudioPlayback: DirectAudioOutput {
     static func read(_ shared: UnsafeMutablePointer<Shared>, _ pcm: UnsafeMutablePointer<Int16>,
                      _ frames: UInt32) -> UInt32 {
         let count = DLPlaybackRead(shared.pointee.playback, pcm, frames)
-        shared.pointee.unpublished &+= UInt64(count)
+        // A read that finds the lock held records its size at the next.
         if os_unfair_lock_trylock(shared.pointee.lock) {
-            shared.pointee.consumed &+= shared.pointee.unpublished
             shared.pointee.quantum = frames
-            shared.pointee.unpublished = 0
             os_unfair_lock_unlock(shared.pointee.lock)
         }
         return count
