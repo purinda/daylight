@@ -7,10 +7,12 @@ import os
 /// the existing parity, hands them to the decoder in order and asks the host
 /// for a keyframe when loss or the decoder leaves no way forward. Audio, when
 /// the launch allows it, plays on an output opened by the first packet.
-/// Reports on what arrives let the host steer its bitrate. One serial queue
-/// owns the receive loop, its state and the audio output. The owner's
-/// callbacks run on a separate delivery queue, so a slow decoder never
-/// stalls the link.
+/// Reports on what arrives let the host steer its bitrate. When pictures
+/// stop decoding, whether or not other media still arrives, the receiver
+/// asks for keyframes and then fails, so the desktop never takes input
+/// behind a frozen picture for long. One serial queue owns the receive
+/// loop, its state and the audio output. The owner's callbacks run on a
+/// separate delivery queue, so a slow decoder never stalls the link.
 final class DirectMediaReceiver: @unchecked Sendable {
     struct Statistics: Equatable, Sendable {
         var datagrams = 0
@@ -51,6 +53,7 @@ final class DirectMediaReceiver: @unchecked Sendable {
     private static let invalidLimit = 256
 
     let configuration: DirectMediaConfiguration
+    private let videoLimits: DirectVideoWatchdog.Limits
     private let link: any DirectDatagramLink
     private let queue = DispatchQueue(label: "app.daylight.direct.media.receive", qos: .userInteractive)
     private let key = DispatchSpecificKey<Bool>()
@@ -76,24 +79,32 @@ final class DirectMediaReceiver: @unchecked Sendable {
     private var refusedFrame: UInt32?
     private var lastKeyframeRequest: UInt64?
     private var videoSinceRequest = 0
+    private var watchdog: DirectVideoWatchdog
+    /// The decoder's count of accepted pictures at the last check.
+    private var decodedPictures = 0
     private var consecutiveInvalid = 0
     private var feedback: DirectMediaFeedback
     private var evidence: DirectBitrateEvidence
     private let adjustment = OSAllocatedUnfairLock(initialState: 0)
 
     /// `audio` opens the output when the launch allows audio. Without it,
-    /// audio is checked and counted but not played.
+    /// audio is checked and counted but not played. `videoLimits` bound how
+    /// long pictures may stop decoding while other media arrives, after
+    /// which the receiver fails as timed out.
     init(configuration: DirectMediaConfiguration, link: any DirectDatagramLink,
          video: @escaping @Sendable (Data, CMVideoCodecType) -> Bool, audio: DirectAudioOutputFactory? = nil,
-         sendControl: @escaping @Sendable (Data) -> Void, failed: @escaping @Sendable (Error) -> Void) throws {
+         sendControl: @escaping @Sendable (Data) -> Void, failed: @escaping @Sendable (Error) -> Void,
+         videoLimits: DirectVideoWatchdog.Limits = DirectVideoWatchdog.Limits()) throws {
         guard link.maximumDatagramLength >= DirectMediaDatagram.headerSize + DirectMediaDatagram.videoStride
         else { throw DirectError.unavailable }
         self.configuration = configuration
         self.link = link
+        self.videoLimits = videoLimits
         self.video = DirectVideoReceiver(codec: configuration.codec)
         self.audio = configuration.audio ? DirectAudioReceiver() : nil
         openAudio = configuration.audio ? audio : nil
         let time = DispatchTime.now().uptimeNanoseconds
+        watchdog = DirectVideoWatchdog(limits: videoLimits, at: time)
         feedback = DirectMediaFeedback(at: time)
         evidence = DirectBitrateEvidence(startKbps: configuration.startBitrateKbps,
                                          maximumKbps: configuration.maximumBitrateKbps, at: time)
@@ -125,6 +136,7 @@ final class DirectMediaReceiver: @unchecked Sendable {
             guard phase == .idle else { return }
             phase = .running
             started = now
+            watchdog = DirectVideoWatchdog(limits: videoLimits, at: started)
             feedback = DirectMediaFeedback(at: started)
             evidence = DirectBitrateEvidence(startKbps: configuration.startBitrateKbps,
                                              maximumKbps: configuration.maximumBitrateKbps, at: started)
@@ -302,6 +314,7 @@ final class DirectMediaReceiver: @unchecked Sendable {
         if let lastKeyframeRequest, time - lastKeyframeRequest < Self.keyframeInterval { return }
         lastKeyframeRequest = time
         videoSinceRequest = 0
+        watchdog.requested(at: time)
         counters.withLock { $0.keyframeRequests += 1 }
         // A refused picture arrived whole, so a keyframe with its number cannot help.
         let newest = DirectKeyframePolicy.newer(video.newest, refusedFrame.map { $0 &+ 1 })
@@ -322,6 +335,18 @@ final class DirectMediaReceiver: @unchecked Sendable {
         // Repeat while pictures keep arriving that cannot be decoded.
         if (video.needsKeyframe || decoderStopped), videoSinceRequest > 0, firstVideo != nil {
             requestKeyframe(at: time)
+        }
+        let decoded = delivery.statistics.decoded
+        if decoded != decodedPictures {
+            decodedPictures = decoded
+            watchdog.decoded(at: time)
+        }
+        switch watchdog.check(at: time) {
+        case .wait: break
+        case .requestKeyframe: requestKeyframe(at: time)
+        case .fail:
+            // Once nothing at all arrives, the silence above says so instead.
+            if silence < watchdog.limits.stall { return fail(DirectMediaError.timedOut) }
         }
         report(at: time)
     }

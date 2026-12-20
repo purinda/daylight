@@ -618,6 +618,84 @@ final class DirectMediaTestControl: @unchecked Sendable {
     }
 }
 
+/// A synthetic host for one receiver, without capture or an encoder: H.264
+/// pictures through the real packetizer and audio from the real audio
+/// sender, each datagram stamped with the next sequence number as the pacer
+/// would stamp it. Sends may come from several threads and keep one order.
+final class DirectMediaTestFeed: @unchecked Sendable {
+    /// Parameter sets and the start of an IDR slice.
+    static let keyframe = Data([0, 0, 0, 1, 0x67, 0, 0, 0, 1, 0x68, 0, 0, 0, 1, 0x65])
+    static let delta = Data([0, 0, 0, 1, 0x41, 0x9a])
+
+    private let link: any DirectDatagramLink
+    private let lock = NSLock()
+    private let video: DirectVideoSender
+    private let audio: DirectAudioSender
+    private var sequence: UInt32 = 0
+    private var ticks: UInt32 = 0
+    private var timers = [DispatchSourceTimer]()
+    private let timerQueue = DispatchQueue(label: "test.direct.feed")
+
+    init(_ link: any DirectDatagramLink) throws {
+        self.link = link
+        video = try DirectVideoSender(codec: .h264)
+        audio = try DirectAudioSender()
+    }
+
+    /// Send every datagram of one picture and return its frame number.
+    @discardableResult
+    func picture(keyframe: Bool, bytes: Int = 2_000) throws -> UInt32 {
+        try lock.withLock {
+            let prefix = keyframe ? Self.keyframe : Self.delta
+            let packets = try video.packets(prefix + Data(repeating: 0x5a, count: max(0, bytes - prefix.count)),
+                                            keyframe: keyframe, ticks: ticks)
+            ticks &+= 1500
+            for packet in packets { send(.video, packet) }
+            return try XCTUnwrap(packets.first?.withUnsafeBytes { DirectVideoSender.frame(of: $0) })
+        }
+    }
+
+    /// Send one 5 ms audio packet, then its block's parity after every fourth.
+    func audioPacket() throws {
+        try lock.withLock {
+            for packet in try audio.next(from: nil) { send(.audio, packet) }
+        }
+    }
+
+    /// Call `body` every `interval` until `stop`, as a host's clock would.
+    func every(_ interval: DispatchTimeInterval, _ body: @escaping @Sendable (DirectMediaTestFeed) throws -> Void) {
+        let timer = DispatchSource.makeTimerSource(queue: timerQueue)
+        timer.schedule(deadline: .now(), repeating: interval, leeway: .milliseconds(1))
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            do { try body(self) } catch { XCTFail("The feed could not send: \(error)") }
+        }
+        lock.withLock { timers.append(timer) }
+        timer.resume()
+    }
+
+    /// Cancel every timer. Nothing is sent after this returns.
+    func stop() {
+        let stopping = lock.withLock { () -> [DispatchSourceTimer] in
+            defer { timers.removeAll() }
+            return timers
+        }
+        for timer in stopping { timer.cancel() }
+        timerQueue.sync {}
+    }
+
+    deinit {
+        for timer in timers { timer.cancel() }
+    }
+
+    private func send(_ channel: DirectMediaDatagram.Channel, _ payload: Data) {
+        var datagram = DirectMediaDatagram.unsent(channel, payload)
+        DirectMediaDatagram.stamp(&datagram, sequence: sequence, sent: 0)
+        sequence &+= 1
+        link.sendDatagram(datagram) { _ in }
+    }
+}
+
 /// Records failures without retaining either endpoint.
 final class DirectMediaTestFailures: @unchecked Sendable {
     private let state = OSAllocatedUnfairLock(initialState: [Error]())
