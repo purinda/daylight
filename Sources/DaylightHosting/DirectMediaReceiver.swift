@@ -11,8 +11,9 @@ import os
 /// stop decoding, whether or not other media still arrives, the receiver
 /// asks for keyframes and then fails, so the desktop never takes input
 /// behind a frozen picture for long. One serial queue owns the receive
-/// loop, its state and the audio output. The owner's callbacks run on a
-/// separate delivery queue, so a slow decoder never stalls the link.
+/// loop, its state and the audio output. The owner's callbacks run on
+/// delivery queues of their own, so a slow decoder never stalls the link
+/// or the feedback, and only a few pictures ever wait for it.
 final class DirectMediaReceiver: @unchecked Sendable {
     struct Statistics: Equatable, Sendable {
         var datagrams = 0
@@ -22,6 +23,9 @@ final class DirectMediaReceiver: @unchecked Sendable {
         var decoded = 0
         var refused = 0
         var discarded = 0
+        /// Times pictures waiting for a slow decoder found no room, so that
+        /// decoding resumed at the next keyframe.
+        var overflows = 0
         var recoveredPackets = 0
         var skippedPictures = 0
         var keyframeRequests = 0
@@ -124,6 +128,7 @@ final class DirectMediaReceiver: @unchecked Sendable {
         value.decoded = decoding.decoded
         value.refused = decoding.refused
         value.discarded = decoding.discarded
+        value.overflows = decoding.overflows
         return value
     }
 

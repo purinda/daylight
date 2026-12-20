@@ -2,82 +2,177 @@ import CoreMedia
 import Foundation
 import os
 
-/// Runs one direct receiver's callbacks to its owner on a single serial
-/// queue, apart from the datagram receive loop: decoded pictures, feedback
-/// for the host and at most one failure, in order. Once the decoder refuses
-/// a picture, dependent pictures are discarded until a keyframe decodes.
+/// Runs one direct receiver's callbacks to its owner, apart from the
+/// datagram receive loop. Pictures go to the decoder in order, one at a
+/// time, on a queue of their own. Feedback for the host and at most one
+/// failure go, in order, on another, so a slow or stuck decoder never holds
+/// them up. At most `waitingLimit` pictures wait for the decoder. A picture
+/// that finds no room makes the waiting chain stale: it is dropped with
+/// them, and only a keyframe is decoded next. A keyframe that arrives
+/// replaces the pictures still waiting, since it needs none of them. Once
+/// the decoder refuses a picture, the pictures that depend on it are
+/// discarded and decoding resumes at the next keyframe.
 final class DirectMediaDelivery: @unchecked Sendable {
     typealias Decode = @Sendable (Data, CMVideoCodecType) -> Bool
 
     struct Counters: Equatable, Sendable {
         var decoded = 0
         var refused = 0
-        /// Pictures discarded while waiting for a keyframe.
+        /// Pictures never offered to the decoder: discarded until a
+        /// keyframe, replaced by one, dropped with a stale chain, or
+        /// waiting when delivery stopped or failed.
         var discarded = 0
+        /// Times a picture found no room among those waiting.
+        var overflows = 0
+        /// Decoding stopped at a refused or dropped picture and resumes
+        /// only once a later keyframe decodes.
         var awaitingKeyframe = false
     }
 
-    private let codec: CMVideoCodecType
-    private let queue = DispatchQueue(label: "app.daylight.direct.media.deliver", qos: .userInteractive)
-    private let key = DispatchSpecificKey<Bool>()
-    private let counters = OSAllocatedUnfairLock(initialState: Counters())
-    private let refusal: @Sendable (UInt32) -> Void
-    // Owned by the queue.
-    private var decode: Decode?
-    private var control: (@Sendable (Data) -> Void)?
-    private var failure: (@Sendable (Error) -> Void)?
+    /// About 133 ms of pictures at 60 frames a second.
+    static let waitingLimit = 8
 
-    /// `refusal` tells the receiver, from this queue, which picture stopped decoding.
-    init(codec: HostVideoCodec, decode: @escaping Decode, control: @escaping @Sendable (Data) -> Void,
-         failure: @escaping @Sendable (Error) -> Void, refusal: @escaping @Sendable (UInt32) -> Void) {
-        self.codec = codec.type
-        self.decode = decode
-        self.control = control
-        self.failure = failure
-        self.refusal = refusal
-        queue.setSpecific(key: key, value: true)
-    }
+    private struct State {
+        var decode: Decode?
+        var control: (@Sendable (Data) -> Void)?
+        var failure: (@Sendable (Error) -> Void)?
+        var waiting = [DirectVideoReceiver.Picture]()
+        /// Whether a drain is scheduled or running on the decode queue.
+        var draining = false
+        /// Discard arriving pictures until a keyframe arrives.
+        var needsKeyframe = false
+        /// Refused pictures and dropped chains so far. Only a keyframe the
+        /// decoder took after the latest one ends `awaitingKeyframe`.
+        var breaks = 0
+        var counters = Counters()
 
-    var statistics: Counters { counters.withLock { $0 } }
-
-    func picture(_ picture: DirectVideoReceiver.Picture) {
-        queue.async { [self] in
-            guard let decode else { return }
-            if counters.withLock({ $0.awaitingKeyframe }) && !picture.keyframe {
-                counters.withLock { $0.discarded += 1 }
-                return
-            }
-            let accepted = decode(picture.bytes, codec)
-            counters.withLock {
-                $0.awaitingKeyframe = !accepted
-                if accepted { $0.decoded += 1 } else { $0.refused += 1 }
-            }
-            if !accepted, self.decode != nil { refusal(picture.frame) }
+        mutating func dropWaiting() {
+            counters.discarded += waiting.count
+            waiting.removeAll()
         }
     }
 
-    func send(_ message: Data) {
-        queue.async { [self] in control?(message) }
+    private let codec: CMVideoCodecType
+    private let decoding = DispatchQueue(label: "app.daylight.direct.media.decode", qos: .userInteractive)
+    private let delivering = DispatchQueue(label: "app.daylight.direct.media.deliver", qos: .userInteractive)
+    private let decodingKey = DispatchSpecificKey<Bool>()
+    private let deliveringKey = DispatchSpecificKey<Bool>()
+    private let state: OSAllocatedUnfairLock<State>
+    private let refusal: @Sendable (UInt32) -> Void
+
+    /// `refusal` tells the receiver which picture stopped decoding: one the
+    /// decoder refused, from the decode queue, or the newest of a stale
+    /// chain, from within `picture`.
+    init(codec: HostVideoCodec, decode: @escaping Decode, control: @escaping @Sendable (Data) -> Void,
+         failure: @escaping @Sendable (Error) -> Void, refusal: @escaping @Sendable (UInt32) -> Void) {
+        self.codec = codec.type
+        self.refusal = refusal
+        state = OSAllocatedUnfairLock(initialState: State(decode: decode, control: control, failure: failure))
+        decoding.setSpecific(key: decodingKey, value: true)
+        delivering.setSpecific(key: deliveringKey, value: true)
     }
 
-    /// Deliver a failure once. No callback follows it.
+    var statistics: Counters { state.withLock { $0.counters } }
+
+    /// Pictures must come in the order the video receiver delivers them.
+    func picture(_ picture: DirectVideoReceiver.Picture) {
+        let (drain, dropped) = state.withLock { state -> (Bool, UInt32?) in
+            guard state.decode != nil else { return (false, nil) }
+            if picture.keyframe {
+                state.dropWaiting()
+                state.needsKeyframe = false
+            } else if state.needsKeyframe {
+                state.counters.discarded += 1
+                return (false, nil)
+            } else if state.waiting.count >= Self.waitingLimit {
+                state.dropWaiting()
+                state.counters.discarded += 1
+                state.counters.overflows += 1
+                state.needsKeyframe = true
+                state.breaks += 1
+                state.counters.awaitingKeyframe = true
+                return (false, picture.frame)
+            }
+            state.waiting.append(picture)
+            defer { state.draining = true }
+            return (!state.draining, nil)
+        }
+        if drain { decoding.async { [self] in self.drain() } }
+        if let dropped { refusal(dropped) }
+    }
+
+    func send(_ message: Data) {
+        delivering.async { [self] in state.withLock { $0.control }?(message) }
+    }
+
+    /// Deliver a failure once, after any feedback already sent. No picture
+    /// is offered after this call, and no callback follows the failure.
     func fail(_ error: Error) {
-        queue.async { [self] in
-            let failure = self.failure
-            clear()
+        let failing = state.withLock { state -> Bool in
+            guard state.decode != nil else { return false }
+            state.decode = nil
+            state.dropWaiting()
+            return true
+        }
+        guard failing else { return }
+        delivering.async { [self] in
+            let failure = state.withLock { state -> (@Sendable (Error) -> Void)? in
+                defer {
+                    state.control = nil
+                    state.failure = nil
+                }
+                return state.failure
+            }
             failure?(error)
         }
     }
 
-    /// Wait for a callback in progress unless called from inside one.
-    /// No callback starts after this returns.
+    /// Drop waiting pictures, then wait for a callback in progress unless
+    /// called from inside one. No callback starts after this returns.
     func stop() {
-        if DispatchQueue.getSpecific(key: key) == nil { queue.sync(execute: clear) } else { clear() }
+        state.withLock { state in
+            state.decode = nil
+            state.control = nil
+            state.failure = nil
+            state.dropWaiting()
+        }
+        guard DispatchQueue.getSpecific(key: decodingKey) == nil,
+              DispatchQueue.getSpecific(key: deliveringKey) == nil else { return }
+        decoding.sync {}
+        delivering.sync {}
     }
 
-    private func clear() {
-        decode = nil
-        control = nil
-        failure = nil
+    /// Offer waiting pictures in order until none wait or delivery ends.
+    private func drain() {
+        while case let (picture, decode, breaks)? = next() {
+            let accepted = decode(picture.bytes, codec)
+            let refused = state.withLock { state -> Bool in
+                if accepted {
+                    state.counters.decoded += 1
+                    if picture.keyframe && breaks == state.breaks { state.counters.awaitingKeyframe = false }
+                    return false
+                }
+                state.counters.refused += 1
+                state.breaks += 1
+                state.counters.awaitingKeyframe = true
+                // Pictures waiting depend on this one, unless a keyframe leads them.
+                if state.waiting.first?.keyframe != true {
+                    state.dropWaiting()
+                    state.needsKeyframe = true
+                }
+                return state.decode != nil
+            }
+            if refused { refusal(picture.frame) }
+        }
+    }
+
+    private func next() -> (DirectVideoReceiver.Picture, Decode, Int)? {
+        state.withLock { state in
+            guard let decode = state.decode, !state.waiting.isEmpty else {
+                state.draining = false
+                return nil
+            }
+            return (state.waiting.removeFirst(), decode, state.breaks)
+        }
     }
 }
