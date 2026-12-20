@@ -126,8 +126,9 @@ on an explicit unprivileged port at 127.0.0.1. It refuses redirects.
    network is already gone. Both ends ping every two seconds. The client
    treats media that stops while the host is also silent as a lost link,
    about five seconds after the network goes. The host gives up after ten
-   seconds of silence, so a client that reconnects sooner can ask to resume
-   its own desktop.
+   seconds of silence. A client that reconnects sooner gets its desktop back:
+   the host ends that device's old desktop and sharing as the new link
+   arrives, and the new link's launch starts afresh.
 
 The video path uses VideoToolbox, the existing Rust GameStream packetizer and
 the existing nanors recovery format. The receiver bounds reordering to three
@@ -153,7 +154,7 @@ crossed a real network or router.**
 | 2% random loss each way, 1440p at 20 Mb/s | 60 fps; parity rebuilt 160–177 packets in 3 s with no keyframe request |
 | 3 s of silence | Desktop kept; pictures resumed 1.1 s after the path returned, after one keyframe request |
 | Network lost | Client ended with a lost link after 5.2 s, the host after 11.5–11.7 s; a new connection then opened normally |
-| Network lost, client reconnects at once | Desktop and sharing back 0.54–0.58 s after the client noticed, while the host still held the old desktop; the old sharing session had ended |
+| Network lost, client reconnects at once | Desktop and sharing back 0.54–0.58 s after the client noticed. The host held the old desktop until the new link arrived, then ended it and its sharing |
 | Access changed | Client ended with `revoked`; that device's later requests were ignored |
 | Hosting stopped or Mac asleep | Client ended with that reason; the desktop opened again once hosting resumed |
 

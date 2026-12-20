@@ -40,6 +40,9 @@ struct DirectLaunchRequest: Equatable, Sendable {
     static let version: UInt8 = 1
     static let size = 18
 
+    /// Part of the version 1 format. A host ends a device's earlier desktop
+    /// as soon as that device's new link arrives, so it starts every direct
+    /// launch afresh whatever this says.
     var resume: Bool
     var width: Int
     var height: Int

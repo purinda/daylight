@@ -319,7 +319,7 @@ final class DirectAdmissionTests: LoopbackTestCase {
         XCTAssertEqual(hosting.opened.withLock { $0 }, 1)
     }
 
-    func testReconnectResumesTheSamePeersDesktopAndReplacesTheOldLink() async throws {
+    func testANewLinkEndsTheDevicesOwnDesktopAtOnceAndItsLaunchStartsAfresh() async throws {
         let hosting = try await startHosting()
         defer { hosting.host.stop() }
         let (_, peer) = try await pair(hosting.run)
@@ -331,33 +331,42 @@ final class DirectAdmissionTests: LoopbackTestCase {
         try await wait { await self.session(hosting.run)?.phase != .starting }
         let initialActivity = await session(hosting.run)
         let initial = try XCTUnwrap(initialActivity)
+        let media = try XCTUnwrap(hosting.media.media.first)
 
         // A rendezvous attempt alone, such as one a repeated request started,
         // never interrupts the working link.
         let (attempt, _) = try hosting.run.directPeer(peer)
         XCTAssertFalse(first.isRevoked)
-        // A newer attempt replaces it, and a served new link replaces the old one.
-        var resume = request
-        resume.resume = true
-        resume.width = 3840
-        resume.height = 2160
-        // Bitrates are clamped preferences, unlike the picture size.
-        resume.startBitrateKbps = 500
-        resume.maximumBitrateKbps = 900_000
+        // A newer attempt replaces it. Serving its link ends the device's own
+        // desktop before the call returns, so nothing about the old desktop
+        // is left for the new link's launch to race.
         let (second, reconnected) = try await connect(hosting.run, peer)
         defer { reconnected.close() }
         XCTAssertTrue(attempt.isRevoked)
-        XCTAssertTrue(first.isRevoked)
-        reconnected.channel.send(.launch(resume))
-        guard case .launched(let reply) = try await reconnected.message() else { return XCTFail("Not resumed") }
+        XCTAssertEqual(media.calls.stopped, 1)
+        XCTAssertEqual(hosting.input.releases, 1)
+        let between = await session(hosting.run)
+        XCTAssertNil(between)
+        // The old link hears why, then closes within the ending grace.
+        do { let reply = try await controller.message(); XCTAssertEqual(reply, .end(.disconnected)) }
+        try await wait { first.isRevoked }
+
+        // Without asking to resume, the launch is admitted, not refused as busy.
+        var again = request
+        again.width = 3840
+        again.height = 2160
+        // Bitrates are clamped preferences, unlike the picture size.
+        again.startBitrateKbps = 500
+        again.maximumBitrateKbps = 900_000
+        reconnected.channel.send(.launch(again))
+        guard case .launched(let reply) = try await reconnected.message() else { return XCTFail("Not launched") }
         XCTAssertEqual(reply.media.width, 3840)
         XCTAssertEqual(reply.media.startBitrateKbps, 1_000)
         XCTAssertEqual(reply.media.maximumBitrateKbps, 150_000)
-        let resumedActivity = await session(hosting.run)
-        let resumed = try XCTUnwrap(resumedActivity)
-        XCTAssertNotEqual(resumed.id, initial.id)
-        XCTAssertEqual(resumed.peer, peer)
-        XCTAssertEqual(hosting.media.media.first?.calls.stopped, 1)
+        let launchedActivity = await session(hosting.run)
+        let launched = try XCTUnwrap(launchedActivity)
+        XCTAssertNotEqual(launched.id, initial.id)
+        XCTAssertEqual(launched.peer, peer)
         XCTAssertFalse(second.isRevoked)
     }
 

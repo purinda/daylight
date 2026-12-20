@@ -530,11 +530,19 @@ final class HostRuntime: @unchecked Sendable {
         do {
             try queue.sync {
                 // Only the live lease this run issued for this peer's latest
-                // rendezvous can serve it. The new link replaces the previous one.
+                // rendezvous can serve it.
                 guard let service, service.generation == generation, service.savedHosting != nil,
                       let lease = service.pendingDirectPeers[peer], lease === link.lease, !lease.isRevoked
                 else { throw CancellationError() }
                 service.pendingDirectPeers[peer] = nil
+                // The new link replaces this device's previous links now, with
+                // any desktop they carried, so a launch on it never finds the
+                // device's own earlier desktop in the way.
+                if service.direct?.peer == peer {
+                    service.endStream(.disconnected)
+                    _ = daylight_host_revoke(handle, Array(SHA256.hash(data: peer)))
+                }
+                service.endDirectSessions(of: peer, .disconnected)
                 service.directPeers.updateValue(lease, forKey: peer)?.revoke()
                 service.directSessions[ObjectIdentifier(session)] = session
             }
@@ -586,9 +594,9 @@ final class HostRuntime: @unchecked Sendable {
             service.blockedAttempt = UUID()
             return .failure(.blocked)
         }
-        // One controller at a time. A peer can resume only its own direct desktop.
-        let resuming = request.resume && service.direct != nil && service.current?.peer == peer
-        if service.current != nil && !resuming { return .failure(.busy) }
+        // One controller at a time. A device's new link has already ended
+        // its own earlier desktop, so every direct launch starts afresh.
+        if service.current != nil { return .failure(.busy) }
         guard let directMedia = saved.directMedia else { return .failure(.unavailable) }
         // Bitrates are preferences. Size and rate must match exactly, as on LAN.
         let bitrates = DirectMediaConfiguration.bitrates
@@ -603,7 +611,7 @@ final class HostRuntime: @unchecked Sendable {
         let rikey = SymmetricKey(size: .bits128).withUnsafeBytes { $0.map { String(format: "%02x", $0) }.joined() }
         var activation = DLStreamLaunch()
         let accepted: Bool = fingerprint.withUnsafeBufferPointer { bytes in
-            guard let response = DLHostRespond(handle, bytes.baseAddress, resuming ? "/resume" : "/launch",
+            guard let response = DLHostRespond(handle, bytes.baseAddress, "/launch",
                                                "1", "\(requested.width)x\(requested.height)x\(requested.fps)",
                                                rikey, String(UInt32.random(in: 0...UInt32.max)),
                                                &activation) else { return false }
@@ -611,7 +619,7 @@ final class HostRuntime: @unchecked Sendable {
             return MediaLaunch(activation) != nil
         }
         guard accepted else { return .failure(.busy) }
-        // A resume replaces this peer's previous direct desktop.
+        // Nothing a previous desktop left behind carries over to this one.
         service.endStream()
         let id = UUID()
         service.current = HostActivity.Session(id: id, peer: peer, phase: .starting, source: nil)
