@@ -15,8 +15,10 @@ import Foundation
 /// grows the buffer, and drift between the host's and the output's clocks
 /// neither runs it dry nor lets it grow, while steady audio is never
 /// adjusted. After a stall the output drains, and playback resumes once
-/// enough audio has arrived. Owned by the client's receive queue. Times are
-/// uptime nanoseconds.
+/// enough audio has arrived. It does the same when the output starts
+/// reading so much more at a time that the audio queued for it could never
+/// cover a read. Owned by the client's receive queue. Times are uptime
+/// nanoseconds.
 final class DirectAudioReceiver {
     enum Failure: Error { case malformed }
 
@@ -47,6 +49,11 @@ final class DirectAudioReceiver {
     /// Levels in 48 kHz frames for an output that takes `quantum` frames
     /// per read. Audio is serviced at least every packet interval.
     struct Levels: Equatable, Sendable {
+        /// The largest read planned for, about 85 ms. The playback queue has
+        /// room for its high level and a packet. A larger read is planned
+        /// for as this one, and runs short.
+        static let maximumQuantum = 4096
+
         /// Conceal an evidently late packet once fewer frames are queued.
         let low: Int
         /// Hand packets over only while fewer frames are queued.
@@ -57,6 +64,11 @@ final class DirectAudioReceiver {
         let prefill: Int
         /// Shrink the buffer when the least buffered stays above this.
         let most: Int
+        /// Held packets beyond which the oldest are dropped at once. Just
+        /// before a read, steady audio buffers up to `most` and the read, of
+        /// which the output's queue takes up to its high level and the rest
+        /// is held. This allows 35 ms more, and never less than 80 ms.
+        let backlog: Int
 
         /// Every read that can fall between two services, with 1 ms of
         /// timer slack, must find its frames queued. The playback queue
@@ -67,15 +79,17 @@ final class DirectAudioReceiver {
         /// a read and a packet below the prefill, or up to a packet above
         /// it, by where in the output's cycle it started. The prefill keeps
         /// all of that at or above the lower steering level, and the upper
-        /// one lies above it, so steady audio is never adjusted. Larger
-        /// quanta are planned for as 1,024.
+        /// one lies above it, so steady audio is never adjusted. The delay
+        /// therefore grows with the read: the least buffered settles between
+        /// 24 and 45 ms for 512 frames, and between 98 and 195 ms for 4,096.
         init(quantum: Int) {
-            let packet = DirectAudioPacket.frames, quantum = min(max(quantum, 1), 1024)
+            let packet = DirectAudioPacket.frames, quantum = min(max(quantum, 1), Self.maximumQuantum)
             low = (288 + quantum - 1) / quantum * quantum + 48
             high = quantum + 1176
             least = low + 576
             prefill = (least + quantum + 2 * packet - 1) / packet
             most = (prefill + 1) * packet
+            backlog = max(16, (most + quantum - high) / packet + 7)
         }
     }
 
@@ -88,10 +102,9 @@ final class DirectAudioReceiver {
     /// After a stall, wait this long once enough audio is held to resume,
     /// so that the rest of a burst arrives and its stale part is skipped.
     static let settle: UInt64 = 2_000_000
-    /// Sequence numbers ahead of playback that may be held, 320 ms.
-    private static let window = 64
-    /// Held packets beyond which the oldest are dropped at once, 80 ms.
-    private static let backlog = 16
+    /// Sequence numbers ahead of playback that may be held, 320 ms. A
+    /// packet further ahead restarts playback from it.
+    static let window = 64
 
     private(set) var statistics = Statistics()
     /// Padded payloads by sequence number.
@@ -105,6 +118,8 @@ final class DirectAudioReceiver {
     private var interval: (start: UInt64, least: Int)?
     /// Whether to add a packet of concealment once the output has room.
     private var stretch = false
+    /// The levels of the last service.
+    private var planned: Levels?
     /// The padded payloads of each parity block not yet played through,
     /// four data then two parity, by the block's first sequence number.
     private var blocks = [UInt16: [Data?]]()
@@ -150,7 +165,16 @@ final class DirectAudioReceiver {
 
     /// What to play now, given the frames the output has not yet played.
     func service(queued: Int, levels: Levels, at now: UInt64) -> [Output] {
+        defer { planned = levels }
         guard next != nil else { return [] }
+        if !filling, let planned, levels.low > planned.high {
+            // The output now needs more queued before each service than
+            // the last levels ever let it hold. Rather than run short read
+            // after read while the buffer grows a packet at a time, let it
+            // drain and resume at the new prefill.
+            filling = true
+            interval = nil
+        }
         if filling {
             guard startPlayback(levels, at: now) else { return [] }
         } else {
@@ -258,7 +282,7 @@ final class DirectAudioReceiver {
     /// Steer the delay by the least audio buffered over each interval,
     /// measured before this service hands anything over.
     private func steer(_ levels: Levels, queued: Int, at now: UInt64) {
-        while held.count > Self.backlog { skip() }
+        while held.count > levels.backlog { skip() }
         guard var interval else { return }
         interval.least = min(interval.least, queued + span * DirectAudioPacket.frames)
         if now &- interval.start >= Self.adjustInterval {

@@ -26,6 +26,11 @@ typealias DirectAudioOutputFactory = @Sendable () -> (any DirectAudioOutput)?
 /// tells the receiver exactly how much audio is waiting to play. A
 /// real-time thread reads it through `context`.
 final class DirectAudioPlayback: DirectAudioOutput {
+    /// Frames the queue holds: room for the largest read the receiver plans
+    /// for, with its high level and a packet, 5,511 frames. The LAN stream
+    /// keeps its own 4,096.
+    static let capacity: UInt32 = 8192
+
     /// Shared with the reading thread through a raw pointer. That thread
     /// never allocates, blocks or retains anything here.
     struct Shared {
@@ -41,7 +46,7 @@ final class DirectAudioPlayback: DirectAudioOutput {
         var config = OPUS_MULTISTREAM_CONFIGURATION(
             sampleRate: 48_000, channelCount: 2, streams: 1, coupledStreams: 1,
             samplesPerFrame: Int32(DirectAudioPacket.frames), mapping: (0, 1, 0, 0, 0, 0, 0, 0))
-        guard let playback = DLPlaybackCreate(&config) else { return nil }
+        guard let playback = DLPlaybackCreateWithCapacity(&config, Self.capacity) else { return nil }
         let lock = UnsafeMutablePointer<os_unfair_lock>.allocate(capacity: 1)
         lock.initialize(to: os_unfair_lock())
         shared = .allocate(capacity: 1)

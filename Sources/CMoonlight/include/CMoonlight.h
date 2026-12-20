@@ -25,7 +25,12 @@ bool DLWithTextSession(uint64_t session, void (^ __attribute__((noescape)) enque
 // Single-producer Opus decoder and single-consumer 48 kHz stereo PCM queue.
 // Independent of the output device so the media path can be tested offline.
 typedef struct DLPlayback DLPlayback;
+// Holds 4,096 frames, as the LAN stream always has.
 DLPlayback *DLPlaybackCreate(const OPUS_MULTISTREAM_CONFIGURATION *config);
+// Holds `capacity` frames: a power of two from 1,024 to 16,384, about 341 ms.
+// Any other capacity, or an unsupported configuration, returns NULL.
+enum { DLPlaybackMinimumCapacity = 1024, DLPlaybackMaximumCapacity = 16384 };
+DLPlayback *DLPlaybackCreateWithCapacity(const OPUS_MULTISTREAM_CONFIGURATION *config, uint32_t capacity);
 void DLPlaybackDestroy(DLPlayback *playback);
 void DLPlaybackDecode(DLPlayback *playback, const unsigned char *packet, int length);
 uint32_t DLPlaybackRead(DLPlayback *playback, int16_t *interleaved, uint32_t frames);

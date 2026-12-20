@@ -5,26 +5,35 @@
 #include <stdlib.h>
 #include <string.h>
 
-// Power of two so indexing also works across uint32_t rollover. Normally
-// only 10-30 ms are queued. Leave room for a large device render quantum.
-enum { capacity = 4096, preroll = 480, channels = 2, frameBytes = 4 };
+// Normally only 10-30 ms are queued. The LAN stream leaves room for a large
+// device render quantum with 4,096 frames.
+enum { lanCapacity = 4096, preroll = 480, channels = 2, frameBytes = 4 };
 
 struct DLPlayback {
     OpusMSDecoder *decoder;
     int packetFrames;
+    // A power of two, so masking indexes also work across uint32_t rollover.
+    uint32_t capacity;
     atomic_uint written;
     atomic_uint read;
     bool playing;
-    int16_t pcm[capacity * channels];
+    int16_t pcm[]; // capacity * channels
 };
 
 DLPlayback *DLPlaybackCreate(const OPUS_MULTISTREAM_CONFIGURATION *config) {
+    return DLPlaybackCreateWithCapacity(config, lanCapacity);
+}
+
+DLPlayback *DLPlaybackCreateWithCapacity(const OPUS_MULTISTREAM_CONFIGURATION *config, uint32_t capacity) {
+    if (capacity < DLPlaybackMinimumCapacity || capacity > DLPlaybackMaximumCapacity ||
+        (capacity & (capacity - 1)) != 0) return NULL;
     if (!config || config->sampleRate != 48000 || config->channelCount != channels ||
         config->streams != 1 || config->coupledStreams != 1 ||
         (config->samplesPerFrame != 240 && config->samplesPerFrame != 480)) return NULL;
 
-    DLPlayback *p = calloc(1, sizeof(*p));
+    DLPlayback *p = calloc(1, sizeof(*p) + (size_t)capacity * channels * sizeof(int16_t));
     if (!p) return NULL;
+    p->capacity = capacity;
     p->decoder = opus_multistream_decoder_create(config->sampleRate, config->channelCount,
         config->streams, config->coupledStreams, config->mapping, NULL);
     if (!p->decoder) {
@@ -54,8 +63,9 @@ void DLPlaybackDecode(DLPlayback *p, const unsigned char *packet, int length) {
     if (frames <= 0) return;
     uint32_t w = atomic_load_explicit(&p->written, memory_order_relaxed);
     uint32_t r = atomic_load_explicit(&p->read, memory_order_acquire);
+    uint32_t capacity = p->capacity;
     if (w - r + frames > capacity) return; // Never overwrite a reader in flight.
-    uint32_t slot = w % capacity;
+    uint32_t slot = w & (capacity - 1);
     uint32_t first = (uint32_t)frames < capacity - slot ? (uint32_t)frames : capacity - slot;
     memcpy(p->pcm + slot * channels, decoded, first * frameBytes);
     memcpy(p->pcm, decoded + first * channels, (frames - first) * frameBytes);
@@ -81,7 +91,8 @@ uint32_t DLPlaybackRead(DLPlayback *p, int16_t *out, uint32_t frames) {
         r = w - available;
     }
     uint32_t count = frames < available ? frames : available;
-    uint32_t slot = r % capacity;
+    uint32_t capacity = p->capacity;
+    uint32_t slot = r & (capacity - 1);
     uint32_t first = count < capacity - slot ? count : capacity - slot;
     memcpy(out, p->pcm + slot * channels, first * frameBytes);
     memcpy(out + first * channels, p->pcm, (count - first) * frameBytes);
