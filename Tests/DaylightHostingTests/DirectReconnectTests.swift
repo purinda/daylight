@@ -5,9 +5,14 @@ import os
 @testable import DaylightHosting
 @testable import DaylightPairing
 
-/// A device that reconnects gets a fresh desktop on its new link, and a launch
-/// that waited behind other runtime work never revives a link that ended
-/// meanwhile.
+/// A device that reconnects gets a fresh desktop on its new link, with its own
+/// sharing, while another device's desktop still makes it wait. A launch that
+/// waited behind other runtime work is decided only after that work, and never
+/// revives a link that ended meanwhile.
+///
+/// DirectAdmissionTests covers a reconnect ending the device's own desktop and
+/// a second launch on a link whose first launch waits. These tests add the
+/// races around them.
 ///
 /// Each race holds one point the code already passes through: a desktop's
 /// media stop, where the desktop's queue and any runtime call ending that
@@ -28,53 +33,29 @@ final class DirectReconnectTests: LoopbackTestCase {
 
     // MARK: Reconnect
 
-    func testServingANewLinkEndsTheDevicesDesktopFirstAndItsLaunchIsFresh() async throws {
+    func testSharingEndsWithTheOldDesktopAndBindsAgainOnTheNewLink() async throws {
         let hosting = try await startHosting()
         defer { hosting.host.stop() }
         let (_, peer) = try await pairDirectClient(hosting.run)
-        let (oldLink, old) = try await connect(hosting.run, peer)
+        let (_, old) = try await connect(hosting.run, peer)
         defer { old.close() }
         try await play(old, on: hosting.run)
-        old.send(.input(keyA))
-        try await until { hosting.desktops.inputs.first?.count == 1 }
         let oldPipe = try await bindSharing(old, on: hosting.run)
         defer { oldPipe.stop() }
         let oldSharing = try XCTUnwrap(hosting.run.sharing())
-        let oldMedia = try XCTUnwrap(hosting.media.media.first)
-        let oldActivity = await hosting.run.activity()
-        let oldID = try XCTUnwrap(oldActivity?.session?.id)
 
-        let (newLink, new) = try await rendezvous(hosting.run, peer)
+        let (_, new) = try await connect(hosting.run, peer)
         defer { new.close() }
-        try hosting.run.serveDirect(newLink, peer)
-        // The device's desktop has ended once its new link is served.
-        XCTAssertEqual(oldMedia.stopped, 1, "The old desktop's media was still running")
-        XCTAssertEqual(hosting.desktops.inputs.first?.releases, 1, "The old desktop's input was still open")
+        // Sharing ended with the old desktop by the time the new link was
+        // served, and the old link's sharing channel closes.
         XCTAssertNil(hosting.run.sharing(), "The old desktop's sharing was still bound")
-        do {
-            let replaced = await hosting.run.activity()
-            XCTAssertNil(replaced?.session, "The old desktop was still recorded")
-        }
-        // Its controller hears why, then the link closes once the reason has left.
-        let ending = try await old.next()
-        XCTAssertEqual(try? ending.get(), .end(.disconnected), "The old controller heard \(ending)")
-        try await until(.seconds(2), "The old link stayed open") { oldLink.isRevoked }
-        XCTAssertFalse(newLink.isRevoked)
+        try await waitUntilClosed(oldPipe)
 
-        new.send(.launch(request))
-        let reply = try await new.next()
-        guard reply.isLaunched else { return XCTFail("The new link's launch was \(reply)") }
-        let freshActivity = await hosting.run.activity()
-        let fresh = try XCTUnwrap(freshActivity?.session)
-        XCTAssertNotEqual(fresh.id, oldID)
-        XCTAssertEqual(fresh.peer, peer)
-        new.send(.play)
-        try await until { await hosting.run.activity()?.session?.phase == self.streaming }
-        // Sharing binds again for the new desktop, on the new link.
+        // The new desktop binds sharing of its own, on its own link.
+        try await play(new, on: hosting.run)
         let newPipe = try await bindSharing(new, on: hosting.run)
         defer { newPipe.stop() }
-        XCTAssertFalse(hosting.run.sharing() === oldSharing)
-        XCTAssertEqual(oldMedia.stopped, 1)
+        XCTAssertFalse(hosting.run.sharing() === oldSharing, "The new desktop kept the old desktop's sharing")
     }
 
     func testTheNewLinksLaunchIsNeverBusyWhileTheDevicesOldDesktopStops() async throws {
@@ -130,9 +111,8 @@ final class DirectReconnectTests: LoopbackTestCase {
         let oldActivity = await hosting.run.activity()
         let oldID = try XCTUnwrap(oldActivity?.session?.id)
 
-        let (newLink, new) = try await rendezvous(hosting.run, peer)
+        let (_, new) = try await connect(hosting.run, peer)
         defer { new.close() }
-        try hosting.run.serveDirect(newLink, peer)
         var resume = request
         resume.resume = true
         resume.width = 1920
@@ -147,15 +127,13 @@ final class DirectReconnectTests: LoopbackTestCase {
         XCTAssertNotEqual(fresh.id, oldID)
         XCTAssertEqual(fresh.phase, .starting)
         XCTAssertEqual(hosting.desktops.granted.count, 2)
-        XCTAssertEqual(hosting.media.media.first?.stopped, 1)
 
         new.send(.play)
         try await until { await hosting.run.activity()?.session?.phase == .streaming(width: 1920, height: 1080, fps: 60) }
-        // Input reaches only the new desktop's device. The old one was released.
+        // Input reaches only the new desktop's device, never the old desktop's.
         new.send(.input(keyA))
         try await until { hosting.desktops.inputs.count == 2 && hosting.desktops.inputs[1].count == 1 }
         XCTAssertEqual(hosting.desktops.inputs.first?.count, 1)
-        XCTAssertEqual(hosting.desktops.inputs.first?.releases, 1)
     }
 
     func testAnotherDevicesDesktopStillMakesTheNewLinkBusy() async throws {
@@ -168,17 +146,15 @@ final class DirectReconnectTests: LoopbackTestCase {
         try await play(working, on: hosting.run)
         let workingMedia = try XCTUnwrap(hosting.media.media.first)
         // The device also has a link that has not launched yet.
-        let (idleLink, idle) = try await connect(hosting.run, peer)
+        let (_, idle) = try await connect(hosting.run, peer)
         defer { idle.close() }
         try await idle.settle()
 
-        let (newLink, new) = try await rendezvous(hosting.run, peer)
+        let (_, new) = try await connect(hosting.run, peer)
         defer { new.close() }
-        try hosting.run.serveDirect(newLink, peer)
         // The device's earlier link ends. The other device's desktop carries on.
         let ending = try await idle.next()
         XCTAssertEqual(try? ending.get(), .end(.disconnected), "The device's earlier link heard \(ending)")
-        try await until(.seconds(2), "The device's earlier link stayed open") { idleLink.isRevoked }
         XCTAssertEqual(workingMedia.stopped, 0)
         try await working.settle()
 
@@ -193,36 +169,30 @@ final class DirectReconnectTests: LoopbackTestCase {
         XCTAssertEqual(hosting.desktops.granted.count, 1)
     }
 
-    func testARendezvousThatNeverCompletesLeavesTheWorkingDesktopAlone() async throws {
+    func testTwoLinksOfOneDeviceServedBackToBackLeaveOnlyTheSecondToLaunch() async throws {
         let hosting = try await startHosting()
         defer { hosting.host.stop() }
         let (_, peer) = try await pairDirectClient(hosting.run)
-        let (link, controller) = try await connect(hosting.run, peer)
-        defer { controller.close() }
-        try await play(controller, on: hosting.run)
-        let media = try XCTUnwrap(hosting.media.media.first)
+        let (firstLink, first) = try await connect(hosting.run, peer)
+        defer { first.close() }
+        // The first link's session is reading before the second link arrives.
+        try await first.settle()
+        let (secondLink, second) = try await connect(hosting.run, peer)
+        defer { second.close() }
 
-        // A repeated request starts an attempt, whose link is set up but never served.
-        let (attempt, _) = try hosting.run.directPeer(peer)
-        XCTAssertFalse(link.isRevoked)
-        let (stranded, strandedClient) = try await DirectLoopbackPeers().connect()
-        defer { strandedClient.stop() }
-        let strandedLink = try DirectSession.attach(attempt, stranded)
-        // A newer request replaces the attempt, so its link can no longer be served.
-        let (newer, _) = try hosting.run.directPeer(peer)
-        XCTAssertTrue(attempt.isRevoked)
-        XCTAssertThrowsError(try hosting.run.serveDirect(strandedLink, peer))
-        XCTAssertFalse(newer.isRevoked)
+        // Serving the second link ended the first, so a launch sent on the
+        // first now goes nowhere. The first link hears why, then closes.
+        first.send(.launch(request))
+        try await assertEnds(first, with: .disconnected)
+        try await until(.seconds(2), "The first link stayed open") { firstLink.isRevoked }
+        XCTAssertFalse(secondLink.isRevoked)
 
-        // The working desktop carries on throughout.
-        XCTAssertFalse(link.isRevoked)
-        XCTAssertEqual(media.stopped, 0)
-        try await controller.settle()
+        second.send(.launch(request))
+        let reply = try await second.next()
+        XCTAssertTrue(reply.isLaunched, "The second link's launch was \(reply)")
         let activity = await hosting.run.activity()
         XCTAssertEqual(activity?.session?.peer, peer)
-        XCTAssertEqual(activity?.session?.phase, streaming)
-        controller.send(.input(keyA))
-        try await until { hosting.desktops.inputs.first?.count == 1 }
+        XCTAssertEqual(hosting.desktops.granted.count, 1, "The first link's launch reached the host core")
     }
 
     // MARK: Admission after an ending
@@ -256,42 +226,43 @@ final class DirectReconnectTests: LoopbackTestCase {
         XCTAssertFalse(hosting.desktops.granted.contains(viewOnly), "The host core launched the ended link's desktop")
     }
 
-    func testALaunchQueuedBeforeASecondLaunchNeverRevivesTheLink() async throws {
+    /// The desktop the operator ends cannot itself have a launch waiting: its
+    /// link already launched, and a second launch is a protocol error. So the
+    /// launch that waits here is another device's.
+    func testALaunchQueuedWhileTheOperatorEndsADesktopIsDecidedAfterTheEnding() async throws {
         let hosting = try await startHosting()
         defer { hosting.host.stop() }
         let run = hosting.run
-        let (_, peer) = try await pairDirectClient(run, access: viewOnly)
+        let (_, owner) = try await pairDirectClient(run)
         let (_, other) = try await pairDirectClient(run)
-        let (_, bystander) = try await pairDirectClient(run)
-        let (_, queued) = try await connect(run, peer)
-        defer { queued.close() }
+        let (_, working) = try await connect(run, owner)
+        defer { working.close() }
+        try await play(working, on: run)
         let (_, next) = try await connect(run, other)
         defer { next.close() }
-        // An access change for a device with no link holds the runtime queue while it saves.
-        let saving = ReconnectGate()
-        defer { saving.open() }
-        hosting.storage.holdSaves(saving)
-        let change = try await changeAccess([bystander: .review], on: run)
-        try await until { saving.arrivals == 1 }
-        queued.send(.launch(request))
-        try await queued.settle()
+        let workingActivity = await run.activity()
+        let id = try XCTUnwrap(workingActivity?.session?.id)
+        // The operator's ending waits in the desktop's media stop, and holds
+        // the runtime queue there, while the other device's launch arrives.
+        let stopping = ReconnectGate()
+        defer { stopping.open() }
+        try XCTUnwrap(hosting.media.media.first).holdStop(stopping)
+        let ending = Task.detached { run.endSession(id) }
+        try await until { stopping.arrivals == 1 }
         next.send(.launch(request))
         try await next.settle()
-        // A second launch on the same link is a protocol error, which ends the link.
-        queued.send(.launch(request))
-        let ending = try await queued.next()
-        XCTAssertEqual(try? ending.get(), .end(.protocolError), "The link heard \(ending)")
-        saving.open()
-        _ = try await change.value
+        stopping.open()
+        await ending.value
 
-        let after = try await queued.next()
-        XCTAssertNil(try? after.get(), "The ended link carried \(after)")
+        // The ended desktop's link carries only its reason. The waiting launch
+        // is decided after the ending, so that desktop never makes it busy.
+        try await assertEnds(working, with: .endedByHost)
         let reply = try await next.next()
         XCTAssertTrue(reply.isLaunched, "The other device's launch was \(reply)")
         let activity = await run.activity()
-        XCTAssertEqual(activity?.session?.peer, other, "The ended link's desktop held the host")
+        XCTAssertEqual(activity?.session?.peer, other)
         XCTAssertNil(activity?.blockedAttempt)
-        XCTAssertFalse(hosting.desktops.granted.contains(viewOnly), "The host core launched the ended link's desktop")
+        XCTAssertEqual(hosting.desktops.granted, [.all, .all])
     }
 
     func testALaunchQueuedWhileHostingStopsGetsNothing() async throws {
@@ -303,10 +274,11 @@ final class DirectReconnectTests: LoopbackTestCase {
         let (_, queued) = try await connect(run, peer)
         defer { queued.close() }
         // The save fails, so hosting stops rather than keep using settings it
-        // could not save. The same shutdown ends every link when hosting stops.
+        // could not save. The operator's stop runs the same shutdown, but has
+        // no point to hold before it, and ends links in no fixed order.
         let saving = ReconnectGate()
         defer { saving.open() }
-        hosting.storage.holdSaves(saving, failing: true)
+        hosting.storage.failSaves(at: saving)
         let change = try await changeAccess([bystander: .review], on: run)
         try await until { saving.arrivals == 1 }
         queued.send(.launch(request))
@@ -326,7 +298,7 @@ final class DirectReconnectTests: LoopbackTestCase {
         }
 
         // The next run serves another device at once.
-        hosting.storage.holdSaves(nil)
+        hosting.storage.failSaves(at: nil)
         let restarted = try await hosting.host.start(name: "Studio", on: .loopback, streaming: true, sharing: true,
                                                      savedHosting: hosting.settings)
         let (_, next) = try await connect(restarted, bystander)
@@ -345,13 +317,13 @@ final class DirectReconnectTests: LoopbackTestCase {
         let host: EmbeddedHost
         let run: HostRun
         let settings: HostRuntime.SavedHosting
-        let storage: HeldSaveStorage
+        let storage: FailingSaveStorage
         let media: HeldStopMediaFactory
         let desktops: GrantedDesktops
     }
 
     private func startHosting() async throws -> Hosting {
-        let storage = HeldSaveStorage()
+        let storage = FailingSaveStorage()
         let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter(), store: HostIdentityStore(storage: storage)))
         let media = HeldStopMediaFactory()
         let desktops = GrantedDesktops()
@@ -413,6 +385,16 @@ final class DirectReconnectTests: LoopbackTestCase {
         let devices = try XCTUnwrap(activity).devices
         let permissions = devices.permissions.merging(changes) { _, changed in changed }
         return Task.detached { try run.updateAccess(permissions, devices) }
+    }
+
+    /// The peer closed the sharing channel without sending anything more.
+    private func waitUntilClosed(_ pipe: SharingPipe, file: StaticString = #filePath,
+                                 line: UInt = #line) async throws {
+        let closed = OSAllocatedUnfairLock(initialState: false)
+        pipe.receive { frame in closed.withLock { $0 = frame == nil } }
+        try await until(.seconds(2), "The old desktop's sharing channel stayed open", file: file, line: line) {
+            closed.withLock { $0 }
+        }
     }
 
     /// The link ended with `reason` and carried nothing after it.
@@ -659,24 +641,21 @@ private final class GrantedDesktops: Sendable {
     }
 }
 
-/// Generated pairing records in memory, with saves the test can hold or fail.
-/// This storage has no connection to the user's Keychain. A held save keeps
-/// the runtime queue inside an access change, after the change has ended the
-/// links it affects. A failed save stops hosting.
-private final class HeldSaveStorage: HostIdentityStorage, @unchecked Sendable {
+/// Generated pairing records in memory, whose saves the test can hold and then
+/// fail. This storage has no connection to the user's Keychain. A held save
+/// keeps the runtime queue inside an access change, after the change has ended
+/// the links it affects. Its failure then stops hosting.
+private final class FailingSaveStorage: HostIdentityStorage, @unchecked Sendable {
     private enum Failure: Error { case unavailable }
     private struct State {
         var item: Data?
-        var hold: ReconnectGate?
-        var failing = false
+        var failure: ReconnectGate?
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
 
-    func holdSaves(_ gate: ReconnectGate?, failing: Bool = false) {
-        state.withLock { state in
-            state.hold = gate
-            state.failing = failing
-        }
+    /// Hold each save at `gate`, then fail it. With nil, saves succeed.
+    func failSaves(at gate: ReconnectGate?) {
+        state.withLock { $0.failure = gate }
     }
 
     func read() throws -> Data? { state.withLock { $0.item } }
@@ -690,9 +669,10 @@ private final class HeldSaveStorage: HostIdentityStorage, @unchecked Sendable {
     }
 
     func replace(_ data: Data) throws {
-        let (hold, failing) = state.withLock { ($0.hold, $0.failing) }
-        hold?.pass()
-        if failing { throw Failure.unavailable }
+        if let failure = state.withLock({ $0.failure }) {
+            failure.pass()
+            throw Failure.unavailable
+        }
         try state.withLock { state in
             guard state.item != nil else { throw Failure.unavailable }
             state.item = data
