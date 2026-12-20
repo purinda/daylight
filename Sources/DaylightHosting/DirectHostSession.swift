@@ -5,9 +5,10 @@ import os
 
 /// Host media for one direct desktop, supplied by the media pipeline.
 protocol DirectHostMedia: AnyObject, Sendable {
-    /// Opens the desktop source and returns once capture runs. The first
-    /// picture is a keyframe. Input reaches the desktop only after this
-    /// returns. Throws `CancellationError` if `stop` runs meanwhile.
+    /// Opens the desktop source and returns once the first picture, a
+    /// keyframe, has been handed to the link. Waits while no picture comes.
+    /// Input reaches the desktop only after this returns. Throws
+    /// `CancellationError` if `stop` runs meanwhile.
     func start() async throws
     func receiveControl(_ message: Data)
     /// Idempotent. No callbacks follow its return.
@@ -35,8 +36,8 @@ struct DirectAdmission: Sendable {
 /// it synchronously from its own queue. Once `end` returns, no further input
 /// reaches the desktop and media has stopped.
 ///
-/// As on LAN, input reaches the desktop only once capture runs, and a
-/// desktop whose capture does not start in time ends.
+/// As on LAN, input reaches the desktop only once the first keyframe has
+/// been sent, and a desktop whose first picture does not leave in time ends.
 final class DirectHostSession: @unchecked Sendable {
     /// How long each step of a desktop may wait before it ends.
     struct Timeouts: Sendable {
@@ -156,8 +157,8 @@ final class DirectHostSession: @unchecked Sendable {
         case .success(.input) where phase == .awaitingPlay || phase == .starting,
              .success(.media) where phase == .awaitingPlay:
             // A client may send these as soon as it presents. As on LAN,
-            // nothing reaches the desktop before capture runs, and nothing is
-            // kept to replay later.
+            // nothing reaches the desktop before the first keyframe has left,
+            // and nothing is kept to replay later.
             break
         case .success(.media(let message)) where phase == .starting || phase == .running:
             media?.receiveControl(message)
@@ -208,8 +209,8 @@ final class DirectHostSession: @unchecked Sendable {
         guard let granted = admission, let media else { return finish(.protocolError, notify: true) }
         phase = .starting
         let id = granted.id
-        // A start that never completes would otherwise hold the desktop and
-        // its link indefinitely, since keepalives continue.
+        // A first picture that never leaves would otherwise hold the desktop
+        // and its link indefinitely, since keepalives continue.
         schedule(after: timeouts.start) { [weak self] in
             guard let self, self.phase == .starting else { return }
             self.finish(.mediaFailed, notify: true)
@@ -224,8 +225,9 @@ final class DirectHostSession: @unchecked Sendable {
         }
     }
 
-    /// Capture runs. Only now does the desktop open its input device. A start
-    /// that completes after the desktop ended changes nothing.
+    /// The first keyframe has been sent. Only now does the desktop open its
+    /// input device. A start that completes after the desktop ended changes
+    /// nothing.
     private func running(_ id: UUID) {
         dispatchPrecondition(condition: .onQueue(queue))
         guard phase == .starting, let granted = admission, granted.id == id else { return }

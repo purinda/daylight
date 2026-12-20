@@ -5,9 +5,9 @@ import os
 @testable import DaylightHosting
 @testable import DaylightPairing
 
-/// The start of a direct desktop, between PLAY and running capture. As on
-/// LAN, input reaches the desktop only once capture runs, and a start that
-/// stalls ends the desktop rather than holding it.
+/// The start of a direct desktop, between PLAY and its first keyframe
+/// leaving. As on LAN, input reaches the desktop only once that keyframe has
+/// left, and a start that stalls ends the desktop rather than holding it.
 @MainActor
 final class DirectHostStartupTests: LoopbackTestCase {
     private let request = DirectLaunchRequest(resume: false, width: 1280, height: 720, fps: 60, hevc: false,
