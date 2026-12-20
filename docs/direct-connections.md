@@ -120,7 +120,8 @@ on an explicit unprivileged port at 127.0.0.1. It refuses redirects.
 8. Either side says why a desktop ended: the client stopped, the host ended
    it, access changed, hosting stopped, media failed, a protocol error, or the
    link was lost. Changing access or stopping hosting stops media, input and
-   sharing before the change returns. The link then carries only the reason,
+   sharing before the change returns. A launch still waiting to be decided
+   when its link ends gains nothing. The link then carries only the reason,
    for up to 300 ms, and closing it ends sharing at both ends even when the
    network is already gone. Both ends ping every two seconds. The client
    treats media that stops while the host is also silent as a lost link,

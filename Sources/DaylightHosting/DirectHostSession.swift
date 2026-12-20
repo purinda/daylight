@@ -1,6 +1,7 @@
 import DaylightPairing
 import Foundation
 import Network
+import os
 
 /// Host media for one direct desktop, supplied by the media pipeline.
 protocol DirectHostMedia: AnyObject, Sendable {
@@ -67,7 +68,10 @@ final class DirectHostSession: @unchecked Sendable {
     private let queue = DispatchQueue(label: "app.daylight.direct.host", qos: .userInteractive)
     private let queueKey = DispatchSpecificKey<Bool>()
     private let channel: DirectControlChannel
-    private var phase = Phase.idle
+    private var phase = Phase.idle {
+        didSet { if phase == .ended { endedFlag.withLock { $0 = true } } }
+    }
+    private let endedFlag = OSAllocatedUnfairLock(initialState: false)
     private var admission: DirectAdmission?
     private var media: DirectHostMedia?
     private var input: HostInputSink?
@@ -84,6 +88,10 @@ final class DirectHostSession: @unchecked Sendable {
     }
 
     var isRevoked: Bool { link.isRevoked }
+
+    /// Whether the desktop has ended or been refused, from any queue. An
+    /// ended session never gains a desktop.
+    var hasEnded: Bool { endedFlag.withLock { $0 } }
 
     /// The one additional stream the client opens on this desktop's
     /// connection. Waiting ends when the link closes.

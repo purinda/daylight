@@ -34,6 +34,35 @@ final class DirectStartGate: Sendable {
     }
 }
 
+/// Generated host records in memory. One armed write waits for the test, so
+/// the runtime queue stays busy inside the change that made it.
+final class HeldHostIdentityStorage: HostIdentityStorage, @unchecked Sendable {
+    private let storage = MemoryHostIdentityStorage()
+    private let state = OSAllocatedUnfairLock(initialState: (armed: false, holding: false))
+    private let released = DispatchSemaphore(value: 0)
+
+    /// The next write waits until `release`.
+    func hold() { state.withLock { $0.armed = true } }
+    var isHolding: Bool { state.withLock { $0.holding } }
+    func release() { released.signal() }
+
+    func read() throws -> Data? { try storage.read() }
+    func create(_ data: Data) throws -> Bool { try storage.create(data) }
+
+    func replace(_ data: Data) throws {
+        let held = state.withLock { state in
+            defer { state.armed = false }
+            state.holding = state.armed
+            return state.armed
+        }
+        if held {
+            released.wait()
+            state.withLock { $0.holding = false }
+        }
+        try storage.replace(data)
+    }
+}
+
 /// Records the media pipeline's calls without capturing or encoding.
 final class FakeDirectMedia: DirectHostMedia, @unchecked Sendable {
     struct Calls: Equatable {
@@ -137,9 +166,10 @@ final class DirectAdmissionTests: LoopbackTestCase {
         let opened: OSAllocatedUnfairLock<Int>
     }
 
-    private func startHosting(directMedia: Bool = true, gate: DirectStartGate? = nil) async throws -> Hosting {
+    private func startHosting(directMedia: Bool = true, gate: DirectStartGate? = nil,
+                              storage: HostIdentityStorage = MemoryHostIdentityStorage()) async throws -> Hosting {
         let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter(),
-                                              store: HostIdentityStore(storage: MemoryHostIdentityStorage())))
+                                              store: HostIdentityStore(storage: storage)))
         let media = FakeDirectMediaFactory(gate: gate)
         let input = RecordingInput()
         let granted = OSAllocatedUnfairLock(initialState: [HostAccess]())
@@ -450,6 +480,40 @@ final class DirectAdmissionTests: LoopbackTestCase {
         do { let reply = try await controller.message(); XCTAssertEqual(reply, .end(.revoked)) }
         try await wait { link.isRevoked }
         XCTAssertEqual(hosting.input.count, 1)
+    }
+
+    func testALaunchQueuedBehindTheRuntimeGainsNothingOnceItsLinkHasEnded() async throws {
+        let storage = HeldHostIdentityStorage()
+        let hosting = try await startHosting(storage: storage)
+        defer { hosting.host.stop() }
+        let (_, peer) = try await pair(hosting.run)
+        let (_, other) = try await pair(hosting.run)
+        let (link, controller) = try await connect(hosting.run, peer)
+        defer { controller.close() }
+        let devicesActivity = await hosting.run.activity()
+        let devices = try XCTUnwrap(devicesActivity).devices
+
+        // Saving another device's access keeps the runtime queue busy.
+        var permissions = devices.permissions
+        permissions[other] = .review
+        storage.hold()
+        let saving = Task.detached { [run = hosting.run] in try run.updateAccess(permissions, devices) }
+        try await wait { storage.isHolding }
+
+        // The launch waits behind the save. The same link then breaks the
+        // protocol, so its desktop ends before the launch is decided.
+        controller.channel.send(.launch(request))
+        controller.channel.send(.launch(request))
+        do { let reply = try await controller.message(); XCTAssertEqual(reply, .end(.protocolError)) }
+        XCTAssertFalse(link.isRevoked, "The link closed before the waiting launch was decided")
+        storage.release()
+        _ = try await saving.value
+
+        // Reading activity queues behind the waiting launch.
+        let after = await hosting.run.activity()
+        XCTAssertNil(after?.session)
+        XCTAssertEqual(hosting.granted.withLock { $0 }, [], "The ended link was admitted to the desktop")
+        XCTAssertTrue(hosting.media.media.isEmpty)
     }
 
     func testOperatorEndingAndHostStopEndTheDesktopWithTheirReasons() async throws {

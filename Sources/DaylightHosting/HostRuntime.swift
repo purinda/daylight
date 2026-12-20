@@ -167,9 +167,7 @@ final class HostRuntime: @unchecked Sendable {
         /// End the matching direct desktops with `reason`, then revoke the
         /// remaining links and rendezvous attempts, or all of them.
         func retireDirectPeers(_ peer: Data? = nil, ending reason: DirectEndReason) {
-            for session in directSessions.values where peer == nil || session.peer == peer {
-                end(session, reason)
-            }
+            endDirectSessions(of: peer, reason)
             for leases in [pendingDirectPeers, directPeers] {
                 for (key, lease) in leases where peer == nil || key == peer { lease.revoke() }
             }
@@ -195,11 +193,20 @@ final class HostRuntime: @unchecked Sendable {
             directSharing = []
         }
 
-        /// Input and media have stopped when this returns. The session then
-        /// closes its link, which revokes the lease, once the reason has had
-        /// a moment to leave. Until then the link carries nothing else, so
-        /// retiring peers leaves that lease to the session.
+        /// End every served link of `peer`, or of every peer, launched or not.
+        func endDirectSessions(of peer: Data?, _ reason: DirectEndReason) {
+            for session in directSessions.values.filter({ peer == nil || $0.peer == peer }) {
+                end(session, reason)
+            }
+        }
+
+        /// Input and media have stopped when this returns, and the session
+        /// can no longer be admitted, even with a launch already queued. It
+        /// then closes its link, which revokes the lease, once the reason has
+        /// had a moment to leave. Until then the link carries nothing else,
+        /// so retiring peers leaves that lease to the session.
         private func end(_ session: DirectHostSession, _ reason: DirectEndReason) {
+            directSessions.removeValue(forKey: ObjectIdentifier(session))
             session.end(reason)
             if let lease = directPeers[session.peer], session.holds(lease) { directPeers[session.peer] = nil }
         }
@@ -570,9 +577,10 @@ final class HostRuntime: @unchecked Sendable {
     private func admitDirect(_ request: DirectLaunchRequest, from session: DirectHostSession,
                              generation: UUID) -> DirectHostSession.Decision {
         dispatchPrecondition(condition: .onQueue(queue))
+        // An ended session gains nothing, even if its launch was already queued.
         guard let service, service.generation == generation, let saved = service.savedHosting,
-              service.directSessions[ObjectIdentifier(session)] === session, !session.isRevoked,
-              daylight_host_status(handle) != DL_HOST_STOPPED else { return .failure(.unavailable) }
+              service.directSessions[ObjectIdentifier(session)] === session, !session.hasEnded,
+              !session.isRevoked, daylight_host_status(handle) != DL_HOST_STOPPED else { return .failure(.unavailable) }
         let peer = session.peer
         guard let access = service.pairing.accessList.permissions[peer], access.connections else {
             service.blockedAttempt = UUID()
