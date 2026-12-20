@@ -1,0 +1,191 @@
+import XCTest
+@testable import DaylightDiscovery
+
+final class ConnectionRequestTests: XCTestCase {
+    private let token = String(repeating: "0123456789abcdef", count: 4)
+    private let host = UUID(uuidString: "cf6dd78d-5022-4a67-87c6-1ec5a0614c5c")!
+    private let requestID = "5f0c8c33-55ab-4d6e-9a4f-3f1c9c7e2b10"
+    private let reserved = ["00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff"]
+    private let payload = Data((0..<300).map { UInt8(truncatingIfNeeded: $0 &* 7) })
+    private var accepted: StubDirectory.Reply { .json(202, ["id": requestID, "expires_in": 30]) }
+
+    func testRequestPostsTheOpaquePayloadToTheHostAndReturnsTheReceipt() async throws {
+        let route = StubDirectory.route([accepted], in: self)
+        let pauses = Recorder<Duration>()
+        let directory = try AccountDiscovery.stubbed(route, token: token, pauses: pauses)
+
+        let receipt = try await directory.requestConnection(to: host, payload: payload)
+        XCTAssertEqual(receipt, ConnectionRequestReceipt(id: try XCTUnwrap(UUID(uuidString: requestID)),
+                                                         expiresIn: .seconds(30)))
+        let sent = try XCTUnwrap(route.requests.first)
+        XCTAssertEqual(route.requests.count, 1)
+        XCTAssertEqual(sent.method, "POST")
+        XCTAssertEqual(sent.url.path, "/v1/hosts/cf6dd78d-5022-4a67-87c6-1ec5a0614c5c/requests")
+        XCTAssertNil(sent.url.query)
+        XCTAssertEqual(sent.headers["Authorization"], "Bearer \(token)")
+        XCTAssertEqual(sent.headers["Content-Type"], "application/json")
+        let body = try JSONSerialization.jsonObject(with: sent.body) as? [String: String]
+        XCTAssertEqual(body, ["request": payload.base64EncodedString()])
+        XCTAssertTrue(pauses.values.isEmpty)
+    }
+
+    func testRejectsPayloadsAndIdentifiersBeforeSendingAnything() async throws {
+        let route = StubDirectory.route([], in: self)
+        let directory = try AccountDiscovery.stubbed(route)
+        let largest = Data(repeating: 1, count: 512)
+        for size in [0, 513] {
+            try await expect(.invalidPayload) {
+                _ = try await directory.requestConnection(to: self.host, payload: Data(repeating: 1, count: size))
+            }
+        }
+        for value in reserved {
+            let id = try XCTUnwrap(UUID(uuidString: value))
+            try await expect(.invalidHost) { _ = try await directory.requestConnection(to: id, payload: largest) }
+            try await expect(.invalidHost) { try await directory.cancelConnectionRequest(self.host, to: id) }
+            try await expect(.invalidRequest) { try await directory.cancelConnectionRequest(id, to: self.host) }
+            try await expect(.invalidHost) {
+                _ = try await directory.connectionRequests(for: id, after: nil, wait: .zero)
+            }
+        }
+        XCTAssertTrue(route.requests.isEmpty)
+    }
+
+    func testRetriesTransportFailuresServerErrorsAndShortThrottlingOnly() async throws {
+        // Equal jitter at its upper bound: 250 ms, then 500 ms.
+        var route = StubDirectory.route([.failure(.networkConnectionLost), .status(503), accepted], in: self)
+        var pauses = Recorder<Duration>()
+        var directory = try AccountDiscovery.stubbed(route, pauses: pauses)
+        _ = try await directory.requestConnection(to: host, payload: payload)
+        XCTAssertEqual(route.requests.count, 3)
+        XCTAssertEqual(pauses.values, [.milliseconds(250), .milliseconds(500)])
+
+        route = StubDirectory.route([.status(429, headers: ["Retry-After": "1"]), accepted], in: self)
+        pauses = Recorder()
+        directory = try AccountDiscovery.stubbed(route, pauses: pauses)
+        _ = try await directory.requestConnection(to: host, payload: payload)
+        XCTAssertEqual(pauses.values, [.seconds(1)])
+
+        // A hint longer than a person should wait ends the attempt.
+        route = StubDirectory.route([.status(429, headers: ["Retry-After": "30"]), accepted], in: self)
+        directory = try AccountDiscovery.stubbed(route)
+        try await expect(.httpStatus(429)) { _ = try await directory.requestConnection(to: self.host, payload: self.payload) }
+        XCTAssertEqual(route.requests.count, 1)
+
+        route = StubDirectory.route([.status(500), .status(502), .status(503), accepted], in: self)
+        directory = try AccountDiscovery.stubbed(route)
+        try await expect(.httpStatus(503)) { _ = try await directory.requestConnection(to: self.host, payload: self.payload) }
+        XCTAssertEqual(route.requests.count, 3)
+
+        for status in [400, 401, 403, 404, 409, 413, 415, 422] {
+            route = StubDirectory.route([.status(status), accepted], in: self)
+            pauses = Recorder()
+            directory = try AccountDiscovery.stubbed(route, pauses: pauses)
+            try await expect(.httpStatus(status)) {
+                _ = try await directory.requestConnection(to: self.host, payload: self.payload)
+            }
+            XCTAssertEqual(route.requests.count, 1, "\(status)")
+            XCTAssertTrue(pauses.values.isEmpty, "\(status)")
+        }
+
+        route = StubDirectory.route([.failure(.serverCertificateUntrusted), accepted], in: self)
+        directory = try AccountDiscovery.stubbed(route)
+        try await expect(.transport(.serverCertificateUntrusted)) {
+            _ = try await directory.requestConnection(to: self.host, payload: self.payload)
+        }
+        XCTAssertEqual(route.requests.count, 1)
+    }
+
+    func testCancelDeletesTheRequestResourceAndRetriesLikeASend() async throws {
+        let route = StubDirectory.route([.status(502), .status(204)], in: self)
+        let directory = try AccountDiscovery.stubbed(route)
+        let id = try XCTUnwrap(UUID(uuidString: requestID))
+        try await directory.cancelConnectionRequest(id, to: host)
+        XCTAssertEqual(route.requests.map(\.method), ["DELETE", "DELETE"])
+        XCTAssertEqual(route.requests.last?.url.path,
+                       "/v1/hosts/cf6dd78d-5022-4a67-87c6-1ec5a0614c5c/requests/\(requestID)")
+    }
+
+    func testPollSendsWaitAndCursorOverTheLongPollSession() async throws {
+        let cursor = try XCTUnwrap(ConnectionRequestCursor("00000000000000a1000000000000002a"))
+        let next = "00000000000000a1000000000000002b"
+        let batch: [String: Any] = ["requests": [["id": requestID, "request": payload.base64EncodedString()]],
+                                    "cursor": next]
+        let route = StubDirectory.route([.json(200, batch), .json(200, ["requests": [], "cursor": next]),
+                                         .json(200, ["requests": [], "cursor": next]), .status(404)], in: self)
+        let directory = try AccountDiscovery.stubbed(route)
+
+        let first = try await directory.connectionRequests(for: host, after: cursor, wait: .seconds(25))
+        XCTAssertEqual(first.requests, [ConnectionRequest(id: try XCTUnwrap(UUID(uuidString: requestID)), payload: payload)])
+        XCTAssertEqual(first.cursor.value, next)
+        _ = try await directory.connectionRequests(for: host, after: nil, wait: .seconds(90))
+        _ = try await directory.connectionRequests(for: host, after: nil, wait: .seconds(-1))
+        try await expect(.httpStatus(404)) { _ = try await directory.connectionRequests(for: self.host, after: nil, wait: .zero) }
+
+        XCTAssertEqual(route.requests.map(\.method), ["GET", "GET", "GET", "GET"])
+        XCTAssertEqual(route.requests.first?.url.path, "/v1/hosts/cf6dd78d-5022-4a67-87c6-1ec5a0614c5c/requests")
+        XCTAssertEqual(route.requests.map(\.query), [
+            ["wait": "25", "cursor": cursor.value], ["wait": "25"], ["wait": "0"], ["wait": "0"]
+        ])
+        XCTAssertGreaterThan(directory.poller.configuration.timeoutIntervalForRequest, 30)
+        XCTAssertGreaterThan(directory.poller.configuration.timeoutIntervalForResource,
+                             directory.poller.configuration.timeoutIntervalForRequest)
+    }
+
+    func testRejectsMalformedReceiptsAndBatchesAsAWhole() throws {
+        let valid = ["id": requestID, "request": payload.base64EncodedString()]
+        let cursor = String(repeating: "0", count: 31) + "1"
+        func batch(_ rows: [[String: String]], cursor: String = cursor) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["requests": rows, "cursor": cursor])
+        }
+        XCTAssertEqual(try AccountDiscovery.decodeBatch(batch([])).requests, [])
+        let full = try (0..<16).map { _ in
+            ["id": UUID().uuidString.lowercased(), "request": try XCTUnwrap(valid["request"])]
+        }
+        XCTAssertEqual(try AccountDiscovery.decodeBatch(batch(full)).requests.count, 16)
+
+        let invalidRows: [[[String: String]]] = [
+            full + [["id": UUID().uuidString, "request": "AA=="]],
+            [valid, ["id": requestID.uppercased(), "request": "AA=="]],
+            [["id": "not-a-uuid", "request": "AA=="]],
+            [["id": reserved[0], "request": "AA=="]],
+            [["id": requestID, "request": ""]],
+            [["id": requestID, "request": "%%%%"]],
+            [["id": requestID, "request": "AA"]],
+            [["id": requestID, "request": Data(repeating: 1, count: 513).base64EncodedString()]],
+            [["id": requestID]]
+        ]
+        for rows in invalidRows {
+            XCTAssertThrowsError(try AccountDiscovery.decodeBatch(batch(rows)))
+        }
+        for value in ["", String(repeating: "0", count: 31), String(repeating: "A", count: 32),
+                      String(repeating: "g", count: 32), cursor + "0"] {
+            XCTAssertThrowsError(try AccountDiscovery.decodeBatch(batch([valid], cursor: value)), value)
+        }
+        for value in ["{}", "[]", "{\"requests\":[]}", "{\"cursor\":\"\(cursor)\"}", "{"] {
+            XCTAssertThrowsError(try AccountDiscovery.decodeBatch(Data(value.utf8)), value)
+        }
+        XCTAssertThrowsError(try AccountDiscovery.decodeBatch(Data(repeating: 32, count: 16 * 1024 + 1))) {
+            XCTAssertEqual($0 as? AccountDiscovery.Failure, .responseTooLarge)
+        }
+
+        XCTAssertEqual(try AccountDiscovery.decodeReceipt(Data("{\"id\":\"\(requestID)\",\"expires_in\":1}".utf8)).expiresIn,
+                       .seconds(1))
+        for value in [
+            "{\"id\":\"\(requestID)\",\"expires_in\":0}", "{\"id\":\"\(requestID)\",\"expires_in\":301}",
+            "{\"id\":\"\(requestID)\",\"expires_in\":\"30\"}", "{\"id\":\"\(reserved[1])\",\"expires_in\":30}",
+            "{\"id\":\"\(requestID)\"}", "{\"expires_in\":30}", "[]"
+        ] {
+            XCTAssertThrowsError(try AccountDiscovery.decodeReceipt(Data(value.utf8)), value)
+        }
+    }
+
+    private func expect(_ failure: AccountDiscovery.Failure, file: StaticString = #filePath,
+                        line: UInt = #line, _ operation: () async throws -> Void) async throws {
+        do {
+            try await operation()
+            XCTFail("Unexpected success", file: file, line: line)
+        } catch let error as AccountDiscovery.Failure {
+            XCTAssertEqual(error, failure, file: file, line: line)
+        }
+    }
+}

@@ -11,14 +11,19 @@ package struct AccountHost: Identifiable, Decodable, Equatable, Sendable {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         let rawID = try fields.decode(String.self, forKey: .id)
         let name = try fields.decode(String.self, forKey: .name)
-        guard rawID.utf8.count == 36, let id = UUID(uuidString: rawID),
-              Self.valid(id: id), Self.valid(name: name)
+        guard let id = Self.parse(id: rawID), Self.valid(name: name)
         else { throw AccountDiscovery.Failure.invalidHost }
         self.id = id
         self.name = name
     }
 
-    fileprivate static func valid(id: UUID) -> Bool {
+    /// Accepts only the hyphenated form the coordinator issues.
+    static func parse(id raw: String) -> UUID? {
+        guard raw.utf8.count == 36, let id = UUID(uuidString: raw), valid(id: id) else { return nil }
+        return id
+    }
+
+    static func valid(id: UUID) -> Bool {
         let value = id.uuidString
         return value != "00000000-0000-0000-0000-000000000000" &&
             value != "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"
@@ -40,17 +45,37 @@ package struct AccountHost: Identifiable, Decodable, Equatable, Sendable {
 /// One credential per device. The server determines account membership.
 package final class AccountDiscovery: Sendable {
     package enum Failure: Error, Equatable {
-        case invalidOrigin, invalidCredential, invalidHost
+        case invalidOrigin, invalidCredential, invalidHost, invalidRequest, invalidPayload
         case invalidResponse, responseTooLarge, httpStatus(Int), transport(URLError.Code)
     }
 
+    /// An unexpected status and the server's retry hint, before retry
+    /// decisions. Public methods report it as `Failure.httpStatus`.
+    struct Refusal: Error, Equatable {
+        let status: Int
+        let retryAfter: Duration?
+    }
+
     private struct Directory: Decodable { let hosts: [AccountHost] }
-    private static let maximumBytes = 16 * 1024
-    private let endpoint: URL
+    static let maximumBytes = 16 * 1024
+    /// Outlasts `longestWait`, the longest the directory holds a poll open.
+    static let longPollTimeout: TimeInterval = 40
+    let endpoint: URL
     private let token: String
     private let session: URLSession
+    let poller: URLSession
+    let pause: @Sendable (Duration) async throws -> Void
+    let random: @Sendable () -> Double
 
-    package init(baseURL: URL, token: String) throws {
+    package convenience init(baseURL: URL, token: String) throws {
+        try self.init(baseURL: baseURL, token: token, protocols: [],
+                      pause: { try await Task.sleep(for: $0) }, random: { Double.random(in: 0...1) })
+    }
+
+    /// Tests supply URL protocols and a clock. Neither changes origin or credential checks.
+    init(baseURL: URL, token: String, protocols: [AnyClass],
+         pause: @escaping @Sendable (Duration) async throws -> Void,
+         random: @escaping @Sendable () -> Double) throws {
         guard token.utf8.count == 64,
               token.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
         else { throw Failure.invalidCredential }
@@ -69,7 +94,25 @@ package final class AccountDiscovery: Sendable {
         guard let endpoint = origin.url else { throw Failure.invalidOrigin }
         self.endpoint = endpoint
         self.token = token
+        self.pause = pause
+        self.random = random
 
+        session = URLSession(configuration: Self.configuration(request: 5, resource: 8, protocols: protocols),
+                             delegate: DiscoveryDelegate(), delegateQueue: nil)
+        // A separate pool keeps a waiting poll from delaying presence updates.
+        poller = URLSession(configuration: Self.configuration(request: Self.longPollTimeout,
+                                                              resource: Self.longPollTimeout + 5,
+                                                              protocols: protocols),
+                            delegate: DiscoveryDelegate(), delegateQueue: nil)
+    }
+
+    deinit {
+        session.invalidateAndCancel()
+        poller.invalidateAndCancel()
+    }
+
+    private static func configuration(request: TimeInterval, resource: TimeInterval,
+                                      protocols: [AnyClass]) -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -78,12 +121,13 @@ package final class AccountDiscovery: Sendable {
         configuration.httpShouldSetCookies = false
         configuration.connectionProxyDictionary = [:]
         configuration.waitsForConnectivity = false
-        configuration.timeoutIntervalForRequest = 5
-        configuration.timeoutIntervalForResource = 8
-        session = URLSession(configuration: configuration, delegate: DiscoveryDelegate(), delegateQueue: nil)
+        configuration.timeoutIntervalForRequest = request
+        configuration.timeoutIntervalForResource = resource
+        if !protocols.isEmpty {
+            configuration.protocolClasses = protocols + (configuration.protocolClasses ?? [])
+        }
+        return configuration
     }
-
-    deinit { session.invalidateAndCancel() }
 
     package func hosts() async throws -> [AccountHost] {
         let data = try await send(URLRequest(url: endpoint), expecting: 200)
@@ -116,18 +160,29 @@ package final class AccountDiscovery: Sendable {
     }
 
     private func send(_ request: URLRequest, expecting status: Int) async throws -> Data {
+        do {
+            return try await exchange(request, expecting: status)
+        } catch {
+            throw Self.surfaced(error)
+        }
+    }
+
+    /// One attempt. Any other status throws `Refusal`; only 200 and 202 carry a body.
+    func exchange(_ request: URLRequest, expecting status: Int, over session: URLSession? = nil) async throws -> Data {
         try Task.checkCancellation()
         var request = request
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         do {
-            let (bytes, response) = try await session.bytes(for: request)
+            let (bytes, response) = try await (session ?? self.session).bytes(for: request)
             defer { bytes.task.cancel() }
             guard let http = response as? HTTPURLResponse, http.url == request.url
             else { throw Failure.invalidResponse }
-            guard http.statusCode == status else { throw Failure.httpStatus(http.statusCode) }
-            guard status == 200 else { return Data() }
+            guard http.statusCode == status else {
+                throw Refusal(status: http.statusCode, retryAfter: Self.retryAfter(http))
+            }
+            guard status == 200 || status == 202 else { return Data() }
             let encoding = http.value(forHTTPHeaderField: "Content-Encoding")?.lowercased()
             guard http.mimeType == "application/json", encoding == nil || encoding == "identity"
             else { throw Failure.invalidResponse }
@@ -141,11 +196,27 @@ package final class AccountDiscovery: Sendable {
             return data
         } catch let failure as Failure {
             throw failure
+        } catch let refusal as Refusal {
+            throw refusal
         } catch {
             try Task.checkCancellation()
             // Expose only a code, never a failed request or its headers.
             throw Failure.transport((error as? URLError)?.code ?? .unknown)
         }
+    }
+
+    /// Reports a refusal by its status alone.
+    static func surfaced(_ error: Error) -> Error {
+        guard let refusal = error as? Refusal else { return error }
+        return Failure.httpStatus(refusal.status)
+    }
+
+    // Only the delay form, bounded to a day. The coordinator never sends a date.
+    private static func retryAfter(_ response: HTTPURLResponse) -> Duration? {
+        guard let value = response.value(forHTTPHeaderField: "Retry-After"),
+              (1...5).contains(value.utf8.count), value.utf8.allSatisfy({ (48...57).contains($0) }),
+              let seconds = Int(value), seconds <= 86_400 else { return nil }
+        return .seconds(seconds)
     }
 }
 
