@@ -43,6 +43,7 @@ enum LibraryError: LocalizedError {
 final class ComputerLibrary: ObservableObject {
     enum Destination: Hashable {
         case computer(UUID)
+        case accountHost(UUID)
         #if arch(arm64)
         case hosting
         #endif
@@ -51,11 +52,15 @@ final class ComputerLibrary: ObservableObject {
     @Published private(set) var computers: [SavedComputer] = []
     @Published var destination: Destination? {
         didSet {
-            if case .computer(let id) = destination { selection = id }
-            if destination == nil { selection = nil }
+            switch destination {
+            case .computer(let id): selection = id
+            case .accountHost, nil: selection = nil
+            #if arch(arm64)
+            case .hosting: break // Keep the outgoing computer selected in Settings.
+            #endif
+            }
         }
     }
-    // Keep the last outgoing computer selected in Settings while hosting.
     private(set) var selection: UUID?
     @Published private(set) var loadError: String?
 

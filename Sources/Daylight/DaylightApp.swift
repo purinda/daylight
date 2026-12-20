@@ -63,7 +63,7 @@ struct DaylightApp: App {
 
     var body: some Scene {
         Window("Daylight", id: "computers") {
-            DaylightWindow(library: library, session: delegate.session, adding: $adding)
+            DaylightWindow(library: library, session: delegate.session, adding: $adding, directory: delegate.directory)
                 #if arch(arm64)
                 .environmentObject(delegate.hosting)
                 .onDisappear { delegate.hosting.stop() }
@@ -108,6 +108,12 @@ private struct DaylightWindow: View {
     @ObservedObject var library: ComputerLibrary
     @ObservedObject var session: SessionModel
     @Binding var adding: Bool
+    let directory: AccountDiscovery?
+    @StateObject private var accountHosts = AccountHostList()
+    #if arch(arm64)
+    @EnvironmentObject private var hosting: HostPanelModel
+    @State private var localID: UUID?
+    #endif
     @StateObject private var sizing = StreamSizing()
 
     var body: some View {
@@ -115,7 +121,18 @@ private struct DaylightWindow: View {
             if let desktop = session.surface as? DesktopView, let host = session.host {
                 SessionView(session: session, desktop: desktop, host: host, sizing: sizing)
             } else {
-                ComputerPicker(library: library, session: session, adding: $adding)
+                ComputerPicker(library: library, session: session, adding: $adding, accountHosts: accountHosts)
+                    #if arch(arm64)
+                    .onChange(of: hosting.hostedID, initial: true) { _, id in
+                        // Keep filtering this Mac during a pending withdrawal.
+                        if let id { localID = id }
+                        accountHosts.configure(discovery: directory, ownID: id ?? localID)
+                    }
+                    #else
+                    .onAppear { accountHosts.configure(discovery: directory) }
+                    #endif
+                    .onAppear { accountHosts.start() }
+                    .onDisappear { accountHosts.stop() }
                     .background(PickerWindowSnapshot(sizing: sizing, launching: session.phase == .launching).allowsHitTesting(false))
                     .disabled(session.busy)
                     .accessibilityHidden(session.busy)

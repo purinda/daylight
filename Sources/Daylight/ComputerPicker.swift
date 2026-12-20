@@ -1,4 +1,5 @@
 import AppKit
+import DaylightDiscovery
 #if arch(arm64)
 import DaylightHosting
 #endif
@@ -9,6 +10,7 @@ struct ComputerPicker: View {
     @ObservedObject var library: ComputerLibrary
     @ObservedObject var session: SessionModel
     @Binding var adding: Bool
+    @ObservedObject var accountHosts = AccountHostList()
     #if arch(arm64)
     @EnvironmentObject private var hosting: HostPanelModel
     #endif
@@ -77,6 +79,8 @@ struct ComputerPicker: View {
             } actions: {
                 Button("Retry") { library.load() }
             }
+        } else if case .accountHost(let id) = library.destination, let host = accountHosts.host(id: id) {
+            accountDetails(for: host)
         } else if let computer = library.selected {
             details(for: computer)
         } else if library.computers.isEmpty {
@@ -109,17 +113,17 @@ struct ComputerPicker: View {
 
             List(selection: $sidebarSelection) {
                 ForEach(library.computers) { computer in
-                    Label(computer.name, systemImage: "desktopcomputer")
-                        .lineLimit(1).font(.system(size: 15, weight: .medium))
-                        .padding(.vertical, 9)
+                    ComputerSidebarLabel(name: computer.name, online: accountHosts.host(id: computer.id) != nil)
+                        .listRowBackground(accountHosts.state == .disabled ? nil : selectionBackground(.computer(computer.id)))
                         .help(computer.endpoint.displayAddress)
                         .contextMenu {
                             Button("Forget Computer…") { pendingRemoval = computer }
                         }
                         .tag(ComputerLibrary.Destination.computer(computer.id))
                 }
+                accountRows
                 #if arch(arm64)
-                if !library.computers.isEmpty {
+                if !library.computers.isEmpty || accountHosts.state != .disabled {
                     Divider().padding(.vertical, 4).selectionDisabled()
                 }
                 HStack {
@@ -133,6 +137,7 @@ struct ComputerPicker: View {
                 .font(.system(size: 15, weight: .medium))
                 .padding(.vertical, 9)
                 .accessibilityValue(hosting.connected ? "Connected" : hosting.hosting ? "Available" : "Off")
+                .listRowBackground(accountHosts.state == .disabled ? nil : selectionBackground(.hosting))
                 .accessibilityIdentifier("host-this-mac")
                 .tag(ComputerLibrary.Destination.hosting)
                 #endif
@@ -141,11 +146,18 @@ struct ComputerPicker: View {
             .scrollContentBackground(.hidden)
             // AppKit can change the selected row during layout. Publish to
             // the library after SwiftUI finishes updating the table.
-            .onChange(of: sidebarSelection) { _, next in
-                if library.destination != next { library.destination = next }
+            .onChange(of: sidebarSelection) { previous, next in
+                // Adding a host replaces its account row with a saved row. Give
+                // the library's explicit selection priority over a stale event.
+                if library.destination == previous { library.destination = next }
             }
             .onChange(of: library.destination, initial: true) { _, next in
                 if sidebarSelection != next { sidebarSelection = next }
+            }
+            .onChange(of: accountHosts.state, initial: true) { _, _ in
+                if case .accountHost(let id) = library.destination, accountHosts.host(id: id) == nil {
+                    library.destination = nil
+                }
             }
 
             Button { adding = true } label: {
@@ -157,6 +169,83 @@ struct ComputerPicker: View {
         }
         .frame(width: 244)
         .background(PanelStyle.background)
+    }
+
+    private func selectionBackground(_ destination: ComputerLibrary.Destination) -> some View {
+        RoundedRectangle(cornerRadius: 9, style: .continuous)
+            .fill(sidebarSelection == destination ? Color(nsColor: .unemphasizedSelectedContentBackgroundColor) : .clear)
+            .padding(.horizontal, 9)
+    }
+
+    @ViewBuilder private var accountRows: some View {
+        if accountHosts.state != .disabled {
+            Text("On your account")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(PanelStyle.detail)
+                .padding(.top, 14)
+                .accessibilityAddTraits(.isHeader)
+                .selectionDisabled()
+        }
+        switch accountHosts.state {
+        case .disabled:
+            EmptyView()
+        case .loading:
+            HStack {
+                ProgressView().controlSize(.small)
+                Text("Looking for hosts…").foregroundStyle(PanelStyle.detail)
+            }
+            .selectionDisabled()
+        case .unavailable:
+            VStack(alignment: .leading, spacing: 7) {
+                Text("Can’t load account hosts.").foregroundStyle(PanelStyle.detail)
+                Button("Retry", systemImage: "arrow.clockwise") { accountHosts.retry() }
+                    .buttonStyle(.link)
+            }
+            .selectionDisabled()
+        case .ready(let hosts):
+            let unsaved = accountHosts.unsavedHosts(excluding: Set(library.computers.map(\.id)))
+            if unsaved.isEmpty {
+                Text(hosts.isEmpty ? "No hosts online." : "No other hosts online.")
+                    .foregroundStyle(PanelStyle.detail)
+                    .selectionDisabled()
+            }
+            ForEach(unsaved) { host in
+                ComputerSidebarLabel(name: host.name, online: true)
+                    .listRowBackground(selectionBackground(.accountHost(host.id)))
+                    .help(host.name)
+                    .tag(ComputerLibrary.Destination.accountHost(host.id))
+            }
+        }
+    }
+
+    private func accountDetails(for host: AccountHost) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(host.name).font(.system(size: 27, weight: .bold)).lineLimit(1)
+                Text("On your account").font(.system(size: 14)).foregroundStyle(PanelStyle.detail)
+            }
+            landscape
+            HStack {
+                detailLabel("Pairing", icon: "lock.open")
+                Spacer()
+                Text("Not paired").foregroundStyle(PanelStyle.detail)
+            }
+            Text("To connect, pair with \(host.name) first. Make sure both Macs are on the same local network, then select \(host.name) in Add Computer.")
+                .foregroundStyle(PanelStyle.detail)
+                .lineSpacing(2)
+                .frame(maxWidth: 520, alignment: .leading)
+            Spacer(minLength: 0)
+            Divider()
+            HStack {
+                Spacer()
+                Button("Pair on Local Network…") { adding = true }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .font(.system(size: 15))
+        .padding(32)
     }
 
     private var welcome: some View {
@@ -302,5 +391,29 @@ struct ComputerPicker: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
             .accessibilityHidden(true)
+    }
+}
+
+private struct ComputerSidebarLabel: View {
+    let name: String
+    let online: Bool
+    @Environment(\.colorScheme) private var appearance
+
+    var body: some View {
+        HStack {
+            Label(name, systemImage: "desktopcomputer").lineLimit(1)
+            if online {
+                Spacer(minLength: 4)
+                HStack(spacing: 5) {
+                    Circle().frame(width: 7, height: 7).accessibilityHidden(true)
+                    Text("Online").font(.system(size: 12, weight: .medium))
+                }
+                .fixedSize()
+                .foregroundStyle(appearance == .dark ? .green : Color(red: 0.01, green: 0.43, blue: 0.24))
+            }
+        }
+        .font(.system(size: 15, weight: .medium))
+        .padding(.vertical, 9)
+        .accessibilityElement(children: .combine)
     }
 }

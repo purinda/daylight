@@ -1,3 +1,4 @@
+@testable import DaylightDiscovery
 import DaylightHosts
 import SwiftUI
 import XCTest
@@ -82,5 +83,108 @@ final class HostNavigationTests: LoopbackTestCase {
             if let table = sidebar(in: child) { return table }
         }
         return nil
+    }
+}
+
+extension HostNavigationTests {
+    func testAccountSidebarKeepsDiscoverySeparateFromSavedPairings() async throws {
+        let fixture = try HostPanelFixture()
+        let model = await fixture.makeModel()
+        defer { model.stop() }
+        let folder = URL.temporaryDirectory.appending(component: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(component: "Computers.json")
+        let library = ComputerLibrary(file: file)
+        for name in ["Harbor", "Studio", "Atlas"] {
+            try library.add(ServerInfo(id: UUID().uuidString, name: name), at: HostEndpoint(host: "\(name).local", port: 47989))
+        }
+        let saved = library.computers[0]
+        let incoming = UUID()
+        let data = try JSONEncoder().encode([
+            ["id": saved.id.uuidString, "name": "Untrusted display name"],
+            ["id": incoming.uuidString, "name": "Juniper"]
+        ])
+        let rows = try JSONDecoder().decode([AccountHost].self, from: data)
+        let directory = try AccountDiscovery(baseURL: XCTUnwrap(URL(string: "https://example.org")),
+                                             token: String(repeating: "a", count: 64))
+        var response: Result<[AccountHost], Error> = .success(rows)
+        let list = AccountHostList(fetch: { _ in try response.get() }, sleep: { try await Task.sleep(for: $0) })
+        defer { list.stop() }
+        list.configure(discovery: directory)
+        list.start()
+        try await fixture.wait { list.state == .ready(rows) }
+        let pairings = IsolatedPairings()
+        let credentials = try ClientCredentials.generate()
+        let pin = try ClientCredentials.certificateDER(credentials.certificate)
+        pairings.save(.init(client: credentials, serverDER: pin, daylight: true), for: saved.id)
+        let session = SessionModel(client: SunshineSessionClient(store: pairings))
+        library.destination = .computer(saved.id)
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let wallpaper = try XCTUnwrap(NSImage(contentsOf: root.appending(path: "docs/mockups/alpine-dawn.png")))
+        let icon = try XCTUnwrap(NSImage(contentsOf: root.appending(path: "Packaging/Daylight.icns")))
+        let original = NSApp.applicationIconImage
+        NSApp.applicationIconImage = icon
+        let registered = wallpaper.setName("alpine-dawn")
+        defer {
+            NSApp.applicationIconImage = original
+            if registered { wallpaper.setName(nil) }
+        }
+        let picker = ComputerPicker(library: library, session: session, adding: .constant(false), accountHosts: list)
+            .environmentObject(model).frame(width: 944, height: 650)
+        let host = NSHostingView(rootView: picker)
+        let bounds = CGRect(x: 0, y: 0, width: 944, height: 650)
+        let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        defer { window.contentView = nil }
+        window.contentView = host
+        host.frame = bounds
+        host.layoutSubtreeIfNeeded()
+        let table = try XCTUnwrap(sidebar(in: host))
+        try await fixture.wait { table.selectedRow == 0 && session.pairing[saved.id] == .daylight }
+        XCTAssertEqual(table.numberOfRows, 7) // three saved, heading, Juniper, divider and hosting
+        XCTAssertEqual(library.selected?.name, "Harbor")
+        try renderHostView(picker, named: "account-saved", width: 944, maxHeight: 650)
+
+        table.selectRowIndexes(IndexSet(integer: 4), byExtendingSelection: false)
+        try await fixture.wait { library.destination == .accountHost(incoming) }
+        XCTAssertNil(library.selected)
+        XCTAssertNil(session.pairing[incoming])
+        XCTAssertEqual(ComputerLibrary(file: file).computers, library.computers)
+        XCTAssertEqual(library.computers.count, 3)
+        try renderHostView(picker, named: "account-new", width: 944, maxHeight: 650)
+
+        list.stop()
+        try await fixture.wait { library.destination == nil && table.numberOfRows == 5 }
+        XCTAssertNil(library.selected)
+        library.destination = .hosting
+        list.start()
+        try await fixture.wait { list.state == .ready(rows) && table.numberOfRows == 7 && table.selectedRow == 6 }
+        // The loading indicator and Juniper occupy the same row. Wait for
+        // SwiftUI to replace the non-selectable indicator in AppKit.
+        try await fixture.wait { table.delegate?.tableView?(table, shouldSelectRow: 4) != false }
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(library.destination, .hosting)
+        table.selectRowIndexes(IndexSet(integer: 4), byExtendingSelection: false)
+        try await fixture.wait { library.destination == .accountHost(incoming) }
+        try library.add(ServerInfo(id: incoming.uuidString, name: "Juniper"), at: HostEndpoint(host: "juniper.local", port: 47989))
+        try await fixture.wait { library.destination == .computer(incoming) && table.selectedRow == 3 }
+        XCTAssertEqual(library.selected?.id, incoming)
+        XCTAssertEqual(list.unsavedHosts(excluding: Set(library.computers.map(\.id))), [])
+        XCTAssertFalse(session.pairing[incoming]?.isPaired == true)
+        list.stop()
+        try await fixture.wait { table.numberOfRows == 6 }
+        XCTAssertEqual(library.destination, .computer(incoming))
+
+        response = .failure(URLError(.notConnectedToInternet))
+        list.start()
+        XCTAssertEqual(list.state, .loading)
+        try renderHostView(picker, named: "account-loading", width: 944, maxHeight: 650)
+        try await fixture.wait { list.state == .unavailable }
+        try renderHostView(picker, named: "account-error", width: 944, maxHeight: 650)
+        response = .success([])
+        list.retry()
+        try await fixture.wait { list.state == .ready([]) }
+        try renderHostView(picker, named: "account-empty", width: 944, maxHeight: 650)
+        XCTAssertEqual(library.destination, .computer(incoming))
     }
 }
