@@ -312,6 +312,63 @@ final class DirectMediaTestDecoder: @unchecked Sendable {
     }
 }
 
+/// Stereo tones that complete whole cycles every 5 ms, 1 kHz on the left and
+/// 2 kHz on the right, beside another source's video.
+final class DirectMediaToneSource: HostMediaSource, @unchecked Sendable {
+    private let video: HostMediaSource?
+    private let drained = OSAllocatedUnfairLock(initialState: 0)
+
+    init(video: HostMediaSource? = nil) { self.video = video }
+
+    /// Interleaved sample pairs handed to the encoder so far.
+    var frames: Int { drained.withLock { $0 } }
+
+    func start() async throws { try await video?.start() }
+    var hasVideo: Bool { video?.hasVideo ?? false }
+    func latestVideo() -> CVPixelBuffer? { video?.latestVideo() }
+
+    func drainStereo(into buffer: UnsafeMutableBufferPointer<Float>) {
+        for i in 0..<(buffer.count / 2) {
+            buffer[2 * i] = 0.5 * sin(2 * .pi * Float(i) / 48)
+            buffer[2 * i + 1] = 0.5 * sin(2 * .pi * Float(i) / 24)
+        }
+        drained.withLock { $0 += buffer.count / 2 }
+    }
+
+    func stop() { video?.stop() }
+}
+
+/// Forwards to another link and records when each media datagram arrives.
+final class DirectMediaTapLink: DirectDatagramLink, @unchecked Sendable {
+    struct Arrival {
+        let time: ContinuousClock.Instant
+        let channel: DirectMediaDatagram.Channel
+        let payload: Data
+    }
+
+    private let base: any DirectDatagramLink
+    private let state = OSAllocatedUnfairLock(initialState: [Arrival]())
+
+    init(_ base: any DirectDatagramLink) { self.base = base }
+
+    var arrivals: [Arrival] { state.withLock { $0 } }
+    var maximumDatagramLength: Int { base.maximumDatagramLength }
+
+    func sendDatagram(_ data: Data, completion: @escaping @Sendable (NWError?) -> Void) {
+        base.sendDatagram(data, completion: completion)
+    }
+
+    func receiveDatagram(_ completion: @escaping @Sendable (Data?, NWError?) -> Void) {
+        base.receiveDatagram { [state] data, error in
+            if let data, let datagram = try? DirectMediaDatagram(data) {
+                let arrival = Arrival(time: .now, channel: datagram.channel, payload: Data(datagram.payload))
+                state.withLock { $0.append(arrival) }
+            }
+            completion(data, error)
+        }
+    }
+}
+
 /// A desktop source whose start waits until the sender stops it.
 final class DirectMediaStalledSource: HostMediaSource, @unchecked Sendable {
     private let state = OSAllocatedUnfairLock(

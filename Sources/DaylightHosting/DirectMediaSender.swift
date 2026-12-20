@@ -3,15 +3,18 @@ import Network
 import os
 
 /// Streams one direct desktop over an authenticated datagram link: capture,
-/// hardware encoding, the existing GameStream packet and parity layout and
-/// a paced datagram train. The owner creates it after admission and keeps
-/// it for one launch. A serial media queue owns all mutable state and runs
-/// every callback. Reading a surface and submitting it to VideoToolbox can
-/// block, so one job at a time runs on a separate video worker.
+/// hardware encoding, the existing GameStream packet and parity layouts and
+/// a paced datagram train. Stereo Opus goes ahead of video when the launch
+/// allows audio. The owner creates it after admission and keeps it for one
+/// launch. A serial media queue owns all mutable state and runs every
+/// callback. Reading a surface and submitting it to VideoToolbox can block,
+/// so one job at a time runs on a separate video worker.
 final class DirectMediaSender: @unchecked Sendable {
     struct Statistics: Equatable, Sendable {
         var pictures = 0
         var keyframes = 0
+        /// Opus packets sent, parity excluded.
+        var audioPackets = 0
         var keyframeRequests = 0
         var forcedKeyframes = 0
         /// Picture intervals skipped because the pacer still held video.
@@ -39,10 +42,12 @@ final class DirectMediaSender: @unchecked Sendable {
     private var failed: (@Sendable (Error) -> Void)?
     private var source: HostMediaSource?
     private var encoder: HostVideoEncoder?
+    private var audio: DirectAudioSender?
     private let packetizer: DirectVideoSender
     private var pacer: DirectPacer
     private var keyframes = DirectKeyframePolicy()
     private var videoTimer: DispatchSourceTimer?
+    private var audioTimer: DispatchSourceTimer?
     private var pacingTimer: DispatchSourceTimer?
     private var pacingDeadline: UInt64?
     private var keyframeTimer: DispatchSourceTimer?
@@ -65,6 +70,7 @@ final class DirectMediaSender: @unchecked Sendable {
         pacer = DirectPacer(videoKbps: configuration.startBitrateKbps, datagramLength: link.maximumDatagramLength)
         counters.withLock { $0.bitrateKbps = configuration.startBitrateKbps }
         queue.setSpecific(key: key, value: true)
+        audio = try configuration.audio ? DirectAudioSender() : nil
         // The first submitted picture is a keyframe.
         encoder = try HostVideoEncoder(width: configuration.width, height: configuration.height,
                                        fps: configuration.fps, bitrateKbps: configuration.startBitrateKbps,
@@ -97,6 +103,7 @@ final class DirectMediaSender: @unchecked Sendable {
                 guard phase == .starting else { throw CancellationError() }
                 phase = .running
                 startVideoClock()
+                if audio != nil { startAudioClock() }
             }
         } catch {
             stop()
@@ -135,8 +142,10 @@ final class DirectMediaSender: @unchecked Sendable {
         phase = .stopped
         sendControl = nil
         failed = nil
-        for timer in [videoTimer, pacingTimer, keyframeTimer] { timer?.cancel() }
+        for timer in [videoTimer, audioTimer, pacingTimer, keyframeTimer] { timer?.cancel() }
         videoTimer = nil
+        audioTimer = nil
+        audio = nil
         pacingTimer = nil
         keyframeTimer = nil
         source?.stop()
@@ -230,6 +239,36 @@ final class DirectMediaSender: @unchecked Sendable {
         }
         pump()
     }
+
+    // MARK: Audio
+
+    private func startAudioClock() {
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now(), repeating: .milliseconds(DirectAudioPacket.duration),
+                       leeway: .microseconds(200))
+        timer.setEventHandler { [weak self] in self?.audioTick() }
+        audioTimer = timer
+        timer.resume()
+    }
+
+    /// Each elapsed interval is one packet, so playback timing follows the
+    /// host clock even when timer firings coalesce.
+    private func audioTick() {
+        guard phase == .running, let audioTimer, let audio else { return }
+        do {
+            for _ in 0..<audio.packetsDue(elapsedTicks: max(1, audioTimer.data)) {
+                for packet in try audio.next(from: source) {
+                    pacer.enqueue(DirectMediaDatagram.unsent(.audio, packet), .audio)
+                }
+                counters.withLock { $0.audioPackets += 1 }
+            }
+        } catch {
+            return fail(DirectMediaError.encoder)
+        }
+        pump()
+    }
+
+    // MARK: Keyframes
 
     private func requestKeyframe(newestFrame: UInt32?) {
         counters.withLock { $0.keyframeRequests += 1 }
