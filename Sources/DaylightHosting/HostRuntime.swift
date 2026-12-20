@@ -130,6 +130,8 @@ final class HostRuntime: @unchecked Sendable {
         var directSessions = [ObjectIdentifier: DirectHostSession]()
         /// The admitted direct controller. It is also `current`.
         var direct: DirectHostSession?
+        /// What the admitted direct controller was offered for sharing.
+        var directSharing: SharingPermissions = []
         var blockedAttempt: UUID?
         var current: HostActivity.Session?
         let sharing: SharingGate?
@@ -186,6 +188,7 @@ final class HostRuntime: @unchecked Sendable {
             // Input and media have stopped when this returns.
             direct?.end(reason)
             direct = nil
+            directSharing = []
         }
 
         func stop() {
@@ -593,10 +596,12 @@ final class HostRuntime: @unchecked Sendable {
         let id = UUID()
         service.current = HostActivity.Session(id: id, peer: peer, phase: .starting, source: nil)
         service.direct = session
+        // As on LAN, the host offers its saved grants and the session binds
+        // only the directions both devices allow.
+        service.directSharing = request.sharing.isEmpty || service.sharing == nil ? [] : access.sharing
         let desktop = saved.desktop(access)
-        // Clipboard and file sharing are not carried on direct links yet.
         let reply = DirectLaunchReply(media: requested, inputAllowed: access.input && desktop.input != nil,
-                                      sharing: [])
+                                      sharing: service.directSharing)
         return .success(DirectAdmission(id: id, reply: reply, desktop: desktop, media: directMedia))
     }
 
@@ -606,6 +611,22 @@ final class HostRuntime: @unchecked Sendable {
         guard let service, service.generation == generation, service.direct === session,
               let current = service.current, current.id == id, current.phase == .starting else { return }
         service.current?.phase = .streaming(width: media.width, height: media.height, fps: media.fps)
+        // Sharing starts once the desktop plays, as on LAN, on a stream of
+        // the desktop's own connection. The client may open it at any time
+        // while the desktop lasts. Ending the desktop retires it.
+        guard let gate = service.sharing, !service.directSharing.isEmpty else { return }
+        let launchID = id.uuidString.replacingOccurrences(of: "-", with: "")
+        gate.activateDirect(owner: session.peer, launchID: launchID, grants: service.directSharing)
+        Task { [weak self, queue] in
+            guard let stream = try? await session.acceptStream(on: queue) else { return }
+            queue.async {
+                guard let self, let service = self.service, service.generation == generation,
+                      service.direct === session, service.current?.id == id,
+                      let gate = service.sharing else { return stream.forceCancel() }
+                gate.bindDirect(owner: session.peer, launchID: launchID,
+                                pipe: SharingPipe.established(stream, queue: queue))
+            }
+        }
     }
 
     private func directEnded(_ session: DirectHostSession, generation: UUID) {

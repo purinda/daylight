@@ -6,6 +6,81 @@ import XCTest
 @testable import DaylightHosting
 
 final class DirectTransportTests: XCTestCase {
+    private func write(_ data: Data, to stream: NWConnection) async throws {
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+            stream.send(content: data, completion: .contentProcessed { error in
+                if let error { done.resume(throwing: error) } else { done.resume() }
+            })
+        }
+    }
+
+    private func read(_ count: Int, from stream: NWConnection) async throws -> Data? {
+        try await withCheckedThrowingContinuation { done in
+            stream.receive(minimumIncompleteLength: count, maximumLength: count) { data, _, _, error in
+                if let error { done.resume(throwing: error) } else { done.resume(returning: data) }
+            }
+        }
+    }
+
+    func testOneMoreClientStreamSharesTheConnectionAndNoOtherIsAccepted() async throws {
+        let (host, client) = try await DirectLoopbackPeers().connect()
+        defer { host.stop(); client.stop() }
+        let queue = DispatchQueue(label: "test.daylight.direct.stream")
+        // Neither role can use the other's side of the stream.
+        for attempt in [{ try await host.openStream(on: queue) }, { try await client.acceptStream(on: queue) }] {
+            do {
+                _ = try await attempt()
+                XCTFail("The wrong role used the additional stream")
+            } catch { XCTAssertEqual(error as? DirectTransport.Failure, .closed) }
+        }
+        // The peer sees a stream at its first write. The host holds one that
+        // arrives before it asks, and it carries data in both directions.
+        let opened = try await client.openStream(on: queue)
+        try await write(Data("hello".utf8), to: opened)
+        try await Task.sleep(for: .milliseconds(100))
+        let accepted = try await host.acceptStream(on: queue)
+        let greeting = try await read(5, from: accepted)
+        XCTAssertEqual(greeting, Data("hello".utf8))
+        try await write(Data("reply".utf8), to: accepted)
+        let answer = try await read(5, from: opened)
+        XCTAssertEqual(answer, Data("reply".utf8))
+        // Both are spent for the connection's lifetime.
+        do {
+            _ = try await client.openStream(on: queue)
+            XCTFail("A second stream opened")
+        } catch { XCTAssertEqual(error as? DirectTransport.Failure, .closed) }
+        do {
+            _ = try await host.acceptStream(on: queue, within: .milliseconds(200))
+            XCTFail("A second stream was accepted")
+        } catch { XCTAssertEqual(error as? DirectTransport.Failure, .closed) }
+        // The control stream is unaffected.
+        let control = Data(repeating: 7, count: 64)
+        try await write(control, to: client.connection)
+        let delivered = try await read(control.count, from: host.connection)
+        XCTAssertEqual(delivered, control)
+    }
+
+    func testWaitingForTheStreamEndsOnTimeoutOrStop() async throws {
+        let (host, client) = try await DirectLoopbackPeers().connect()
+        defer { client.stop() }
+        let queue = DispatchQueue(label: "test.daylight.direct.stream")
+        do {
+            _ = try await host.acceptStream(on: queue, within: .milliseconds(200))
+            XCTFail("Accepted a stream that was never opened")
+        } catch { XCTAssertEqual(error as? DirectTransport.Failure, .timeout) }
+
+        let (waiting, other) = try await DirectLoopbackPeers().connect()
+        defer { other.stop() }
+        let pending = Task { try await waiting.acceptStream(on: queue) }
+        try await Task.sleep(for: .milliseconds(100))
+        waiting.stop()
+        do {
+            _ = try await pending.value
+            XCTFail("A stopped transport delivered a stream")
+        } catch { XCTAssertEqual(error as? DirectTransport.Failure, .closed) }
+        host.stop()
+    }
+
     func testControlAndDatagramsShareOneAuthenticatedPathInBothDirections() async throws {
         let peers = try DirectLoopbackPeers()
         async let incoming = peers.open(hosting: true)

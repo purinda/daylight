@@ -202,6 +202,63 @@ final class DirectClientSessionTests: LoopbackTestCase {
         try await hosting.input.exercise { event in event.gameStreamPayload.map { session.send(input: $0) } ?? true }
     }
 
+    func testDirectDesktopSharesClipboardAndFilesOnItsOwnConnection() async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        let (client, peer) = try await pair(hosting.run)
+        var asking = request
+        asking.sharing = HostAccess.all.sharing
+        let session = try await DirectClientSession.launch(asking, over: link(hosting.run, client, peer),
+                                                           media: FakeClientMediaFactory().factory)
+        XCTAssertEqual(session.reply.sharing, HostAccess.all.sharing)
+        try session.play(video: { _, _ in true }, ended: { _ in })
+        try await wait { hosting.media.media.first?.calls.started == 1 }
+        let remote = try await SharingSession.connect(direct: session, grants: asking.sharing)
+        defer { remote.stop() }
+        XCTAssertEqual(remote.permissions, HostAccess.all.sharing)
+        try await wait { hosting.run.sharing() != nil }
+        let local = try XCTUnwrap(hosting.run.sharing())
+        try await SharingPeer.exchangeTextAndFiles(local, remote)
+        // The connection carries one sharing stream for its lifetime.
+        do {
+            _ = try await SharingSession.connect(direct: session, grants: asking.sharing)
+            XCTFail("A second sharing stream bound")
+        } catch { XCTAssertEqual(error as? SharingFailure, .unavailable) }
+        XCTAssertTrue(hosting.run.sharing() === local)
+        // Ending the desktop ends sharing on both devices.
+        session.stop()
+        try await wait { remote.permissions.isEmpty && local.permissions.isEmpty && hosting.run.sharing() == nil }
+    }
+
+    func testSharingNeedsBothTheRequestAndSavedAccess() async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        var noSharing = HostAccess.all
+        noSharing.sharing = []
+        let (client, peer) = try await pair(hosting.run, access: noSharing)
+        var asking = request
+        asking.sharing = HostAccess.all.sharing
+        let refused = try await DirectClientSession.launch(asking, over: link(hosting.run, client, peer),
+                                                           media: FakeClientMediaFactory().factory)
+        XCTAssertEqual(refused.reply.sharing, [])
+        try refused.play(video: { _, _ in true }, ended: { _ in })
+        do {
+            _ = try await SharingSession.connect(direct: refused, grants: asking.sharing)
+            XCTFail("Shared without saved access")
+        } catch { XCTAssertEqual(error as? SharingFailure, .denied) }
+        refused.stop()
+        try await wait { await hosting.run.activity()?.session == nil }
+
+        let (other, otherPeer) = try await pair(hosting.run)
+        let unasked = try await DirectClientSession.launch(request, over: link(hosting.run, other, otherPeer),
+                                                           media: FakeClientMediaFactory().factory)
+        defer { unasked.stop() }
+        XCTAssertEqual(unasked.reply.sharing, [])
+        try unasked.play(video: { _, _ in true }, ended: { _ in })
+        try await wait { hosting.media.media.last?.calls.started == 1 }
+        XCTAssertNil(hosting.run.sharing())
+    }
+
     func testClientWithoutControlAccessSendsNoInput() async throws {
         let hosting = try await startHosting()
         defer { hosting.host.stop() }

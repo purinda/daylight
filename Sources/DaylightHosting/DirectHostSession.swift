@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 /// Host media for one direct desktop, supplied by the media pipeline.
 protocol DirectHostMedia: AnyObject, Sendable {
@@ -70,6 +71,12 @@ final class DirectHostSession: @unchecked Sendable {
     }
 
     var isRevoked: Bool { link.isRevoked }
+
+    /// The one additional stream the client opens on this desktop's
+    /// connection. Waiting ends when the link closes.
+    func acceptStream(on queue: DispatchQueue) async throws -> NWConnection {
+        try await link.transport.acceptStream(on: queue)
+    }
 
     /// Read the link until it ends. The runtime decides every launch request.
     func start(admit: @escaping Admit, streaming: @escaping Streaming, ended: @escaping Ended) {

@@ -209,6 +209,23 @@ final class SharingPipe: SharingChannel, @unchecked Sendable {
 
     deinit { stop() }
 
+    /// A ready stream inside a direct transport, which authenticated both
+    /// paired certificates before the stream existed. It must already run on
+    /// `queue`. Framing, limits and failure handling match the TLS pipe.
+    static func established(_ connection: NWConnection, queue: DispatchQueue) -> SharingPipe {
+        let pipe = SharingPipe(connection: connection, queue: queue)
+        pipe.lock.withLock {
+            pipe.phase = .ready
+            connection.stateUpdateHandler = { [weak pipe] state in
+                switch state {
+                case .failed, .cancelled: pipe?.stop()
+                default: break
+                }
+            }
+        }
+        return pipe
+    }
+
     static func connect(queue: DispatchQueue, address destination: DaylightIPv4, port: UInt16,
                         identity: SecIdentity, serverDER: Data,
                         connector: TCPConnector = .system) async throws -> SharingPipe {

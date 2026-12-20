@@ -2,15 +2,21 @@ import CryptoKit
 import DaylightHosts
 import DaylightPairing
 import Foundation
+import Network
 
 /// Confined to the host control queue. Only a controller that has completed
-/// the encrypted stream startup can request an additional TLS connection.
+/// the encrypted stream startup can request an additional TLS connection, or
+/// bind a stream of its direct desktop's own connection.
 final class SharingGate {
     private static let denied = #"<root status_code="401"/>"#
 
+    /// A LAN desktop opens a TLS connection from its source. A direct
+    /// desktop opens a stream on its own authenticated connection.
+    private enum Route: Equatable { case local(HostSource), direct }
+
     private struct Approval: Equatable {
         let owner: Data
-        let source: HostSource
+        let route: Route
         let launchID: String
         let grants: SharingPermissions
     }
@@ -43,6 +49,8 @@ final class SharingGate {
     private let fileCleanup: DispatchGroup
     private var approval: Approval?
     private var ticket: Ticket?
+    /// A direct stream until its hello. A LAN pipe stays with its listener.
+    private var arriving: SharingPipe?
     private var binding: Binding?
     var session: SharingSession? {
         guard let binding, binding.confirmed else { return nil }
@@ -60,19 +68,29 @@ final class SharingGate {
     }
 
     func activate(owner: Data, source: HostSource, launchID: String?, grants: SharingPermissions) {
+        activate(owner: owner, route: .local(source), launchID: launchID, grants: grants)
+    }
+
+    /// The admitted direct desktop can bind one stream on its own connection.
+    func activateDirect(owner: Data, launchID: String, grants: SharingPermissions) {
+        activate(owner: owner, route: .direct, launchID: launchID, grants: grants)
+    }
+
+    private func activate(owner: Data, route: Route, launchID: String?, grants: SharingPermissions) {
         dispatchPrecondition(condition: .onQueue(queue))
         // An ordinary Moonlight controller may omit the request UUID.
         // It can still stream, but cannot request the Daylight extension.
         guard !grants.isEmpty, let launchID, launchID.utf8.count == 32,
               launchID.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return }
-        approval = Approval(owner: owner, source: source, launchID: launchID, grants: grants)
+        approval = Approval(owner: owner, route: route, launchID: launchID, grants: grants)
     }
 
     /// Wait for an ephemeral listener without blocking other control requests.
     /// No socket is opened until a verified owner asks for sharing.
     func request(for der: Data, source: HostSource, version: String?, launchID: String?) -> ControlListener.Pending? {
         dispatchPrecondition(condition: .onQueue(queue))
-        guard version == "1", let approval, approval.owner == der, approval.source == source, approval.launchID == launchID,
+        guard version == "1", let approval, approval.owner == der, approval.route == .local(source),
+              approval.launchID == launchID,
               pairing.isTrusted(der), binding == nil, ticket?.reply == nil else { return nil }
         let next = Ticket()
         return ControlListener.Pending(start: { [weak self] complete in
@@ -134,11 +152,7 @@ final class SharingGate {
         guard permits(der, for: current) else { return pipe.stop() }
         // One deadline covers both the client hello and the host grant.
         let deadline = DispatchTime.now() + .seconds(5)
-        queue.asyncAfter(deadline: deadline) { [weak self, weak pipe] in
-            guard let pipe else { return }
-            guard let binding = self?.binding, binding.session.pipe === pipe else { return pipe.stop() }
-            if !binding.confirmed { binding.session.close() }
-        }
+        expire(pipe, at: deadline)
         pipe.receive { [weak self, weak pipe, weak current] hello in
             guard let pipe else { return }
             guard let self, let current, DispatchTime.now() < deadline, self.permits(der, for: current),
@@ -148,31 +162,70 @@ final class SharingGate {
                       hello.suffix(32).withUnsafeBytes { timingsafe_bcmp(expected.baseAddress!, $0.baseAddress!, 32) == 0 }
                   }) else { return pipe.stop() }
             self.retire(current, keeping: pipe)
-            do {
-                let engine = try SharingProtocol(host: self.host, fingerprint: Array(SHA256.hash(data: der)),
-                                                 local: grants, remote: remote)
-                // A successful Rust binding spends the stream's approval.
-                // Dropping a closed channel must never reopen ticket issuance.
-                self.approval = nil
-                let session = SharingSession(queue: self.queue, pipe: pipe, engine: engine,
-                                             hostCleanup: self.fileCleanup, now: self.now) {
-                    [weak self] closed in
-                    if self?.binding?.session === closed { self?.binding = nil }
-                }
-                self.binding = Binding(session: session)
-                pipe.send(Data([1, grants.rawValue]), using: self.network.writeReply) { [weak self, weak session] ok in
-                    guard let self, let session, self.binding?.session === session else { return }
-                    guard ok, DispatchTime.now() < deadline, session.pipe.isReady else { return session.close() }
-                    self.binding?.confirmed = true
-                    session.listen()
-                }
-            } catch { pipe.stop() }
+            self.bind(der, grants: grants, remote: remote, pipe: pipe, deadline: deadline) { [network] frame, sent in
+                pipe.send(frame, using: network.writeReply, completion: sent)
+            }
         }
+    }
+
+    /// Bind the extension stream of the admitted direct desktop. Its
+    /// connection authenticated the owner's paired certificate and belongs
+    /// to this launch, so the hello carries only the client's grants.
+    func bindDirect(owner der: Data, launchID: String, pipe: SharingPipe) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard let approval, approval.route == .direct, approval.owner == der, approval.launchID == launchID,
+              pairing.isTrusted(der), binding == nil, ticket == nil, arriving == nil else { return pipe.stop() }
+        let deadline = DispatchTime.now() + .seconds(5)
+        arriving = pipe
+        expire(pipe, at: deadline)
+        pipe.receive { [weak self, weak pipe] hello in
+            guard let pipe else { return }
+            if self?.arriving === pipe { self?.arriving = nil }
+            guard let self, DispatchTime.now() < deadline, self.approval == approval, self.binding == nil,
+                  self.pairing.isTrusted(der), let hello, hello.count == 2, hello.first == 1,
+                  let remote = hello.last else { return pipe.stop() }
+            self.bind(der, grants: approval.grants, remote: remote, pipe: pipe, deadline: deadline) { frame, sent in
+                pipe.send(frame, completion: sent)
+            }
+        }
+    }
+
+    private func expire(_ pipe: SharingPipe, at deadline: DispatchTime) {
+        queue.asyncAfter(deadline: deadline) { [weak self, weak pipe] in
+            guard let pipe else { return }
+            if self?.arriving === pipe { self?.arriving = nil }
+            guard let binding = self?.binding, binding.session.pipe === pipe else { return pipe.stop() }
+            if !binding.confirmed { binding.session.close() }
+        }
+    }
+
+    private func bind(_ der: Data, grants: SharingPermissions, remote: UInt8, pipe: SharingPipe,
+                      deadline: DispatchTime, reply: (Data, @escaping (Bool) -> Void) -> Void) {
+        do {
+            let engine = try SharingProtocol(host: host, fingerprint: Array(SHA256.hash(data: der)),
+                                             local: grants, remote: remote)
+            // A successful Rust binding spends the stream's approval.
+            // Dropping a closed channel must never reopen ticket issuance.
+            approval = nil
+            let session = SharingSession(queue: queue, pipe: pipe, engine: engine,
+                                         hostCleanup: fileCleanup, now: now) { [weak self] closed in
+                if self?.binding?.session === closed { self?.binding = nil }
+            }
+            binding = Binding(session: session)
+            reply(Data([1, grants.rawValue])) { [weak self, weak session] ok in
+                guard let self, let session, self.binding?.session === session else { return }
+                guard ok, DispatchTime.now() < deadline, session.pipe.isReady else { return session.close() }
+                self.binding?.confirmed = true
+                session.listen()
+            }
+        } catch { pipe.stop() }
     }
 
     func invalidate() {
         approval = nil
         if let ticket { retire(ticket) }
+        arriving?.stop()
+        arriving = nil
         binding?.session.close()
         binding = nil
     }
@@ -187,6 +240,27 @@ extension SharingSession {
         let pipe = try await SharingPipe.connect(queue: queue, address: invitation.address, port: invitation.port,
                                                  identity: invitation.identity, serverDER: invitation.serverDER,
                                                  connector: connector)
+        return try await handshake(pipe, queue: queue, hello: Data([1, grants.rawValue]) + invitation.binding,
+                                   grants: grants, cleanup: cleanup)
+    }
+
+    /// Over the direct desktop's own connection, which already authenticated
+    /// both paired certificates and belongs to this launch.
+    static func connect(direct desktop: DirectClientSession, grants: SharingPermissions,
+                        cleanup: DispatchGroup? = nil) async throws -> SharingSession {
+        guard !grants.isEmpty, !desktop.reply.sharing.isEmpty else { throw SharingFailure.denied }
+        let queue = DispatchQueue(label: "app.daylight.sharing.client", qos: .userInitiated)
+        let stream: NWConnection
+        do { stream = try await desktop.openStream(on: queue) } catch {
+            try Task.checkCancellation()
+            throw SharingFailure.unavailable
+        }
+        return try await handshake(SharingPipe.established(stream, queue: queue), queue: queue,
+                                   hello: Data([1, grants.rawValue]), grants: grants, cleanup: cleanup)
+    }
+
+    private static func handshake(_ pipe: SharingPipe, queue: DispatchQueue, hello: Data, grants: SharingPermissions,
+                                  cleanup: DispatchGroup?) async throws -> SharingSession {
         let timeout = DispatchWorkItem { [weak pipe] in pipe?.stop() }
         queue.asyncAfter(deadline: .now() + 5, execute: timeout)
         defer { timeout.cancel() }
@@ -195,7 +269,7 @@ extension SharingSession {
             session = try await withTaskCancellationHandler {
                 try Task.checkCancellation()
                 return try await withCheckedThrowingContinuation { completion in
-                    pipe.send(Data([1, grants.rawValue]) + invitation.binding) { ok in
+                    pipe.send(hello) { ok in
                         guard ok else { return completion.resume(throwing: SharingFailure.unavailable) }
                         pipe.receive { frame in
                             do {

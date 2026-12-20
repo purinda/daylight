@@ -13,16 +13,29 @@ final class DirectTransport: @unchecked Sendable {
     }
 
     static let maximumDatagramSize = 1152
+    /// Client streams: the multiplex group's own stream (0), control (4) and
+    /// one more that a session may open (8). The host never opens streams.
+    private static let implicitStream: UInt64 = 0
+    private static let controlStream: UInt64 = 4
+    private static let auxiliaryStream: UInt64 = 8
     let connection: NWConnection
 
+    private let host: Bool
     private let group: NWConnectionGroup
+    /// The group's own queue. Network.framework creates streams only there.
+    private let queue: DispatchQueue
     private let datagrams: NWConnection
     private let stopped = OSAllocatedUnfairLock(initialState: false)
+    private let streams: Streams
 
-    private init(_ connection: NWConnection, datagrams: NWConnection, group: NWConnectionGroup) {
+    private init(_ connection: NWConnection, datagrams: NWConnection, group: NWConnectionGroup,
+                 queue: DispatchQueue, host: Bool, streams: Streams) {
         self.group = group
+        self.queue = queue
         self.connection = connection
         self.datagrams = datagrams
+        self.host = host
+        self.streams = streams
     }
 
     private var ready: Bool {
@@ -68,17 +81,217 @@ final class DirectTransport: @unchecked Sendable {
         return transport
     }
 
+    /// Client only: open the one additional reliable stream, started on
+    /// `queue`. It shares this connection's authentication. Once per connection.
+    func openStream(on queue: DispatchQueue, timeout: Duration = .seconds(5)) async throws -> NWConnection {
+        guard !host, !stopped.withLock({ $0 }) else { throw Failure.closed }
+        let created = await withCheckedContinuation { continuation in
+            self.queue.async { [group, streams] in continuation.resume(returning: streams.open(in: group)) }
+        }
+        guard let stream = created else { throw Failure.closed }
+        let opened = try await Self.start(stream, on: queue, timeout: timeout)
+        guard Self.identifier(of: opened) == Self.auxiliaryStream else {
+            opened.forceCancel()
+            throw Failure.authentication
+        }
+        return opened
+    }
+
+    /// Host only: the one additional stream the peer opened, started on
+    /// `queue`. A stream that arrives before this call waits for it. Without
+    /// a timeout, waiting ends only when the transport stops.
+    func acceptStream(on queue: DispatchQueue, within timeout: Duration? = nil) async throws -> NWConnection {
+        guard host, !stopped.withLock({ $0 }) else { throw Failure.closed }
+        let deadline = timeout.map { ContinuousClock.now + $0 }
+        while true {
+            let remaining = deadline.map { ContinuousClock.now.duration(to: $0) }
+            if let remaining, remaining <= .zero { throw Failure.timeout }
+            let stream = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    streams.next(timeout: remaining) { continuation.resume(with: $0) }
+                }
+            } onCancel: { [streams] in
+                streams.stopWaiting()
+            }
+            let opening = Duration.seconds(5)
+            let accepted = try await Self.start(stream, on: queue, timeout: remaining.map { min($0, opening) } ?? opening)
+            switch Self.identifier(of: accepted) {
+            case Self.auxiliaryStream:
+                streams.spend()
+                return accepted
+            case Self.implicitStream:
+                // Resetting the group's own stream would stop the client
+                // opening any other. Keep it, unread, until the transport stops.
+                streams.retain(accepted)
+            default:
+                accepted.forceCancel()
+                throw Failure.authentication
+            }
+        }
+    }
+
+    private static func identifier(of stream: NWConnection) -> UInt64? {
+        (stream.metadata(definition: NWProtocolQUIC.definition) as? NWProtocolQUIC.Metadata)?.streamIdentifier
+    }
+
+    /// Start a stream of this connection on `queue` and wait until it is ready.
+    private static func start(_ stream: NWConnection, on queue: DispatchQueue,
+                              timeout: Duration) async throws -> NWConnection {
+        let once = OSAllocatedUnfairLock(initialState: false)
+        let result: Result<NWConnection, Error> = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                @Sendable func finish(_ result: Result<NWConnection, Error>) {
+                    guard once.withLock({ done in
+                        defer { done = true }
+                        return !done
+                    }) else { return }
+                    stream.stateUpdateHandler = nil
+                    if case .failure = result { stream.forceCancel() }
+                    continuation.resume(returning: result)
+                }
+                stream.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready: finish(.success(stream))
+                    // A stream of a live connection can report .waiting while
+                    // it opens. The timeout bounds it.
+                    case .failed(let error): finish(.failure(error))
+                    case .cancelled: finish(.failure(Failure.closed))
+                    default: break
+                    }
+                }
+                let (seconds, fraction) = timeout.components
+                queue.asyncAfter(deadline: .now() + Double(seconds) + Double(fraction) / 1e18) {
+                    finish(.failure(Failure.timeout))
+                }
+                stream.start(queue: queue)
+            }
+        } onCancel: {
+            queue.async { stream.forceCancel() }
+        }
+        try Task.checkCancellation()
+        return try result.get()
+    }
+
     func stop() {
         guard stopped.withLock({ value in
             defer { value = true }
             return !value
         }) else { return }
+        streams.close()
         datagrams.forceCancel()
         connection.forceCancel()
         group.cancel()
     }
 
     deinit { stop() }
+
+    /// Streams after setup. A client opens one. A host takes the first two
+    /// the peer opens, which can only be a late implicit stream and the
+    /// additional one, and refuses the rest.
+    private final class Streams: @unchecked Sendable {
+        typealias Completion = (Result<NWConnection, Error>) -> Void
+        private struct State {
+            var opened = false
+            var arrivals = 0
+            var arrived: [NWConnection] = []
+            var waiting: (id: UInt64, completion: Completion)?
+            var waits: UInt64 = 0
+            var retained: [NWConnection]
+            var spent = false
+            var closed = false
+        }
+        private let state: OSAllocatedUnfairLock<State>
+
+        init(retaining: [NWConnection]) {
+            state = OSAllocatedUnfairLock(initialState: State(retained: retaining))
+        }
+
+        func open(in group: NWConnectionGroup) -> NWConnection? {
+            state.withLock { state in
+                guard !state.closed, !state.opened else { return nil }
+                state.opened = true
+                return group.extract()
+            }
+        }
+
+        func arrived(_ stream: NWConnection) {
+            let (waiting, refused): (Completion?, Bool) = state.withLock { state in
+                guard !state.closed, state.arrivals < 2 else { return (nil, true) }
+                state.arrivals += 1
+                if state.spent {
+                    state.retained.append(stream)
+                    return (nil, false)
+                }
+                if let waiting = state.waiting {
+                    state.waiting = nil
+                    return (waiting.completion, false)
+                }
+                state.arrived.append(stream)
+                return (nil, false)
+            }
+            if let waiting { waiting(.success(stream)) } else if refused { stream.cancel() }
+        }
+
+        /// The additional stream is taken. A later arrival can only be a late
+        /// implicit stream, so keep it unread.
+        func spend() {
+            state.withLock { state in
+                state.spent = true
+                state.retained += state.arrived
+                state.arrived.removeAll()
+            }
+        }
+
+        func next(timeout: Duration?, _ completion: @escaping Completion) {
+            let (stream, id): (NWConnection?, UInt64?) = state.withLock { state in
+                guard !state.closed, !state.spent, state.waiting == nil else { return (nil, nil) }
+                if !state.arrived.isEmpty { return (state.arrived.removeFirst(), nil) }
+                state.waits += 1
+                state.waiting = (state.waits, completion)
+                return (nil, state.waits)
+            }
+            if let stream { return completion(.success(stream)) }
+            guard let id else { return completion(.failure(Failure.closed)) }
+            guard let timeout else { return }
+            let (seconds, fraction) = timeout.components
+            DispatchQueue.global().asyncAfter(deadline: .now() + Double(seconds) + Double(fraction) / 1e18) {
+                [weak self] in self?.resolve(id, Failure.timeout)
+            }
+        }
+
+        func stopWaiting() { resolve(nil, CancellationError()) }
+
+        func retain(_ stream: NWConnection) {
+            let closed = state.withLock { state in
+                if !state.closed { state.retained.append(stream) }
+                return state.closed
+            }
+            if closed { stream.forceCancel() }
+        }
+
+        func close() {
+            let (streams, waiting): ([NWConnection], Completion?) = state.withLock { state in
+                state.closed = true
+                defer {
+                    state.arrived.removeAll()
+                    state.retained.removeAll()
+                    state.waiting = nil
+                }
+                return (state.arrived + state.retained, state.waiting?.completion)
+            }
+            streams.forEach { $0.forceCancel() }
+            waiting?(.failure(Failure.closed))
+        }
+
+        private func resolve(_ id: UInt64?, _ error: Error) {
+            let waiting: Completion? = state.withLock { state in
+                guard let waiting = state.waiting, id == nil || waiting.id == id else { return nil }
+                state.waiting = nil
+                return waiting.completion
+            }
+            waiting?(.failure(error))
+        }
+    }
 
     /// Listener, TLS callbacks, preface and cancellation share this serial queue.
     private final class Setup: @unchecked Sendable {
@@ -100,6 +313,9 @@ final class DirectTransport: @unchecked Sendable {
         private var group: NWConnectionGroup?
         private var listener: NWListener?
         private var opening = [NWConnection]()
+        /// Streams the peer opened during setup, and its group's own stream.
+        private var received = 0
+        private var implicit = [NWConnection]()
         private var pending: NWConnection?
         private var datagrams: NWConnection?
         private var completion: CheckedContinuation<DirectTransport, Error>?
@@ -119,8 +335,9 @@ final class DirectTransport: @unchecked Sendable {
             let quic = NWProtocolQUIC.Options(alpn: [Self.alpn])
             quic.direction = .bidirectional
             // The outbound multiplex group reserves the first bidirectional
-            // stream. Explicitly extract the next one for application control.
-            quic.initialMaxStreamsBidirectional = 2
+            // stream. Explicitly extract the next one for application control,
+            // and allow one more for the session's own reliable data.
+            quic.initialMaxStreamsBidirectional = 3
             quic.initialMaxStreamsUnidirectional = 0
             quic.maxDatagramFrameSize = 1200
             let tls = quic.securityProtocolOptions
@@ -208,8 +425,9 @@ final class DirectTransport: @unchecked Sendable {
                 }
             }
             group.newConnectionHandler = { [weak self] stream in
-                guard let self, self.host, !self.finished, self.pending == nil, self.opening.count < 2
-                else { return stream.cancel() }
+                // The client's group stream and control stream, in either order.
+                guard let self, self.host, !self.finished, self.received < 2 else { return stream.cancel() }
+                self.received += 1
                 self.attach(stream)
             }
             group.start(queue: queue)
@@ -249,12 +467,14 @@ final class DirectTransport: @unchecked Sendable {
             opening.remove(at: index)
             if datagrams !== connection {
                 // Callbacks can arrive in either order. Never use the group's
-                // implicit stream (0) as the application control stream (4).
-                if host && metadata.streamIdentifier == 0 {
+                // implicit stream (0) as the application control stream (4),
+                // and never reset it: the client could open no other stream.
+                if host && metadata.streamIdentifier == DirectTransport.implicitStream {
                     connection.stateUpdateHandler = nil
-                    return connection.cancel()
+                    implicit.append(connection)
+                    return
                 }
-                guard metadata.streamIdentifier == 4, pending == nil else {
+                guard metadata.streamIdentifier == DirectTransport.controlStream, pending == nil else {
                     return finish(.failure(Failure.authentication))
                 }
                 pending = connection
@@ -300,15 +520,26 @@ final class DirectTransport: @unchecked Sendable {
             pending = nil
             self.datagrams = nil
             self.group = nil
-            finish(.success(DirectTransport(connection, datagrams: datagrams, group: group)))
+            // The transport keeps the group's own stream, even one still opening.
+            opening.forEach { $0.stateUpdateHandler = nil }
+            let streams = Streams(retaining: implicit + opening)
+            implicit.removeAll()
+            opening.removeAll()
+            // Setup no longer owns the group. Only a host takes a peer's stream.
+            group.newConnectionHandler = { [host] stream in
+                if host { streams.arrived(stream) } else { stream.cancel() }
+            }
+            finish(.success(DirectTransport(connection, datagrams: datagrams, group: group, queue: queue,
+                                            host: host, streams: streams)))
         }
 
         func finish(_ result: Result<DirectTransport, Error>) {
             guard !finished else { return }
             finished = true
             listener?.cancel()
-            opening.forEach { $0.forceCancel() }
+            (opening + implicit).forEach { $0.forceCancel() }
             opening.removeAll()
+            implicit.removeAll()
             pending?.forceCancel()
             datagrams?.forceCancel()
             group?.cancel()

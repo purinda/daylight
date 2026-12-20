@@ -164,7 +164,9 @@ final class DirectAdmissionTests: LoopbackTestCase {
                                                              startBitrateKbps: 30_000, maximumBitrateKbps: 40_000,
                                                              audio: true))
         XCTAssertTrue(reply.inputAllowed)
-        XCTAssertEqual(reply.sharing, [], "Sharing is not offered until direct links carry it")
+        // The host offers its saved grants. The sharing stream binds only
+        // the directions both devices allow.
+        XCTAssertEqual(reply.sharing, HostAccess.all.sharing)
         let admittedActivity = await session(hosting.run)
         let admitted = try XCTUnwrap(admittedActivity)
         XCTAssertEqual(admitted.peer, peer)

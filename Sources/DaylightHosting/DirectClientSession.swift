@@ -1,5 +1,6 @@
 import CoreMedia
 import Foundation
+import Network
 import os
 
 /// Client media for one direct desktop, supplied by the media pipeline.
@@ -132,6 +133,11 @@ final class DirectClientSession: @unchecked Sendable {
               accepting.withLock({ $0 }) else { return false }
         channel.send(.input(payload))
         return true
+    }
+
+    /// The one additional reliable stream on this desktop's connection.
+    func openStream(on queue: DispatchQueue, timeout: Duration = .seconds(5)) async throws -> NWConnection {
+        try await link.transport.openStream(on: queue, timeout: timeout)
     }
 
     /// The latest round trip measured on the control stream.
