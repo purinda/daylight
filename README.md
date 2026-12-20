@@ -3,20 +3,20 @@
 </h1>
 
 <p align="center">
-  <a href="https://github.com/purinda/daylight/releases/tag/v1.2.1"><img src="https://img.shields.io/badge/release-v1.2.1-117D87?logo=github&amp;logoColor=white" alt="Release 1.2.1"></a>
+  <a href="https://github.com/purinda/daylight/releases/tag/v1.3.0"><img src="https://img.shields.io/badge/release-v1.3.0-117D87?logo=github&amp;logoColor=white" alt="Release 1.3.0"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-176FA4?logo=apple&amp;logoColor=white" alt="macOS 14 or later">
   <img src="https://img.shields.io/badge/Apple%20silicon-arm64-245B73" alt="Apple silicon, arm64">
   <a href="https://github.com/SunshineStream/Sunshine"><img src="https://img.shields.io/badge/host-Sunshine-CC603C" alt="Host running Sunshine"></a>
 </p>
 
-<h2 align="center">An elegant, low-latency native macOS remote desktop client for Sunshine.</h2>
+<h2 align="center">Remote desktop for Mac and Sunshine</h2>
 
 <p align="center">
-  Stream your desktop with hardware-accelerated video, stereo audio and familiar Mac shortcuts.
+  Host your Mac or connect to another desktop with hardware-accelerated video, stereo audio and familiar Mac shortcuts.
 </p>
 
 <h3 align="center">
-  <a href="https://github.com/purinda/daylight/releases/download/v1.2.1/Daylight-1.2.1-arm64.zip"><ins>Download Daylight 1.2.1</ins></a>
+  <a href="https://github.com/purinda/daylight/releases/download/v1.3.0/Daylight-1.3.0-arm64.zip"><ins>Download Daylight 1.3.0</ins></a>
   &nbsp;·&nbsp; <a href="#get-started"><ins>Get started →</ins></a>
 </h3>
 
@@ -39,22 +39,23 @@
 
 ## Get started
 
-Daylight connects to [Sunshine](https://github.com/SunshineStream/Sunshine)
-hosts that support H.264 and offer an application named **Desktop**.
-The [Sunshine clipboard](#shared-clipboard) uses SSH for two-way text on Linux.
-Current Apple silicon source builds also support [Mac-to-Mac sharing](#mac-to-mac-sharing)
-over a Daylight session without SSH.
+On an Apple silicon Mac running macOS 14 or later,
+[download the ZIP](https://github.com/purinda/daylight/releases/download/v1.3.0/Daylight-1.3.0-arm64.zip).
+Quit any earlier copy, unzip the download and move **Daylight** to Applications.
+The app is signed ad hoc and has not been notarized, so macOS may show a warning.
 
-1. Start Sunshine on the remote computer. On an Apple silicon Mac running
-   macOS 14 or later,
-   [download the ZIP](https://github.com/purinda/daylight/releases/download/v1.2.1/Daylight-1.2.1-arm64.zip).
-2. Quit any earlier copy, unzip the download and open **Daylight**. The app
-   is signed locally and has not been notarized, so macOS may show a warning.
-3. [Add your computer](#add-a-computer) and [pair with Sunshine](#pair-and-test-a-desktop).
-   If you're upgrading, select your saved computer and click **Connect**.
+- **Between two Macs**, install Daylight on both and choose
+  [Host This Mac](#embedded-mac-host) on the Mac you want to control.
+  [Clipboard and file sharing](#mac-to-mac-sharing) work in both directions
+  without SSH.
+- **For [Sunshine](https://github.com/SunshineStream/Sunshine)**, start a host
+  with H.264 and an application named **Desktop**. [Add your computer](#add-a-computer)
+  and [pair with Sunshine](#pair-and-test-a-desktop), or select a saved computer
+  and click **Connect**. The [Sunshine clipboard](#shared-clipboard) uses SSH
+  for two-way text on Linux.
 
-[Release notes](https://github.com/purinda/daylight/releases/tag/v1.2.1) ·
-[SHA-256 checksum](https://github.com/purinda/daylight/releases/download/v1.2.1/Daylight-1.2.1-arm64.zip.sha256) ·
+[Release notes](https://github.com/purinda/daylight/releases/tag/v1.3.0) ·
+[SHA-256 checksum](https://github.com/purinda/daylight/releases/download/v1.3.0/Daylight-1.3.0-arm64.zip.sha256) ·
 [Build from source](#build-and-open) · [Test results](docs/roadmap.md#validation-results)
 
 ## Build and open
@@ -66,7 +67,7 @@ Run from the project root with the Xcode toolchain selected for this shell.
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 ./Scripts/build-app.sh
-open build/1.2.1/Daylight.app
+open build/1.3.0/Daylight.app
 ```
 
 The first build uses [the dependency script](Scripts/prepare-dependencies.sh)
@@ -287,15 +288,14 @@ through Add, server lookup, saving, reopening and forgetting.
 
 ## Embedded Mac host
 
-The Apple silicon source build includes **Host This Mac**. Hosting starts off
-and runs inside Daylight. The published 1.2.1 download predates these controls.
-Follow [local signing setup](#sign-local-builds-with-apple-development) and open
-`.build/daylight-host-app/release/Daylight.app`. The build uses the same settings
-and saved computers as the installed app. It leaves the installed copy in place.
+**Host This Mac** runs inside Daylight and starts off. You can host one
+connection at a time. Keep Daylight open while you use the other Mac.
+Only pair devices you trust. Their access stays in effect across sessions
+whenever hosting is on.
 
 ### Test from another Mac
 
-1. Use the current source build on both Macs. Connect them to the same trusted
+1. Open Daylight 1.3.0 on both Macs. Connect them to the same trusted
    private network. On the host, choose **Host This Mac** and select the
    display and network. Leave **Allowed Device IP** empty to accept requests
    from any IPv4 address reaching that interface, or enter the other Mac’s

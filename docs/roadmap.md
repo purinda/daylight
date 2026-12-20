@@ -4,6 +4,22 @@
 
 ## Validation results
 
+### Daylight 1.3.0
+
+On 20 December 2026, all 544 Swift tests passed in the release build on
+Apple silicon. The 68 Rust tests passed in both debug and release builds.
+The Rust formatting and Clippy checks and all 18 Linux helper tests passed.
+
+The Mac client and embedded host paired on loopback, streamed generated
+video, reconnected and exchanged text and files in both directions.
+Tests covered saved device permissions, revocation and a simulated two-minute
+visit to System Settings before pairing. The PIN timer starts only when a
+device requests pairing.
+
+These tests used isolated pasteboards, generated credentials and temporary
+downloads. Live screen capture, input and file transfers between physical
+Macs and compatibility with stock Moonlight need separate verification.
+
 ### Daylight 1.2.1
 
 On 17 December 2026, all 250 Swift tests passed in both debug and release
