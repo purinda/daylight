@@ -10,6 +10,7 @@ final class DiscoveredHostTests: XCTestCase {
         let id = UUID()
         var marker = true
         var busy = false
+        var input: String?
         var connectedIP = "192.168.5.7"
         var declaredIP = "192.168.5.7"
         var streamURL = "rtspenc://192.168.5.7:48010"
@@ -44,7 +45,8 @@ final class DiscoveredHostTests: XCTestCase {
                     let uuid = try XCTUnwrap(query.split(separator: "&").first { $0.hasPrefix("uuid=") })
                     launchID.withLock { $0 = String(uuid.dropFirst(5)) }
                     let flag = path == "/launch" ? "gamesession" : "resume"
-                    fields = "<\(flag)>1</\(flag)><sessionUrl0>\(streamURL)</sessionUrl0>"
+                    let inputField = input.map { "<DaylightInput>\($0)</DaylightInput>" } ?? ""
+                    fields = "<\(flag)>1</\(flag)><sessionUrl0>\(streamURL)</sessionUrl0>\(inputField)"
                 case "/daylight-share":
                     let uuid = try XCTUnwrap(launchID.withLock { $0 })
                     XCTAssertEqual(query, "version=1&launch=\(uuid)")
@@ -88,11 +90,30 @@ final class DiscoveredHostTests: XCTestCase {
     }
 
     func testUnmarkedSunshineKeepsTheOriginalHostname() async throws {
-        let fixture = Fixture(marker: false, streamURL: "rtsp://10.1.2.4:48010")
+        let fixture = Fixture(marker: false, input: "0", streamURL: "rtsp://10.1.2.4:48010")
         let launch = try await fixture.launch(fixture.client())
+        XCTAssertTrue(launch.inputAllowed)
         XCTAssertNil(launch.sharingRequest)
         XCTAssertEqual(launch.host, "studio.local")
         XCTAssertTrue(fixture.requests.withLock { $0 }.allSatisfy { $0.hasPrefix("studio.local/") })
+    }
+
+    func testOnlyVerifiedDaylightCanSignalViewOnlyOnLaunchOrResume() async throws {
+        for resume in [false, true] {
+            for value in ["0", "1", nil] {
+                let fixture = Fixture(busy: resume, input: value)
+                let launch = try await fixture.launch(fixture.client())
+                XCTAssertEqual(launch.inputAllowed, value != "0")
+                XCTAssertNotNil(launch.sharingRequest)
+            }
+        }
+        let malformed = Fixture(input: "unknown")
+        do {
+            _ = try await malformed.launch(malformed.client())
+            XCTFail("An invalid host policy must not enable input")
+        } catch let error as StartupFailure {
+            XCTAssertEqual(error.cause, .invalidResponse)
+        }
     }
 
     func testMismatchedMissingAndNonLANAddressesCannotLaunch() async throws {

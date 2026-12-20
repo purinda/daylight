@@ -29,12 +29,14 @@ struct PreparedStream: Sendable {
     typealias Invite = @Sendable () async throws -> SharingInvitation
     let control: any StreamControl
     let invite: Invite?
+    let inputAllowed: Bool
     let start: @Sendable (@escaping Video, @escaping Termination) throws -> Void
 
-    init(control: any StreamControl, invite: Invite? = nil,
+    init(control: any StreamControl, invite: Invite? = nil, inputAllowed: Bool = true,
          start: @escaping @Sendable (@escaping Video, @escaping Termination) throws -> Void) {
         self.control = control
         self.invite = invite
+        self.inputAllowed = inputAllowed
         self.start = start
     }
 }
@@ -57,7 +59,7 @@ extension SunshineSessionClient: HostSessions {
             invite = { try await self.sharingInvitation(for: request) }
         } else { invite = nil }
         let stream = makeStream()
-        return PreparedStream(control: stream, invite: invite) { video, terminated in
+        return PreparedStream(control: stream, invite: invite, inputAllowed: launch.inputAllowed) { video, terminated in
             try stream.start(
                 host: launch.host, appVersion: launch.appVersion, gfeVersion: launch.gfeVersion,
                 codecSupport: launch.codecSupport, sessionURL: launch.sessionURL,

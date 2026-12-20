@@ -27,8 +27,8 @@ private final class TestStream: StreamControl, @unchecked Sendable {
 
     func record(_ event: String) { lock.withLock { history.append(event) } }
 
-    func prepare(_ startup: Startup) -> PreparedStream {
-        PreparedStream(control: self) { [self] video, end in
+    func prepare(_ startup: Startup, inputAllowed: Bool = true) -> PreparedStream {
+        PreparedStream(control: self, inputAllowed: inputAllowed) { [self] video, end in
             XCTAssertFalse(Thread.isMainThread)
             lock.withLock { terminated = end }
             record("start")
@@ -293,6 +293,31 @@ final class SessionTests: XCTestCase {
         await hosts.finishPairing(success: true)
         await model.operation?.value
         XCTAssertNil(model.clipboardAccounts[host])
+    }
+
+    func testViewOnlyKeepsInputLocalUntilAnAllowedReconnect() async throws {
+        let host = try studio()
+        let stream = TestStream()
+        let hosts = TestHosts(requests: [stream.prepare(.success, inputAllowed: false), stream.prepare(.success)])
+        let model = SessionModel(client: hosts) { TestSurface(stream) }
+        await model.refreshPairing(for: host)
+        model.connect(host)
+        await model.operation?.value
+        XCTAssertEqual(model.phase, .playing)
+        XCTAssertFalse(model.inputAllowed)
+        model.captureInput()
+        XCTAssertFalse(model.captured)
+        XCTAssertEqual(model.surface?.inputEnabled, false)
+        XCTAssertFalse(stream.events.contains("focus"))
+        model.disconnect()
+        await model.operation?.value
+        model.connect(host)
+        await model.operation?.value
+        XCTAssertTrue(model.inputAllowed)
+        XCTAssertTrue(model.captured)
+        XCTAssertEqual(model.surface?.inputEnabled, true)
+        model.disconnect()
+        await model.operation?.value
     }
 
     func testLaunchFailureDoesNotAllocateADesktop() async throws {

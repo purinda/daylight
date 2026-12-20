@@ -15,6 +15,8 @@ public struct StreamLaunch: Sendable {
     public let host: String
     /// Only issued for a verified Daylight launch. Never persist it.
     package let sharingRequest: SharingRequest?
+    /// A view-only session must leave keyboard and pointer control local.
+    package let inputAllowed: Bool
     public let appVersion: String
     public let gfeVersion: String?
     public let codecSupport: UInt32

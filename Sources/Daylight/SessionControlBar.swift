@@ -100,8 +100,11 @@ struct SessionControlBar: View {
                 }
                 if !layout.narrow {
                     sharpeningControl
-                    tool(session.captured ? "Release input (⌃⌥Esc)" : "Capture input",
+                    let label = session.captured ? "Release input (⌃⌥Esc)" : "Capture input"
+                    tool(session.inputAllowed ? label : "View only",
                          icon: session.captured ? "cursorarrow" : "cursorarrow.click", action: toggleInput)
+                        .disabled(!session.inputAllowed)
+                        .opacity(session.inputAllowed ? 1 : 0.5)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -128,7 +131,9 @@ struct SessionControlBar: View {
     private var overflow: some View {
         Menu {
             keyboardProfile
-            Button(session.captured ? "Release Input" : "Capture Input", action: toggleInput)
+            let label = session.captured ? "Release Input" : "Capture Input"
+            Button(session.inputAllowed ? label : "View Only", action: toggleInput)
+                .disabled(!session.inputAllowed)
             Toggle("Session Statistics", isOn: $showStats)
             Button(controls.fullScreen ? "Exit Full Screen" : "Full Screen", action: toggleFullScreen)
             Divider()

@@ -13,6 +13,16 @@ struct SessionView: View {
     @State private var showStats = false
     @State private var waitingForPicture = false
 
+    private func inputNotice(_ title: String) -> some View {
+        Text(verbatim: title)
+            .font(.headline)
+            .lineLimit(1)
+            .padding(.horizontal, 18).padding(.vertical, 10)
+            .panelBackground(in: Capsule())
+            .padding(.bottom, 24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+    }
+
     var body: some View {
         ZStack(alignment: .top) {
             ZStack {
@@ -20,16 +30,15 @@ struct SessionView: View {
                 DesktopSurface(desktop: desktop)
                     .allowsHitTesting(session.captured)
                 if session.phase == .playing && !session.captured {
-                    Button { session.captureInput() } label: {
-                        Text("Click to control \(host.name)")
-                            .font(.headline)
-                            .padding(.horizontal, 18).padding(.vertical, 10)
-                            .panelBackground(in: Capsule())
-                            .padding(.bottom, 24)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                            .contentShape(Rectangle())
+                    if session.inputAllowed {
+                        Button(action: session.captureInput) {
+                            inputNotice("Click to control \(host.name)").contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        inputNotice("View only · Input is off on \(host.name)")
+                            .allowsHitTesting(false)
                     }
-                    .buttonStyle(.plain)
                 }
                 if waitingForPicture {
                     Text("Waiting for video. Check the remote display and Sunshine’s encoder, or reconnect with H.264 only.")

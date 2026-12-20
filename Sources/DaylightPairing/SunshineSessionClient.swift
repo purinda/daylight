@@ -102,17 +102,22 @@ public actor SunshineSessionClient {
             + "&localAudioPlayMode=0&surroundAudioInfo=196610&hdrMode=0"
             + "&remoteControllersBitmap=0&gcmap=0&gcpersist=0"
             + String(cString: LiGetLaunchUrlQueryParameters())
-        let url = try await request(operation, http, query: query) { reply, peer in
+        let (url, inputAllowed) = try await request(operation, http, query: query) { reply, peer in
             let url = try reply.sessionURL(resumed: operation == .resume)
             if let bound = initial.daylightEndpoint {
-                guard peer?.literal == bound.host, let url, let parts = URLComponents(string: url),
+                guard peer?.literal == bound.host, let streamURL = url, let parts = URLComponents(string: streamURL),
                       parts.scheme == "rtspenc", parts.host == bound.host else { throw SessionError.invalidResponse }
+                if let input = reply.fields["DaylightInput"] {
+                    guard input == "0" || input == "1" else { throw SessionError.invalidResponse }
+                    return (url, input == "1")
+                }
             }
-            return url
+            // Older Daylight versions and Sunshine do not signal view-only mode.
+            return (url, true)
         }
         try Task.checkCancellation()
         let sharing = initial.daylightEndpoint.map { SharingRequest(hostID: id, endpoint: $0, launchID: launchID) }
-        return StreamLaunch(host: http.endpoint.host, sharingRequest: sharing,
+        return StreamLaunch(host: http.endpoint.host, sharingRequest: sharing, inputAllowed: inputAllowed,
                             appVersion: server.version, gfeVersion: server.gfeVersion,
                             codecSupport: server.codecs, sessionURL: url, inputKey: key, inputIV: iv,
                             width: width, height: height, fps: fps, bitrateKbps: bitrateKbps)

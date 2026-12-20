@@ -30,6 +30,7 @@ final class SessionModel: ObservableObject {
     @Published private(set) var pin: String?
     @Published private(set) var pairing: [UUID: PairingStatus] = [:]
     @Published private(set) var captured = false
+    @Published private(set) var inputAllowed = true
     @Published private(set) var pasteNotice: PasteNotice?
     @Published private(set) var clipboardAccounts: ClipboardPreferences
     @Published private(set) var clipboardUser: String?
@@ -198,6 +199,7 @@ final class SessionModel: ObservableObject {
                 let stream = try await client.prepare(computer, mode: requested, preferHEVC: settings.preferHEVC)
                 try Task.checkCancellation()
                 let view = makeSurface()
+                inputAllowed = stream.inputAllowed
                 view.macHost = stream.invite != nil
                 view.sharpening = Double(settings.sharpeningPercent) / 100
                 view.terminalProfile = terminal
@@ -292,7 +294,7 @@ final class SessionModel: ObservableObject {
     }
 
     func captureInput() {
-        guard phase == .playing, let surface else { return }
+        guard phase == .playing, inputAllowed, let surface else { return }
         captured = true
         surface.inputEnabled = true
         surface.focus()
@@ -474,6 +476,7 @@ final class SessionModel: ObservableObject {
     private func finish() {
         attempt = nil
         playingMode = nil
+        inputAllowed = true
         invite = nil
 #if arch(arm64)
         sharing = nil
