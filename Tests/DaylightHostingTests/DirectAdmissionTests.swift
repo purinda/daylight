@@ -422,6 +422,20 @@ final class DirectAdmissionTests: LoopbackTestCase {
         let (replacedHost, replacedClient) = try await DirectLoopbackPeers().connect()
         defer { replacedClient.stop() }
         XCTAssertThrowsError(try DirectSession.attach(stale, replacedHost))
+
+        // A link attached before the device's newer rendezvous is refused too.
+        // It neither takes the newer attempt's place nor stops it being served.
+        let (earlier, _) = try hosting.run.directPeer(peer)
+        let (earlierHost, earlierClient) = try await DirectLoopbackPeers().connect()
+        defer { earlierClient.stop() }
+        let superseded = try DirectSession.attach(earlier, earlierHost)
+        let (latest, _) = try hosting.run.directPeer(peer)
+        XCTAssertThrowsError(try hosting.run.serveDirect(superseded, peer))
+        XCTAssertTrue(superseded.isRevoked, "A superseded link is closed")
+        XCTAssertFalse(latest.isRevoked, "Refusing the superseded link ended the newer rendezvous")
+        let (latestHost, latestClient) = try await DirectLoopbackPeers().connect()
+        defer { latestClient.stop() }
+        XCTAssertNoThrow(try hosting.run.serveDirect(DirectSession.attach(latest, latestHost), peer))
     }
 
     func testRelayedWakeIdentifiesOnlyAnAllowedPairedClientOnce() async throws {
