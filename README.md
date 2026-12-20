@@ -282,7 +282,13 @@ and saved computers as the installed app. It leaves the installed copy in place.
    the requesting device and enter the four-digit PIN within 90 seconds.
    New devices start with connections, keyboard and mouse, audio and both
    directions for clipboard and files enabled. Adjust any switches before
-   choosing **Pair & Allow**. Allow macOS input access if prompted.
+   choosing **Pair & Allow**. If macOS needs permission for keyboard and
+   mouse control, click **Open System Settings…** on the host. On macOS 27.3
+   this opens [System & App Protection Override](https://support.apple.com/en-us/149699).
+   Review Daylight’s access, then return to **Pair & Allow**. To test without
+   remote input, turn off **Keyboard and mouse** instead.
+   If the PIN expires, leave hosting on and choose **Pair** again on the other
+   Mac to request a new PIN.
 4. Choose **Connect** on the other Mac. Disconnect and connect again.
    Daylight uses the saved settings without asking on either Mac. Start
    at 1080p, 60 fps, SDR. Only one controller can stream at a time.
@@ -303,7 +309,9 @@ Turn on **Allow Connections** for the ones you trust, then choose
 build to read the updated Keychain record.
 
 If the selected network or display disappears, review the selection and start
-hosting again. If port 47989 is busy, stop the conflicting host first.
+hosting again. If port 47989 is busy, check for another active host. After
+quitting an older build, allow about 30 seconds for a recently closed
+connection to expire before trying **Start Hosting** again.
 Keep sensitive windows and notifications off the shared display. Keyboard
 and mouse access lets a trusted peer operate apps on this Mac.
 
