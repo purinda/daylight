@@ -15,9 +15,22 @@ final class SessionModel: ObservableObject {
     }
 
     struct Failure: Identifiable {
+        /// An alert that answers by trying the internet route, beside Cancel.
+        enum Offer {
+            case tryOverInternet, retryOverInternet
+
+            var label: String {
+                switch self {
+                case .tryOverInternet: "Try Over the Internet"
+                case .retryOverInternet: "Retry Over the Internet"
+                }
+            }
+        }
+
         let id = UUID()
         let title: String
         let message: String
+        var offer: Offer?
     }
 
     struct PasteNotice: Identifiable {
@@ -42,6 +55,8 @@ final class SessionModel: ObservableObject {
         }
     }
     @Published private(set) var video: VideoPreferences
+    /// The current attempt or desktop goes over the internet.
+    @Published private(set) var overInternet = false
     @Published var failure: Failure?
     @Published var terminal = false {
         didSet {
@@ -68,6 +83,22 @@ final class SessionModel: ObservableObject {
 #if arch(arm64)
     @Published private(set) var sharing: ClientSharing?
     var makeSharing: @MainActor () -> ClientSharing? = { ClientSharing() }
+    /// Absent unless the build has an account directory and a rendezvous endpoint.
+    var internet: (any InternetRoute)?
+    /// A direct desktop carries input on its own link, encoded as on LAN.
+    var makeDirectSurface: @MainActor (@escaping RemoteInputPayloadSender) -> any SessionSurface = {
+        DesktopView(frame: .zero, sendInput: $0)
+    }
+    /// What the alert offering the internet route would open, until the user
+    /// answers it or another operation begins.
+    private struct InternetOffer {
+        let prompt: Failure.ID
+        let computer: SavedComputer
+        let mode: DesktopMode
+        let preferHEVC: Bool
+    }
+    private var internetOffer: InternetOffer?
+    private struct InternetUnavailable: Error {}
 #endif
     private var powerEvents: AnyCancellable?
     private var statusRequest: UUID?
@@ -224,7 +255,10 @@ final class SessionModel: ObservableObject {
                 try await start(stream, surface: view, id: id)
                 invite = stream.invite
             } catch {
-                if !Task.isCancelled, let failure = error as? StartupFailure,
+                if !Task.isCancelled, let prompt = offerInternet(after: error, to: computer, mode: requested,
+                                                                 preferHEVC: settings.preferHEVC) {
+                    self.failure = prompt
+                } else if !Task.isCancelled, let failure = error as? StartupFailure,
                    let hint = failure.daylightRecovery(on: computer.name, pairing: pairing[computer.id]) {
                     self.failure = Failure(title: "Couldn’t connect to \(computer.name)", message: hint)
                 } else {
@@ -246,21 +280,170 @@ final class SessionModel: ObservableObject {
                 if invite != nil, let sharing = makeSharing() {
                     self.sharing = sharing
                     sharing.start { [weak self] in
-                        // A successful launch can precede video. The host only
-                        // accepts tickets once the stream is actually running.
-                        let deadline = ContinuousClock.now + .seconds(8)
-                        while let self, self.attempt == id, self.phase == .playing,
-                              self.surface?.frameSize == .zero {
-                            guard ContinuousClock.now < deadline else { return nil }
-                            try await Task.sleep(for: .milliseconds(50))
-                        }
-                        guard let self, self.attempt == id else { return nil }
+                        guard let self, try await self.firstPicture(of: id) else { return nil }
                         return try await self.sharingInvitation()
                     }
                 }
 #endif
             }
         }
+    }
+
+#if arch(arm64)
+    /// A successful launch can precede video, and a host binds sharing only
+    /// to a desktop that is actually running. Waits up to eight seconds.
+    private func firstPicture(of id: UUID) async throws -> Bool {
+        let deadline = ContinuousClock.now + .seconds(8)
+        while attempt == id, phase == .playing, surface?.frameSize == .zero {
+            guard ContinuousClock.now < deadline else { return false }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        return attempt == id
+    }
+
+    /// Paired through the Daylight handshake, and listed online on this
+    /// device's account now. Checked before offering the route and again
+    /// before each attempt, since either can change while an alert is open.
+    private func reachableOverInternet(_ computer: SavedComputer) -> Bool {
+        guard let internet, pairing[computer.id] == .daylight else { return false }
+        return internet.lists(computer.id)
+    }
+
+    /// Answer the alert that offered the internet route. Only the alert most
+    /// recently shown for an idle session can start an attempt.
+    func connectOverInternet(_ prompt: Failure.ID) {
+        guard !busy, let offer = internetOffer, offer.prompt == prompt else { return }
+        let computer = offer.computer
+        let sharpening = Double(video[computer].sharpeningPercent) / 100
+        let id = begin(.launching, computer)
+        overInternet = true
+        operation = Task { [self] in
+            let desktop: any DirectDesktopSession
+            do {
+                guard let internet, reachableOverInternet(computer) else { throw InternetUnavailable() }
+                desktop = try await internet.open(computer.id, DirectDesktopRequest(offer.mode, preferHEVC: offer.preferHEVC))
+                // An attempt cancelled as it opened still returns its desktop.
+                guard !Task.isCancelled else {
+                    desktop.stop()
+                    throw CancellationError()
+                }
+            } catch {
+                if !Task.isCancelled { explainInternetFailure(error, offer: offer) }
+                finish()
+                return
+            }
+
+            let view = makeDirectSurface { [weak desktop] payload in desktop?.send(input: payload) ?? false }
+            inputAllowed = desktop.inputAllowed
+            view.macHost = true
+            view.sharpening = sharpening
+            view.terminalProfile = terminal
+            view.onReleaseInput = { [weak self] in
+                guard let self, self.attempt == id else { return }
+                self.releaseInput()
+            }
+            control = desktop
+            surface = view
+            phase = .starting
+            do {
+                try await play(desktop, on: view, id: id)
+            } catch {
+                if !Task.isCancelled {
+                    let ending = error as? DirectDesktopEnding ?? .mediaFailed
+                    failure = Failure(title: "Stream ended", message: ending.explanation(on: computer.name))
+                }
+                finish()
+                return
+            }
+
+            // Interruption can race a successful return. A played desktop needs stop.
+            if Task.isCancelled {
+                await stopStream()
+            } else {
+                // Automatic bitrate history stays with the local network, so
+                // a slow path elsewhere never lowers the next LAN session.
+                phase = .playing
+                operation = nil
+                captureInput()
+                if let sharing = makeSharing() {
+                    self.sharing = sharing
+                    desktop.share(sharing) { [weak self] in
+                        guard let self else { return false }
+                        return try await self.firstPicture(of: id)
+                    }
+                }
+            }
+        }
+    }
+
+    /// The user cancelled the alert that offered the internet route.
+    func declineInternet(_ prompt: Failure.ID) {
+        if internetOffer?.prompt == prompt { internetOffer = nil }
+    }
+
+    private func play(_ desktop: any DirectDesktopSession, on surface: any SessionSurface, id: UUID) async throws {
+        let ended: @Sendable (DirectDesktopEnding) -> Void = { [weak self] ending in
+            Task { @MainActor in
+                guard let self, self.attempt == id, self.phase == .starting || self.phase == .playing,
+                      let host = self.host else { return }
+                self.failure = Failure(title: "Stream ended", message: ending.explanation(on: host.name))
+                self.disconnect()
+            }
+        }
+        try await withCheckedThrowingContinuation { continuation in
+            worker.async {
+                continuation.resume(with: Result {
+                    try desktop.play(video: { surface.submit($0, codec: $1) }, ended: ended)
+                })
+            }
+        }
+    }
+
+    /// Only a failure that can pass, for a host still listed online, offers
+    /// to retry. Retrying is always the user's choice.
+    private func explainInternetFailure(_ error: Error, offer: InternetOffer) {
+        let name = offer.computer.name
+        let title = "Couldn’t connect to \(name)"
+        let hosting = "Check that Daylight is hosting on \(name), then check the network and allowed IP address."
+        switch error {
+        case DirectDesktopFailure.unreachable where reachableOverInternet(offer.computer):
+            let prompt = Failure(title: title, message: "Check that \(name) is still hosting. If the problem continues, try another network.",
+                                 offer: .retryOverInternet)
+            internetOffer = InternetOffer(prompt: prompt.id, computer: offer.computer, mode: offer.mode,
+                                          preferHEVC: offer.preferHEVC)
+            failure = prompt
+        case DirectDesktopFailure.denied:
+            failure = Failure(title: title, message: "Check Paired Devices and the allowed IP address on \(name).")
+        case DirectDesktopFailure.busy:
+            failure = Failure(title: title, message: "Another device is connected. Wait for it to disconnect and try again.")
+        case DirectDesktopFailure.unsupported:
+            failure = Failure(title: title, message: "Choose a supported stream size, frame rate and bitrate.")
+        case DirectDesktopFailure.incompatible:
+            failure = Failure(title: title, message: "Update Daylight on both Macs and try again.")
+        case DirectDesktopFailure.unreachable, DirectDesktopFailure.unavailable, is InternetUnavailable:
+            failure = Failure(title: title, message: hosting)
+        default:
+            // Pairing and Keychain errors carry their own advice.
+            failure = Failure(title: title, message: (error as? LocalizedError)?.errorDescription ?? hosting)
+        }
+    }
+#endif
+
+    /// Offer the internet route only when the local network could not reach
+    /// a paired Daylight Mac that this device's account lists online now.
+    private func offerInternet(after error: Error, to computer: SavedComputer, mode: DesktopMode,
+                               preferHEVC: Bool) -> Failure? {
+#if arch(arm64)
+        guard let failure = error as? StartupFailure, failure.permitsInternetRetry,
+              reachableOverInternet(computer) else { return nil }
+        let prompt = Failure(title: "Connect to \(computer.name) over the internet?",
+                             message: "\(computer.name) didn’t respond on your local network, but it’s online on your account.",
+                             offer: .tryOverInternet)
+        internetOffer = InternetOffer(prompt: prompt.id, computer: computer, mode: mode, preferHEVC: preferHEVC)
+        return prompt
+#else
+        return nil
+#endif
     }
 
     private func start(_ stream: PreparedStream, surface: any SessionSurface, id: UUID) async throws {
@@ -298,12 +481,16 @@ final class SessionModel: ObservableObject {
         return ticket
     }
 
+    /// Only a Sunshine desktop uses the SSH clipboard and typed paste. A
+    /// Daylight Mac shares through its own channel, locally or over the internet.
+    private var sunshineDesktop: Bool { invite == nil && !overInternet }
+
     func captureInput() {
         guard phase == .playing, inputAllowed, let surface else { return }
         captured = true
         surface.inputEnabled = true
         surface.focus()
-        if invite == nil, let host, clipboard?.enabled == false, let saved = clipboardAccounts[host], saved.autoConnect {
+        if sunshineDesktop, let host, clipboard?.enabled == false, let saved = clipboardAccounts[host], saved.autoConnect {
             // Saving from Settings before a stream authorizes first use once.
             // Normal reconnects require a previously trusted host key.
             let firstUse = saved.startup == .firstUse
@@ -350,7 +537,7 @@ final class SessionModel: ObservableObject {
     }
 
     private func startClipboard(user: String, allowFirstUse: Bool) {
-        guard phase == .playing, invite == nil, let host else { return }
+        guard phase == .playing, sunshineDesktop, let host else { return }
         cancelClipboard()
         clipboardUser = user
         clipboard?.connect(host: host.endpoint.host, user: user, allowFirstUse: allowFirstUse)
@@ -379,7 +566,7 @@ final class SessionModel: ObservableObject {
     func dismissPasteNotice() { pasteNotice = nil }
 
     private func requestClipboard(paste: Bool) -> Bool {
-        guard invite == nil, let clipboard, phase == .playing, captured, let surface, surface.inputEnabled else { return false }
+        guard sunshineDesktop, let clipboard, phase == .playing, captured, let surface, surface.inputEnabled else { return false }
         let generation = inputGeneration
         let profile = terminal
         var consumed = false
@@ -472,6 +659,10 @@ final class SessionModel: ObservableObject {
         let id = UUID()
         statusRequest = nil
         failure = nil
+#if arch(arm64)
+        // A new operation retires any alert still offering the internet route.
+        internetOffer = nil
+#endif
         attempt = id
         host = computer
         phase = next
@@ -497,6 +688,7 @@ final class SessionModel: ObservableObject {
         pin = nil
         host = nil
         operation = nil
+        overInternet = false
         phase = .idle
     }
 

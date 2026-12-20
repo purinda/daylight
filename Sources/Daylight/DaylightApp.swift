@@ -5,31 +5,69 @@ import DaylightDiscovery
 #if arch(arm64)
 import DaylightHosting
 #endif
+import DaylightPairing
 import SwiftUI
 
 @MainActor
 final class DaylightDelegate: NSObject, NSApplicationDelegate {
-    let session = SessionModel(clipboard: SharedClipboard(), preferences: .standard,
-                               workspace: NSWorkspace.shared.notificationCenter)
+    let session: SessionModel
     // Until sign-in is available, only explicitly configured development
     // builds can publish this computer's name to a directory.
-    let directory: AccountDiscovery? = {
-        #if DEBUG
+    let directory: AccountDiscovery?
+    /// The hosts on this device's account, refreshed while the picker shows them.
+    let accountHosts = AccountHostList()
+    #if arch(arm64)
+    /// Where two Macs meet over the internet. A development build has one
+    /// only when it also has a directory.
+    let coordinator: DirectEndpoint?
+    let host = EmbeddedHost(workspace: NSWorkspace.shared.notificationCenter)
+    lazy var hosting: HostPanelModel = {
+        let model = HostPanelModel(host: host)
+        model.configureDirectory(directory, coordinator: coordinator)
+        return model
+    }()
+    #endif
+
+    override init() {
+        // Connect and the internet route share one pairing client, so
+        // forgetting or pairing again also ends a direct attempt.
+        let client = SunshineSessionClient()
+        session = SessionModel(client: client, clipboard: SharedClipboard(), preferences: .standard,
+                               workspace: NSWorkspace.shared.notificationCenter)
         let environment = ProcessInfo.processInfo.environment
+        directory = Self.developmentDirectory(in: environment)
+        #if arch(arm64)
+        coordinator = directory == nil ? nil : Self.developmentCoordinator(in: environment)
+        #endif
+        super.init()
+        #if arch(arm64)
+        if let directory, let coordinator {
+            session.internet = AccountInternetRoute(
+                hosts: accountHosts,
+                desktops: DirectDesktopConnector(client: client, directory: directory, coordinator: coordinator)
+            )
+        }
+        #endif
+    }
+
+    private static func developmentDirectory(in environment: [String: String]) -> AccountDiscovery? {
+        #if DEBUG
         guard let url = environment["DAYLIGHT_DISCOVERY_URL"].flatMap(URL.init(string:)),
               let token = environment["DAYLIGHT_DEVICE_TOKEN"] else { return nil }
         return try? AccountDiscovery(baseURL: url, token: token)
         #else
         return nil
         #endif
-    }()
+    }
+
     #if arch(arm64)
-    let host = EmbeddedHost(workspace: NSWorkspace.shared.notificationCenter)
-    lazy var hosting: HostPanelModel = {
-        let model = HostPanelModel(host: host)
-        model.configureDirectory(directory)
-        return model
-    }()
+    private static func developmentCoordinator(in environment: [String: String]) -> DirectEndpoint? {
+        #if DEBUG
+        return DirectEndpoint.configured(in: environment)
+        #else
+        return nil
+        #endif
+    }
     #endif
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -63,7 +101,8 @@ struct DaylightApp: App {
 
     var body: some Scene {
         Window("Daylight", id: "computers") {
-            DaylightWindow(library: library, session: delegate.session, adding: $adding, directory: delegate.directory)
+            DaylightWindow(library: library, session: delegate.session, accountHosts: delegate.accountHosts,
+                           adding: $adding, directory: delegate.directory)
                 #if arch(arm64)
                 .environmentObject(delegate.hosting)
                 .onDisappear { delegate.hosting.stop() }
@@ -107,9 +146,11 @@ private struct ComputerCommands: Commands {
 private struct DaylightWindow: View {
     @ObservedObject var library: ComputerLibrary
     @ObservedObject var session: SessionModel
+    /// Shared with the internet route, which offers itself only for a host
+    /// this list shows online. It refreshes only while the picker is visible.
+    @ObservedObject var accountHosts: AccountHostList
     @Binding var adding: Bool
     let directory: AccountDiscovery?
-    @StateObject private var accountHosts = AccountHostList()
     #if arch(arm64)
     @EnvironmentObject private var hosting: HostPanelModel
     @State private var localID: UUID?
@@ -144,7 +185,14 @@ private struct DaylightWindow: View {
         }
         .sheet(isPresented: $adding) { AddComputerSheet(library: library) }
         .alert(item: $session.failure) { failure in
-            Alert(title: Text(failure.title), message: Text(failure.message))
+            #if arch(arm64)
+            if let offer = failure.offer {
+                return Alert(title: Text(failure.title), message: Text(failure.message),
+                             primaryButton: .default(Text(offer.label)) { session.connectOverInternet(failure.id) },
+                             secondaryButton: .cancel { session.declineInternet(failure.id) })
+            }
+            #endif
+            return Alert(title: Text(failure.title), message: Text(failure.message))
         }
         .onDisappear { session.disconnect() }
     }
@@ -155,10 +203,11 @@ struct SessionProgress: View {
     @ObservedObject var session: SessionModel
     let host: SavedComputer
 
-    private var title: String {
+    var title: String {
         switch session.phase {
         case .pairing: "Pair with \(host.name)"
         case .forgetting: "Forgetting \(host.name)…"
+        case .launching where session.overInternet: "Connecting to \(host.name) over the internet…"
         case .launching: "Opening Desktop on \(host.name)…"
         case .starting: "Starting the stream…"
         default: "Closing the session…"
