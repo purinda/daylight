@@ -93,6 +93,23 @@ package struct StartupFailure: LocalizedError {
     var attempt = 1
     var verifiedDaylight = false
 
+    /// Only a failed anonymous reachability check can offer another route.
+    /// A later request may have launched a desktop, or rejected this client.
+    /// The caller must separately check pairing and current account presence.
+    package var permitsInternetRetry: Bool {
+        guard step == .lookup else { return false }
+        switch cause {
+        case .timedOut, .connectionLost,
+             .network(.ECONNREFUSED), .network(.ENETDOWN), .network(.ENETUNREACH),
+             .network(.EHOSTDOWN), .network(.EHOSTUNREACH):
+            return true
+        case .nameLookup(let code):
+            return code == kDNSServiceErr_NoSuchName || code == kDNSServiceErr_NoSuchRecord
+                || code == kDNSServiceErr_Timeout || code == kDNSServiceErr_Transient
+        default: return false
+        }
+    }
+
     /// An offline picker label can suggest starting the host. Only a
     /// previously verified launch endpoint can report a policy rejection.
     package func daylightRecovery(on name: String, pairing: PairingStatus?) -> String? {

@@ -69,6 +69,30 @@ private actor StartupScript {
 }
 
 final class StartupTests: XCTestCase {
+    func testOnlyAnUnreachableInitialLookupPermitsInternetRetry() {
+        let unreachable: [SessionError] = [
+            .timedOut, .connectionLost, .network(.ECONNREFUSED), .network(.ENETDOWN),
+            .network(.ENETUNREACH), .network(.EHOSTDOWN), .network(.EHOSTUNREACH),
+            .nameLookup(Int32(kDNSServiceErr_NoSuchName)), .nameLookup(Int32(kDNSServiceErr_NoSuchRecord)),
+            .nameLookup(Int32(kDNSServiceErr_Transient)), .nameLookup(Int32(kDNSServiceErr_Timeout))
+        ]
+        for cause in unreachable {
+            XCTAssertTrue(StartupFailure(step: .lookup, cause: cause).permitsInternetRetry)
+            for step in [StartupFailure.Step.verify, .applications, .launch, .resume] {
+                XCTAssertFalse(StartupFailure(step: step, cause: cause).permitsInternetRetry)
+            }
+        }
+        let deniedOrUnknown: [SessionError] = [
+            .localNetworkDenied, .unauthorized, .network(.EACCES), .network(.EPERM),
+            .nameLookup(Int32(kDNSServiceErr_NotPermitted)), .nameLookup(Int32(kDNSServiceErr_PolicyDenied)),
+            .tls, .changedHost, .changedCertificate, .invalidResponse, .rejected(403),
+            .unavailable(-1), .keychain, .missingPairing
+        ]
+        for cause in deniedOrUnknown {
+            XCTAssertFalse(StartupFailure(step: .lookup, cause: cause).permitsInternetRetry)
+        }
+    }
+
     func testEmptyCloseIsLostConnectionButTruncatedReplyIsNotRetryable() {
         var empty = HTTPResponse()
         XCTAssertThrowsError(try empty.receive(nil, end: true)) {
