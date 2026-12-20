@@ -9,9 +9,15 @@ protocol DirectClientMedia: AnyObject, Sendable {
     func start()
     func receiveControl(_ message: Data)
     /// The change to suggest for the next automatic session, in percent.
-    /// Readable from any thread, including while `stop()` runs, and kept after it.
+    /// Readable from any thread, including from a callback or while `stop()`
+    /// waits for one, and kept once the media ends.
     var bitrateAdjustmentPercent: Int { get }
-    /// Idempotent. No callbacks follow its return.
+    /// End the media at once. Idempotent. No callback starts after this
+    /// returns, and one already running is never waited for, so a stuck
+    /// decoder cannot hold the caller. That callback may still return later.
+    func cancel()
+    /// Cancel, then wait for a callback still running unless called from
+    /// inside one. Idempotent. No callback runs once this returns.
     func stop()
 }
 
@@ -24,7 +30,9 @@ typealias DirectClientMediaFactory = @Sendable (
 /// The client side of one direct desktop over an authenticated link. The host
 /// decides the configuration. Media starts only when the client plays, after
 /// its receiver is reading. The desktop lasts only while its owner holds the
-/// session: releasing one that has not ended ends it as `stop()` would.
+/// session: releasing one that has not ended ends it as `stop()` would. An
+/// ending never waits for a picture still being decoded, so a stuck decoder
+/// cannot keep the host, the link, other media or the owner waiting.
 final class DirectClientSession: @unchecked Sendable {
     enum Failure: Error, Equatable {
         case refused(DirectRefusal)
@@ -75,7 +83,7 @@ final class DirectClientSession: @unchecked Sendable {
         if case .ended = phase { return }
         let (media, channel, link, queue) = (media, channel, link, queue)
         queue.async {
-            media?.stop()
+            media?.cancel()
             channel.finish(.end(.disconnected))
             queue.asyncAfter(deadline: .now() + Self.endingGrace) { link.stop() }
         }
@@ -120,7 +128,9 @@ final class DirectClientSession: @unchecked Sendable {
     /// Arm the receiver, then ask the host to start capture. Throws if the
     /// desktop has already ended. `ended` reports a later ending once, on the
     /// session's queue, unless the owner lets go first: never wait there for
-    /// another queue. It may release the session.
+    /// another queue. It may release the session. No picture is offered once
+    /// the desktop ends, though one the decoder already has may return after
+    /// `ended`.
     func play(video: @escaping Video, ended: @escaping Ended) throws {
         dispatchPrecondition(condition: .notOnQueue(queue))
         try queue.sync {
@@ -170,8 +180,8 @@ final class DirectClientSession: @unchecked Sendable {
 
     /// The receiver's suggestion for the next automatic session, in percent.
     /// Its last one remains readable once the desktop ends, including in `ended`.
-    /// Readable from any thread, even one the receiver's `stop()` is waiting
-    /// for, since it never waits for the session's queue.
+    /// Readable from any thread, including a picture still decoding while the
+    /// session's queue ends the desktop, since it never waits for that queue.
     var bitrateAdjustmentPercent: Int {
         // Copied out first, so no lock is held while the receiver answers.
         switch suggestion.withLock({ $0 }) {
@@ -219,8 +229,10 @@ final class DirectClientSession: @unchecked Sendable {
         phase = .ended(reason)
         accepting.withLock { $0 = false }
         if let media {
-            media.stop()
-            // Read once it has stopped, so a report it was still handling counts.
+            // Never waits for a picture the decoder still has, so a stuck
+            // decode cannot hold the host, the link or the ending.
+            media.cancel()
+            // Read once it has ended, so a report it was still handling counts.
             let last = media.bitrateAdjustmentPercent
             suggestion.withLock { $0 = .final(last) }
         }

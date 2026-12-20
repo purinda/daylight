@@ -120,7 +120,8 @@ final class DirectMediaReceiver: @unchecked Sendable {
         }
     }
 
-    deinit { stop() }
+    /// Never waits for the decoder, so the last owner letting go is never held.
+    deinit { cancel() }
 
     var statistics: Statistics {
         var value = counters.withLock { $0 }
@@ -165,10 +166,19 @@ final class DirectMediaReceiver: @unchecked Sendable {
         }
     }
 
+    /// End the receiver at once: the receive loop, checks, reports and audio
+    /// stop, and no callback starts after this returns. A picture the decoder
+    /// already has is never waited for, so a stuck decoder cannot hold the
+    /// caller. Idempotent.
+    func cancel() {
+        if DispatchQueue.getSpecific(key: key) == nil { queue.sync(execute: teardown) } else { teardown() }
+        delivery?.cancel()
+    }
+
     /// Idempotent. No callback starts after this returns, and one in
     /// progress has finished unless stop() was called from inside it.
     func stop() {
-        if DispatchQueue.getSpecific(key: key) == nil { queue.sync(execute: teardown) } else { teardown() }
+        cancel()
         delivery?.stop()
     }
 

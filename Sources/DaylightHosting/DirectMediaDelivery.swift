@@ -127,15 +127,22 @@ final class DirectMediaDelivery: @unchecked Sendable {
         }
     }
 
-    /// Drop waiting pictures, then wait for a callback in progress unless
-    /// called from inside one. No callback starts after this returns.
-    func stop() {
+    /// Drop waiting pictures and end delivery at once. No callback starts
+    /// after this returns, and one already running is never waited for, so
+    /// a stuck decoder cannot hold the caller. Idempotent.
+    func cancel() {
         state.withLock { state in
             state.decode = nil
             state.control = nil
             state.failure = nil
             state.dropWaiting()
         }
+    }
+
+    /// Cancel, then wait for a callback in progress unless called from
+    /// inside one. No callback starts after this returns.
+    func stop() {
+        cancel()
         guard DispatchQueue.getSpecific(key: decodingKey) == nil,
               DispatchQueue.getSpecific(key: deliveringKey) == nil else { return }
         decoding.sync {}

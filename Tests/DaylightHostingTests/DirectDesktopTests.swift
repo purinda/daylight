@@ -89,8 +89,8 @@ final class DirectDesktopTests: LoopbackTestCase {
     }
 
     private func request(_ width: Int = 1280, _ height: Int = 720, bitrate: Int = 10_000, hevc: Bool = false,
-                         sharing: SharingPermissions = []) -> DirectLaunchRequest {
-        DirectLaunchRequest(resume: false, width: width, height: height, fps: 60, hevc: hevc, audio: false,
+                         audio: Bool = false, sharing: SharingPermissions = []) -> DirectLaunchRequest {
+        DirectLaunchRequest(resume: false, width: width, height: height, fps: 60, hevc: hevc, audio: audio,
                             startBitrateKbps: bitrate, maximumBitrateKbps: bitrate, sharing: sharing)
     }
 
@@ -280,6 +280,77 @@ final class DirectDesktopTests: LoopbackTestCase {
         try await until { await hosting.run.activity()?.session == nil }
     }
 
+    func testAStuckDecodeHoldsUpNothingWhenTheClientStops() async throws {
+        try await stuckDecode(released: false)
+    }
+
+    func testAStuckDecodeHoldsUpNothingWhenTheOwnerLetsGo() async throws {
+        try await stuckDecode(released: true)
+    }
+
+    /// Real media on both ends, with the session holding the only reference
+    /// to its receiver, as in the app. The first picture's decode sticks while
+    /// audio keeps playing, and every check of the ending runs while the
+    /// decode is still stuck.
+    private func stuckDecode(released: Bool) async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        let (client, peer) = try await pairDirectClient(hosting.run)
+        let (lease, _) = try hosting.run.directPeer(peer)
+        let (hostSide, device) = try await DirectLoopbackPeers().connect()
+        try hosting.run.serveDirect(DirectSession.attach(lease, hostSide), peer)
+        let link = try await DirectSession.attach(client.beginDirectConnection(to: hosting.run.id), device)
+        let decoder = StuckDecoder()
+        defer { decoder.release() }
+        let speaker = SilentAudioOutput()
+        let receiver = WeakReference<DirectMediaReceiver>()
+        let endings = OSAllocatedUnfairLock<[(reason: DirectEndReason, percent: Int)]>(initialState: [])
+        let kept: DirectClientSession?
+        do {
+            let session = try await DirectClientSession.launch(request(audio: true), over: link) {
+                configuration, transport, video, sendControl, failed in
+                let made = try DirectMediaReceiver(configuration: configuration, link: transport, video: video,
+                                                   audio: { speaker }, sendControl: sendControl, failed: failed)
+                receiver.object = made
+                return made
+            }
+            try session.play(video: decoder.submit, ended: { [unowned session] reason in
+                let percent = session.bitrateAdjustmentPercent
+                endings.withLock { $0.append((reason, percent)) }
+            })
+            try await until { decoder.stuck && speaker.played > 0 }
+            if released {
+                kept = nil
+            } else {
+                kept = session
+                session.stop()
+            }
+            withExtendedLifetime(session) {}
+        }
+
+        try await until(.seconds(2), "A stuck decode held the link") { link.isRevoked }
+        try await until(.seconds(2), "A stuck decode held the host's desktop") {
+            await hosting.run.activity()?.session == nil
+        }
+        try await until(.seconds(2), "A stuck decode kept audio playing") { speaker.stopped }
+        try await until(.seconds(2), "A stuck decode kept its receiver") { receiver.object == nil }
+        if let kept {
+            try await until(.seconds(2), "A stuck decode held the ending") { !endings.withLock { $0 }.isEmpty }
+            let ended = try XCTUnwrap(endings.withLock { $0.first })
+            XCTAssertEqual(ended.reason, .disconnected)
+            XCTAssertEqual(ended.percent, kept.bitrateAdjustmentPercent, "The ending and teardown disagree")
+        }
+        XCTAssertTrue(decoder.stuck, "The decode returned before the ending was checked")
+
+        // Once it returns, nothing else reaches the decoder, the speaker or the owner.
+        decoder.release()
+        try await until { decoder.returned }
+        XCTAssertEqual(decoder.pictures, 1)
+        XCTAssertEqual(speaker.late, 0, "Audio played after its output stopped")
+        XCTAssertEqual(endings.withLock { $0.count }, released ? 0 : 1,
+                       "An ending was reported again, or to an owner that let go")
+    }
+
     func testRandomLossKeepsTheDesktopMoving() async throws {
         let hosting = try await startHosting()
         defer { hosting.host.stop() }
@@ -445,4 +516,80 @@ final class DirectDesktopTests: LoopbackTestCase {
         try await until { await hosting.run.activity()?.session == nil }
     }
     #endif
+}
+
+/// A decoder whose first picture sticks until released, as a hung hardware
+/// decode would. Later pictures decode at once.
+private final class StuckDecoder: Sendable {
+    private struct State {
+        var pictures = 0
+        var stuck = false
+        var returned = false
+    }
+    private let gate = DispatchSemaphore(value: 0)
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    var pictures: Int { state.withLock { $0.pictures } }
+    var stuck: Bool { state.withLock { $0.stuck } }
+    var returned: Bool { state.withLock { $0.returned } }
+
+    var submit: @Sendable (Data, CMVideoCodecType) -> Bool {
+        { [state, gate] _, _ in
+            let first = state.withLock { state -> Bool in
+                state.pictures += 1
+                state.stuck = state.pictures == 1
+                return state.stuck
+            }
+            guard first else { return true }
+            _ = gate.wait(timeout: .now() + .seconds(30))
+            state.withLock {
+                $0.stuck = false
+                $0.returned = true
+            }
+            return true
+        }
+    }
+
+    func release() { gate.signal() }
+}
+
+/// An audio output that plays nothing, so a test touches no real device. It
+/// reads as a device that takes 512 frames at a time and has always played
+/// what it was given.
+private final class SilentAudioOutput: DirectAudioOutput, @unchecked Sendable {
+    private struct State {
+        var played = 0
+        var stopped = false
+        /// Packets or concealment handed over once stopped.
+        var late = 0
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    var played: Int { state.withLock { $0.played } }
+    var stopped: Bool { state.withLock { $0.stopped } }
+    var late: Int { state.withLock { $0.late } }
+
+    var queuedFrames: Int { 0 }
+    var quantumFrames: Int { 512 }
+
+    func play(_ opus: Data) {
+        state.withLock { state in
+            state.played += 1
+            if state.stopped { state.late += 1 }
+        }
+    }
+
+    func conceal() { state.withLock { if $0.stopped { $0.late += 1 } } }
+    func stop() { state.withLock { $0.stopped = true } }
+}
+
+/// Observes an object without keeping it.
+private final class WeakReference<Object: AnyObject>: @unchecked Sendable {
+    private struct Box { weak var object: Object? }
+    private let box = OSAllocatedUnfairLock(uncheckedState: Box())
+
+    var object: Object? {
+        get { box.withLockUnchecked { $0.object } }
+        set { box.withLockUnchecked { $0.object = newValue } }
+    }
 }

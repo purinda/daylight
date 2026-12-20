@@ -166,6 +166,37 @@ final class DirectMediaDeliveryTests: XCTestCase {
         XCTAssertEqual(fixture.control.withLock { $0 }, [])
     }
 
+    func testCancelNeverWaitsForAStuckDecodeYetStopStillDoes() {
+        let decoder = GatedDecoder(hold: [1])
+        let fixture = delivery(decoder)
+        defer {
+            decoder.open()
+            fixture.delivery.stop()
+        }
+        fixture.delivery.picture(Self.picture(1, keyframe: true))
+        XCTAssertEqual(decoder.entered.wait(timeout: .now() + 2), .success)
+        for frame in UInt32(2)...6 { fixture.delivery.picture(Self.picture(frame)) }
+        // Cancel returns while picture 1 is still held, having dropped what waits.
+        let cancelled = expectation(description: "Cancel waited for a stuck decode")
+        DispatchQueue.global().async {
+            fixture.delivery.cancel()
+            cancelled.fulfill()
+        }
+        wait(for: [cancelled], timeout: 2)
+        XCTAssertEqual(fixture.delivery.statistics.discarded, 5)
+        // Nothing starts once it has returned.
+        fixture.delivery.picture(Self.picture(7, keyframe: true))
+        fixture.delivery.send(Data([1]))
+        fixture.delivery.fail(DirectMediaError.link)
+        // Stop, which callers use to know no callback still runs, waits for picture 1.
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(100)) { decoder.open() }
+        fixture.delivery.stop()
+        XCTAssertEqual(fixture.delivery.statistics.decoded, 1, "Stop returned with a decode still running")
+        XCTAssertEqual(decoder.offered, [1], "A picture was offered after cancel")
+        XCTAssertEqual(fixture.control.withLock { $0 }, [], "Feedback went out after cancel")
+        XCTAssertTrue(fixture.failures.errors.isEmpty, "A failure was delivered after cancel")
+    }
+
     func testARefusedPictureDropsItsDependentsButNotANewerKeyframe() {
         // Picture 2 is refused while 3 and 4 wait: they depend on it.
         let decoder = GatedDecoder(hold: [2, 6], refuse: [2, 6])

@@ -11,14 +11,14 @@ import os
 final class FakeClientMedia: DirectClientMedia, @unchecked Sendable {
     struct Calls: Equatable {
         var started = 0
-        var stopped = 0
+        var cancelled = 0
         var controls: [Data] = []
     }
     let configuration: DirectMediaConfiguration
     let sendControl: @Sendable (Data) -> Void
     let failed: @Sendable (Error) -> Void
     private let state = OSAllocatedUnfairLock(initialState: Calls())
-    private let suggestion = OSAllocatedUnfairLock(initialState: (current: -20, atStop: Int?.none))
+    private let suggestion = OSAllocatedUnfairLock(initialState: (current: -20, atCancel: Int?.none))
     var calls: Calls { state.withLock { $0 } }
     var bitrateAdjustmentPercent: Int { suggestion.withLock { $0.current } }
 
@@ -29,15 +29,19 @@ final class FakeClientMedia: DirectClientMedia, @unchecked Sendable {
         self.failed = failed
     }
 
-    /// A report still being handled when stop arrives settles the last suggestion.
-    func settle(atStop percent: Int) { suggestion.withLock { $0.atStop = percent } }
+    /// A report still being handled when the media ends settles the last suggestion.
+    func settle(atCancel percent: Int) { suggestion.withLock { $0.atCancel = percent } }
 
     func start() { state.withLock { $0.started += 1 } }
     func receiveControl(_ message: Data) { state.withLock { $0.controls.append(message) } }
-    func stop() {
-        suggestion.withLock { if let settled = $0.atStop { $0.current = settled } }
-        state.withLock { $0.stopped += 1 }
+
+    func cancel() {
+        suggestion.withLock { if let settled = $0.atCancel { $0.current = settled } }
+        state.withLock { $0.cancelled += 1 }
     }
+
+    /// None of its own callbacks ever runs, so nothing is left to wait for.
+    func stop() { cancel() }
 }
 
 final class FakeClientMediaFactory: Sendable {
@@ -53,36 +57,36 @@ final class FakeClientMediaFactory: Sendable {
     }
 }
 
-/// Client media in the middle of a picture when stop arrives. As the receiver
-/// does, stop lets the picture finish and waits for it, but never longer than
-/// `patience`, so a picture that waits for the session fails a test rather
-/// than hanging it.
+/// Client media with a picture on its way to the decoder as the desktop ends.
+/// As a decode already under way would, the picture goes ahead once the media
+/// is cancelled. Cancelling never waits for it. Stopping does, as the receiver
+/// does, but never longer than `patience`, so a picture that waits for the
+/// session fails a test rather than hanging it.
 final class DecodingClientMedia: DirectClientMedia, @unchecked Sendable {
     static let patience = DispatchTimeInterval.seconds(2)
     private struct State {
         var percent = -20
+        var cancelled = false
         var reentry: (@Sendable () -> Void)?
-        var waited: Bool?
     }
     private let video: @Sendable (Data, CMVideoCodecType) -> Bool
-    private let stopping = DispatchSemaphore(value: 0)
+    private let cancelling = DispatchSemaphore(value: 0)
     private let delivered = DispatchGroup()
     private let state = OSAllocatedUnfairLock(initialState: State())
 
     init(video: @escaping @Sendable (Data, CMVideoCodecType) -> Bool) { self.video = video }
 
-    /// Whether stop saw its picture finish. Nil until stop returns.
-    var stopWaited: Bool? { state.withLock { $0.waited } }
     var bitrateAdjustmentPercent: Int { state.withLock { $0.percent } }
 
-    /// Runs inside stop, on the session's queue, before the picture finishes.
+    /// Runs inside the first cancel, on the caller's queue, once the picture
+    /// has gone ahead.
     func reenter(_ body: @escaping @Sendable () -> Void) { state.withLock { $0.reentry = body } }
 
     func start() {
         delivered.enter()
         DispatchQueue.global(qos: .userInitiated).async { [self] in
-            // The picture reaches the decoder once stop has begun.
-            _ = stopping.wait(timeout: .now() + Self.patience)
+            // The picture reaches the decoder once the media is cancelled.
+            _ = cancelling.wait(timeout: .now() + Self.patience)
             _ = video(Data([0, 0, 0, 1]), kCMVideoCodecType_H264)
             delivered.leave()
         }
@@ -90,16 +94,22 @@ final class DecodingClientMedia: DirectClientMedia, @unchecked Sendable {
 
     func receiveControl(_ message: Data) {}
 
-    func stop() {
+    func cancel() {
         // The picture's own report settles the last suggestion.
-        let reentry = state.withLock { state -> (@Sendable () -> Void)? in
+        let (first, reentry) = state.withLock { state -> (Bool, (@Sendable () -> Void)?) in
+            guard !state.cancelled else { return (false, nil) }
+            state.cancelled = true
             state.percent = -35
-            return state.reentry
+            return (true, state.reentry)
         }
+        guard first else { return }
+        cancelling.signal()
         reentry?()
-        stopping.signal()
-        let finished = delivered.wait(timeout: .now() + Self.patience) == .success
-        state.withLock { $0.waited = finished }
+    }
+
+    func stop() {
+        cancel()
+        _ = delivered.wait(timeout: .now() + Self.patience)
     }
 }
 
@@ -184,7 +194,7 @@ final class DirectClientSessionTests: LoopbackTestCase {
         let activity = await hosting.run.activity()
         hosting.run.endSession(try XCTUnwrap(activity?.session?.id))
         try await wait { ended.withLock { $0 } == [.endedByHost] }
-        XCTAssertEqual(receiver.calls.stopped, 1)
+        XCTAssertEqual(receiver.calls.cancelled, 1)
         XCTAssertFalse(session.send(input: keyA))
         XCTAssertThrowsError(try session.play(video: { _, _ in true }, ended: { _ in })) {
             XCTAssertEqual($0 as? DirectClientSession.Failure, .ended(.endedByHost))
@@ -269,7 +279,7 @@ final class DirectClientSessionTests: LoopbackTestCase {
             try await wait { hosting.media.media.last?.calls.started == 1 }
             let receiver = try XCTUnwrap(receivers.media.first)
             XCTAssertEqual(session.bitrateAdjustmentPercent, -20)
-            receiver.settle(atStop: -35)
+            receiver.settle(atCancel: -35)
             if local {
                 session.stop()
             } else {
@@ -281,13 +291,13 @@ final class DirectClientSessionTests: LoopbackTestCase {
             XCTAssertEqual(ending.reason, local ? .disconnected : .endedByHost)
             XCTAssertEqual(ending.percent, -35, "The ending lost the receiver's last suggestion")
             XCTAssertEqual(session.bitrateAdjustmentPercent, -35, "Teardown lost the receiver's last suggestion")
-            XCTAssertEqual(receiver.calls.stopped, 1)
+            XCTAssertEqual(receiver.calls.cancelled, 1)
             try await wait { await hosting.run.activity()?.session == nil }
             XCTAssertEqual(endings.withLock { $0.count }, 1)
         }
     }
 
-    func testTheBitrateSuggestionIsReadableFromAPictureThatStopWaitsFor() async throws {
+    func testTheBitrateSuggestionIsReadableFromAPictureWhileTheDesktopEnds() async throws {
         let hosting = try await startHosting()
         defer { hosting.host.stop() }
         let (client, peer) = try await pairDirectClient(hosting.run)
@@ -301,28 +311,37 @@ final class DirectClientSessionTests: LoopbackTestCase {
         // Each read finishes before its result is recorded, so a read that waits
         // can only stall its own caller, never another callback.
         let reads = OSAllocatedUnfairLock<[String: Int]>(initialState: [:])
+        let pictureRead = DispatchSemaphore(value: 0)
         try session.play(video: { [unowned session] _, _ in
-            // A decoder reports on its picture while stop waits for it.
+            // A decoder reports on its picture as the desktop ends.
             let percent = session.bitrateAdjustmentPercent
             reads.withLock { $0["picture"] = percent }
+            pictureRead.signal()
             return true
         }, ended: { [unowned session] _ in
             let percent = session.bitrateAdjustmentPercent
             reads.withLock { $0["ended"] = percent }
         })
         let media = try XCTUnwrap(made.withLock { $0 })
+        let answered = OSAllocatedUnfairLock<Bool?>(initialState: nil)
         media.reenter { [unowned session] in
+            // On the session's queue as it ends the desktop: a read from here,
+            // then the queue stays busy until the picture has read too.
             let percent = session.bitrateAdjustmentPercent
-            reads.withLock { $0["stop"] = percent }
+            reads.withLock { $0["cancel"] = percent }
+            let read = pictureRead.wait(timeout: .now() + DecodingClientMedia.patience) == .success
+            answered.withLock { $0 = read }
         }
         XCTAssertEqual(session.bitrateAdjustmentPercent, -20)
 
         session.stop()
         try await wait { reads.withLock { $0.count } == 3 }
-        XCTAssertEqual(media.stopWaited, true, "Stop gave up on a picture that was waiting for the session's queue")
-        XCTAssertEqual(reads.withLock { $0 }, ["stop": -35, "picture": -35, "ended": -35])
+        XCTAssertEqual(answered.withLock { $0 }, true,
+                       "A picture waited for the session's queue to read the suggestion")
+        XCTAssertEqual(reads.withLock { $0 }, ["cancel": -35, "picture": -35, "ended": -35])
         XCTAssertEqual(session.bitrateAdjustmentPercent, -35, "Teardown lost the receiver's last suggestion")
-        // The callbacks hold the session unowned, so it outlives every one of them.
+        // The picture holds the session unowned, so it is over before the session goes.
+        media.stop()
         withExtendedLifetime(session) {}
     }
 
@@ -354,7 +373,7 @@ final class DirectClientSessionTests: LoopbackTestCase {
         // Its owner let go while it played, and nothing else holds it.
         try await wait { released == nil }
         let receiver = try XCTUnwrap(receivers.media.first)
-        try await wait { receiver.calls.stopped == 1 }
+        try await wait { receiver.calls.cancelled == 1 }
         // The control stream that carries keepalives closes with the link.
         try await wait { link.isRevoked && link.transport.connection.state == .cancelled }
         try await wait { await hosting.run.activity()?.session == nil }
@@ -409,7 +428,7 @@ final class DirectClientSessionTests: LoopbackTestCase {
             desktop.session.stop()
             settled(desktop.session)
             XCTAssertEqual(desktop.ended.withLock { $0 }, [.disconnected])
-            XCTAssertEqual(desktop.receiver.calls.stopped, 1)
+            XCTAssertEqual(desktop.receiver.calls.cancelled, 1)
         }
 
         // Media failing just before a stop, or the host ending just after one, adds no second ending.
@@ -425,7 +444,7 @@ final class DirectClientSessionTests: LoopbackTestCase {
             try await wait { desktop.link.isRevoked }
             settled(desktop.session)
             XCTAssertEqual(desktop.ended.withLock { $0 }, [.disconnected])
-            XCTAssertEqual(desktop.receiver.calls.stopped, 1)
+            XCTAssertEqual(desktop.receiver.calls.cancelled, 1)
         }
 
         // An owner may let go of the desktop from its own ending callback.
