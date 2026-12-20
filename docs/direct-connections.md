@@ -141,6 +141,26 @@ waits for a keyframe after an unrecoverable gap. Tests use generated frames
 and synthetic input and sharing peers. No user display, input, clipboard or
 file is touched.
 
+Video bitrate adapts to the path. Every 100 ms the client reports on the
+control stream the newest datagram sequence, the datagrams and bytes received
+so far, and the standing queue: how far the interval's least one-way delay
+sits above the least of the last ten seconds. The host logs the bytes it
+released by sequence and measures loss in bytes, so small audio datagrams
+cannot hide lost video. Its controller follows WebRTC's congestion control.
+A standing queue above 30 ms, or loss with a short queue or soon after
+growth, drops the target to 85% of what the path delivered. Other loss above
+10% cuts it in proportion, and any other loss or queue holds it. Two clean
+seconds grow it by 8% a second, never beyond 1.5 times what the encoder uses,
+and reports that stop cut it by 30% a second. The target never exceeds the
+user's bitrate, and never falls below 5% of it, at least 1 Mbps, unless the
+session started lower. Once the path has shown its capacity the pacer
+releases no faster, so keyframes wait in the host rather than overflow the
+path. These figures are simulated and in memory, not network results: a
+2 Mbps bottleneck under a 4 Mbps session is met within 175 ms and settles at
+1.0 to 1.26 Mbps without loss, and simulated 6 Mbps tail-drop, deep-buffer,
+managed-queue and policed paths settle at 89 to 91% of capacity with at most
+0.21% loss. A policer below the starting rate still holds at about 6% loss.
+
 ## Loopback results
 
 `DirectDesktopTests` run the whole path on one Apple M4 Pro with macOS 27.3:
@@ -180,8 +200,13 @@ coordinator.
   show the connection on the host, and explain failures and endings. The
   walkthrough and prototype await approval. Until then the app neither sends
   nor answers wake requests.
-- [ ] Adapt the bitrate during a direct session from loss and delay, capped by
+- [x] Adapt the bitrate during a direct session from loss and delay, capped by
   the user's choice.
+- [ ] Leave the loss hold below a policer slower than the starting rate. A
+  bounded probe is in progress.
+- [ ] Stop one device from exhausting the host core's launch-key history.
+  After 65,536 launches in one app run, LAN or direct, every launch fails
+  until the app restarts. The fix awaits a decision.
 - [ ] Decide how blocked devices and an Allowed Device IP apply over the
   internet. Today the host ignores wake requests from a device without
   connection access, so that device finds the host unreachable rather than
