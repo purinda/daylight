@@ -29,6 +29,11 @@ final class DirectSession: Sendable {
     /// relayed through the account directory.
     typealias Wake = @Sendable (DirectPeerIdentity) async throws -> Void
 
+    /// Tests only: runs in the ending that decides an attempt, once it has
+    /// cancelled the attempt and before it reports. Bound around one connect,
+    /// it reaches that connect's deadline, which runs in a task it starts.
+    @TaskLocal static var attemptCancelled: (@Sendable () -> Void)?
+
     /// The wake is part of the attempt. The attempt's one deadline, revoking
     /// its lease, as forgetting the host or starting a newer attempt does, and
     /// cancelling the caller each end it at once, even while a wake ignores
@@ -109,13 +114,17 @@ final class DirectSession: Sendable {
 }
 
 /// Decides an attempt by whichever comes first: the attempt's own result or
-/// an ending, such as its deadline. An ending cancels the attempt before it
-/// is reported, so an attempt still running, for example on a wake that
-/// ignores cancellation, finds itself cancelled wherever it goes next. A
-/// transport the attempt opens after its ending is stopped.
+/// an ending, such as its deadline. An ending claims the outcome first, so an
+/// attempt that stops at once when cancelled cannot report its cancellation
+/// in the ending's place. It then cancels the attempt, and reports only after
+/// that, so an attempt still running, for example on a wake that ignores
+/// cancellation, finds itself cancelled wherever it goes next. A transport
+/// the attempt opens after its ending is stopped.
 private final class Outcome: Sendable {
     private struct State {
         var result: Result<DirectTransport, Error>?
+        /// An ending has claimed the outcome. It reports once the attempt is cancelled.
+        var claimed = false
         var waiting: CheckedContinuation<DirectTransport, Error>?
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -141,15 +150,26 @@ private final class Outcome: Sendable {
     }
 
     func end(_ error: Error) {
+        let claimed = state.withLock { state in
+            guard state.result == nil, !state.claimed else { return false }
+            state.claimed = true
+            return true
+        }
         attempt.cancel()
-        decide(.failure(error))
+        guard claimed else { return }
+        DirectSession.attemptCancelled?()
+        let waiting: CheckedContinuation<DirectTransport, Error>? = state.withLock { state in
+            state.result = .failure(error)
+            defer { state.waiting = nil }
+            return state.waiting
+        }
+        waiting?.resume(throwing: error)
     }
 
-    /// False if the attempt was already decided.
-    @discardableResult
+    /// The attempt's own result. False if an ending claimed the outcome first.
     private func decide(_ result: Result<DirectTransport, Error>) -> Bool {
         let (first, waiting): (Bool, CheckedContinuation<DirectTransport, Error>?) = state.withLock { state in
-            guard state.result == nil else { return (false, nil) }
+            guard state.result == nil, !state.claimed else { return (false, nil) }
             state.result = result
             defer { state.waiting = nil }
             return (true, state.waiting)

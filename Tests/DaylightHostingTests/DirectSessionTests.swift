@@ -137,6 +137,68 @@ final class DirectSessionTests: LoopbackTestCase {
         XCTAssertEqual(relay.withdrawn, relay.delivered, "The receipt was not withdrawn exactly once")
     }
 
+    // MARK: Reporting the deadline when the wake ends at once
+
+    func testTheDeadlineIsReportedAsATimeoutWhenACooperativeWakeEndsAtOnce() async throws {
+        let (client, host) = try pairedClient()
+        let coordinator = try SilentCoordinator()
+        let endpoint = coordinator.endpoint
+        let rounds = Running { () -> [Result<DirectSession, Error>] in
+            var endings: [Result<DirectSession, Error>] = []
+            for _ in 0..<300 {
+                do {
+                    endings.append(.success(try await DirectSession.connect(
+                        to: host, using: client, coordinator: endpoint, timeout: .milliseconds(10),
+                        wake: Self.cooperativeWake)))
+                } catch {
+                    endings.append(.failure(error))
+                }
+            }
+            return endings
+        }
+        defer { rounds.cancel() }
+        try await until(.seconds(30), "The attempts outlived their deadlines") { rounds.ending != nil }
+        let endings = try XCTUnwrap(rounds.ending).get()
+        let misreported = endings.indices.filter {
+            guard case .failure(let error) = endings[$0] else { return true }
+            return (error as? DirectError) != .timedOut
+        }
+        XCTAssertEqual(misreported, [], "Of \(endings.count) deadlines, \(misreported.count) were not reported as " +
+                       "timeouts, first \(misreported.first.map { String(describing: endings[$0]) } ?? "none")")
+    }
+
+    func testTheDeadlineIsReportedAsATimeoutEvenWhenTheCancelledAttemptEndsFirst() async throws {
+        let (client, host) = try pairedClient()
+        let coordinator = try SilentCoordinator()
+        let endpoint = coordinator.endpoint
+        // Once the deadline has cancelled the attempt, its ending holds on
+        // until the attempt's own cancellation has reached the caller, or for
+        // 500 ms. Only the first ending holds on: a later one, such as the
+        // caller revoking its lease, goes on at once.
+        let callerEnded = DispatchSemaphore(value: 0)
+        let holding = OSAllocatedUnfairLock(initialState: true)
+        let connecting = Running(ended: { callerEnded.signal() }) {
+            try await DirectSession.$attemptCancelled.withValue({
+                let first = holding.withLock { holding in
+                    defer { holding = false }
+                    return holding
+                }
+                guard first else { return }
+                _ = callerEnded.wait(timeout: .now() + .milliseconds(500))
+            }) {
+                try await DirectSession.connect(to: host, using: client, coordinator: endpoint,
+                                                timeout: .milliseconds(10), wake: Self.cooperativeWake)
+            }
+        }
+        try await until(.seconds(3), "The attempt outlived its deadline") { connecting.ending != nil }
+        guard case .failure(let error) = connecting.ending, (error as? DirectError) == .timedOut else {
+            return XCTFail("The deadline was reported as \(String(describing: connecting.ending))")
+        }
+    }
+
+    /// Ends with CancellationError as soon as its attempt is cancelled.
+    private static let cooperativeWake: DirectSession.Wake = { _ in try await Task.sleep(for: .seconds(30)) }
+
     /// An attempt whose wake ignores cancellation and answers only once
     /// released, meeting at a coordinator that answers no one.
     private struct StalledAttempt {
@@ -288,13 +350,15 @@ private final class Running<Value: Sendable>: Sendable {
     private let state: OSAllocatedUnfairLock<Result<Value, Error>?>
     private let task: Task<Void, Never>
 
-    init(_ work: @escaping @Sendable () async throws -> Value) {
+    /// - Parameter ended: runs once the ending is kept.
+    init(ended: @escaping @Sendable () -> Void = {}, _ work: @escaping @Sendable () async throws -> Value) {
         let state = OSAllocatedUnfairLock<Result<Value, Error>?>(initialState: nil)
         self.state = state
         task = Task {
             let ending: Result<Value, Error>
             do { ending = .success(try await work()) } catch { ending = .failure(error) }
             state.withLock { $0 = ending }
+            ended()
         }
     }
 
