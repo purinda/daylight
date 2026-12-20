@@ -2,11 +2,10 @@ import DaylightDiscovery
 
 /// What hosting needs to meet paired devices over the internet. Creating it
 /// contacts nothing. Tests meet devices in memory instead.
-@MainActor
-struct HostInternetSource {
+struct HostInternetSource: Sendable {
     /// Answers one run's wake requests, collected from this Mac's account
     /// listing, by meeting each verified device at the coordinator.
-    var answer: @MainActor (HostRun, AccountDiscovery, DirectEndpoint) -> DirectWakeService
+    var answer: @MainActor @Sendable (HostRun, AccountDiscovery, DirectEndpoint) -> DirectWakeService
     /// Encodes and sends a desktop admitted over the internet.
     var media: DirectHostMediaFactory
 
