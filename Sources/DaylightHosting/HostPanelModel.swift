@@ -4,12 +4,6 @@ import CryptoKit
 import Network
 import SystemConfiguration
 
-struct HostAccess: Equatable {
-    var input = false
-    var audio = false
-    var sharing: SharingPermissions = []
-}
-
 struct HostDevice: Identifiable, Equatable {
     let id: Data
     let fingerprint: Data
