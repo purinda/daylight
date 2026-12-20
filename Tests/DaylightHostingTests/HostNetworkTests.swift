@@ -150,6 +150,44 @@ final class HostNetworkTests: LoopbackTestCase {
         XCTAssertEqual(listener.state, .cancelled)
     }
 
+    func testFixedHTTPPortCanRestartAfterARequestButRejectsConcurrentHosts() async throws {
+        let host = try XCTUnwrap(HostRuntime(store: nil, now: { .now }))
+        let other = try XCTUnwrap(HostRuntime(store: nil, now: { .now }))
+        defer { host.stop(); other.stop() }
+        // Let the kernel pick an isolated loopback port, then keep that
+        // port fixed across runs just like the LAN control listener.
+        let captured = OSAllocatedUnfairLock<NWListener?>(initialState: nil)
+        func start(_ runtime: HostRuntime, on port: NWEndpoint.Port) async throws -> HostRun {
+            try await runtime.listen(name: "Studio", streaming: true, sharing: false, bind: { role, parameters in
+                if role == .http {
+                    parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: port)
+                }
+                let listener = try HostNetwork.bind(role, parameters)
+                // Loopback alone can rebind without reuse, unlike a native LAN flow.
+                XCTAssertEqual(listener.parameters.allowLocalEndpointReuse, role == .http && port != .any)
+                if role == .http { captured.withLock { $0 = listener } }
+                return listener
+            })
+        }
+        let initial = try await start(host, on: .any)
+        let port = try XCTUnwrap(NWEndpoint.Port(rawValue: initial.port))
+        host.stop()
+        try await expectRetired(XCTUnwrap(captured.withLock { $0 }))
+        let fixed = try await start(host, on: port)
+        let active = try XCTUnwrap(captured.withLock { $0 })
+        do {
+            _ = try await start(other, on: port)
+            XCTFail("Two hosts accepted the same control endpoint")
+        } catch NWError.posix(.EADDRINUSE) {}
+        XCTAssertEqual(other.status, UInt8(DL_HOST_STOPPED))
+        try await checkH264(fixed)
+        host.stop()
+        try await expectRetired(active)
+        let restarted = try await start(other, on: port)
+        XCTAssertEqual(restarted.port, fixed.port)
+        try await checkH264(restarted)
+    }
+
     func testSharingListenerOnlyExistsForAnOutstandingTicket() async throws {
         let runtime = try XCTUnwrap(HostRuntime(store: nil, now: { .now }))
         defer { runtime.stop() }

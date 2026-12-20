@@ -11,7 +11,14 @@ struct HostNetwork: Sendable {
     typealias Write = @Sendable (NWConnection, Data, @escaping @Sendable (Bool) -> Void) -> Void
 
     static let lanPort: NWEndpoint.Port = 47989
-    static let bind: Bind = { _, parameters in try NWListener(using: parameters) }
+    static let bind: Bind = { channel, parameters in
+        // A completed PIN exchange can outlive the listener in TCP TIME_WAIT.
+        // Opt in on the first bind so a new host can reclaim the same endpoint.
+        if channel == .http, case .hostPort(_, let port) = parameters.requiredLocalEndpoint, port != .any {
+            parameters.allowLocalEndpointReuse = true
+        }
+        return try NWListener(using: parameters)
+    }
     static let write: Write = { connection, bytes, completed in
         connection.send(content: bytes, completion: .contentProcessed { completed($0 == nil) })
     }
