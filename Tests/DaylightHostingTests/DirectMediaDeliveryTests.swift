@@ -221,7 +221,7 @@ final class DirectMediaDeliveryTests: XCTestCase {
         fixture.delivery.picture(Self.picture(7, keyframe: true))
         fixture.delivery.picture(Self.picture(8))
         decoder.open()
-        wait("Decoding did not resume at the waiting keyframe") { decoder.offered.count == 6 }
+        wait("Decoding did not resume at the waiting keyframe") { fixture.delivery.statistics.decoded == 4 }
         XCTAssertEqual(decoder.offered, [1, 2, 5, 6, 7, 8])
         XCTAssertEqual(fixture.stopped.withLock { $0 }, [2, 6])
         let counters = fixture.delivery.statistics
