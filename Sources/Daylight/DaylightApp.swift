@@ -1,6 +1,7 @@
 import AppKit
 import DaylightClipboard
 import DaylightDesktop
+import DaylightDiscovery
 #if arch(arm64)
 import DaylightHosting
 #endif
@@ -10,9 +11,25 @@ import SwiftUI
 final class DaylightDelegate: NSObject, NSApplicationDelegate {
     let session = SessionModel(clipboard: SharedClipboard(), preferences: .standard,
                                workspace: NSWorkspace.shared.notificationCenter)
+    // Until sign-in is available, only explicitly configured development
+    // builds can publish this computer's name to a directory.
+    let directory: AccountDiscovery? = {
+        #if DEBUG
+        let environment = ProcessInfo.processInfo.environment
+        guard let url = environment["DAYLIGHT_DISCOVERY_URL"].flatMap(URL.init(string:)),
+              let token = environment["DAYLIGHT_DEVICE_TOKEN"] else { return nil }
+        return try? AccountDiscovery(baseURL: url, token: token)
+        #else
+        return nil
+        #endif
+    }()
     #if arch(arm64)
     let host = EmbeddedHost(workspace: NSWorkspace.shared.notificationCenter)
-    lazy var hosting = HostPanelModel(host: host)
+    lazy var hosting: HostPanelModel = {
+        let model = HostPanelModel(host: host)
+        model.configureDirectory(directory)
+        return model
+    }()
     #endif
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -21,6 +38,7 @@ final class DaylightDelegate: NSObject, NSApplicationDelegate {
 
     func prepareToTerminate(reply: @escaping @MainActor () -> Void) -> NSApplication.TerminateReply {
         #if arch(arm64)
+        if directory != nil { hosting.withdrawPresence() }
         let hostCleanup = host?.stopForTermination()
         #else
         let hostCleanup: Task<Void, Never>? = nil

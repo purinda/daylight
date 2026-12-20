@@ -47,7 +47,7 @@ with tempfile.TemporaryDirectory(prefix="daylight-tests-") as directory:
             env["DAYLIGHT_TEST_UDP_PORT"] = port.group(1)
             subprocess.run(["swift", "test", "--scratch-path", ".build/daylight-host-swift",
                             "-Xswiftc", "-DDAYLIGHT_COORDINATOR_TESTS", "--filter",
-                            "DirectRendezvousTests|DirectSessionTests|DirectPeerIdentityTests|AccountDiscoveryTests"],
+                            "DirectRendezvousTests|DirectSessionTests|DirectPeerIdentityTests|AccountDiscoveryTests|AccountPresenceTests"],
                            env=env, check=True)
         finally:
             process.terminate()

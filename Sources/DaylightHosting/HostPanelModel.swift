@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import CryptoKit
+import DaylightDiscovery
 import Network
 import SystemConfiguration
 
@@ -77,6 +78,8 @@ package final class HostPanelModel: ObservableObject {
     private let identity: HostIdentityStore
     private let desktop: DesktopFactory
     private let controls = HostLocalControls()
+    private let presence = AccountPresence()
+    private var directory: AccountDiscovery?
     private var lifetime: Task<Void, Never>?
     private var revision = 0
     private var blockedAttempt: UUID?
@@ -107,6 +110,19 @@ package final class HostPanelModel: ObservableObject {
     deinit { lifetime?.cancel() }
 
     package var hosting: Bool { run != nil }
+    package var hostedID: UUID? { run?.id }
+
+    package func configureDirectory(_ directory: AccountDiscovery?) {
+        guard directory !== self.directory else { return }
+        self.directory = directory
+        presence.update(directory: directory, id: run?.id, name: name)
+    }
+
+    /// Used independently of stopping the embedded host during termination.
+    package func withdrawPresence() {
+        presence.stop()
+    }
+
     package var requestingPairing: Bool {
         if case .pair = sheet { return true }
         return false
@@ -224,6 +240,7 @@ package final class HostPanelModel: ObservableObject {
                 guard let initial else { throw CancellationError() }
                 self?.newDeviceAccess.input = policy.inputReady
                 self?.run = run
+                self?.presence.update(directory: self?.directory, id: run.id, name: name)
                 self?.starting = false
                 self?.apply(initial)
                 while !Task.isCancelled {
@@ -299,6 +316,7 @@ package final class HostPanelModel: ObservableObject {
     }
 
     package func stop() {
+        withdrawPresence()
         lifetime?.cancel()
         lifetime = nil
         host?.stop()

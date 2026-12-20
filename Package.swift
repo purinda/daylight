@@ -21,11 +21,12 @@ hostingTargets = [
         cSettings: [.unsafeFlags(["-I" + native + "/include"])],
         linkerSettings: [.unsafeFlags(["-L" + hostArchive]), .linkedLibrary("daylight_host")]
     ),
-    .target(name: "DaylightHosting", dependencies: ["CDaylightHost", "DaylightPairing", "DaylightHosts", "DaylightClipboard"]),
+    .target(name: "DaylightHosting", dependencies: ["CDaylightHost", "DaylightPairing", "DaylightHosts",
+                                                   "DaylightClipboard", "DaylightDiscovery"]),
     .testTarget(
         name: "DaylightHostingTests",
         dependencies: ["Daylight", "DaylightHosting", "DaylightHosts", "DaylightPairing",
-                       "DaylightDesktop", "DaylightStream", "DaylightClipboard"],
+                       "DaylightDesktop", "DaylightStream", "DaylightClipboard", "DaylightDiscovery"],
         resources: [.copy("Fixtures")]
     )
 ]
