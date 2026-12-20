@@ -2,8 +2,9 @@ import CryptoKit
 import Foundation
 import Network
 import Security
+import os
 
-/// One authenticated, reliable stream on the UDP endpoint used for discovery.
+/// Reliable control and unreliable media share one authenticated QUIC connection.
 /// Neither endpoint's address is a credential. The caller verifies the
 /// certificate digest in its paired peer's signed connection claim first.
 final class DirectTransport: @unchecked Sendable {
@@ -11,13 +12,43 @@ final class DirectTransport: @unchecked Sendable {
         case endpoint, identity, authentication, preface, timeout, closed
     }
 
+    static let maximumDatagramSize = 1152
     let connection: NWConnection
 
-    private let group: NWConnectionGroup?
+    private let group: NWConnectionGroup
+    private let datagrams: NWConnection
+    private let stopped = OSAllocatedUnfairLock(initialState: false)
 
-    private init(_ connection: NWConnection, group: NWConnectionGroup?) {
+    private init(_ connection: NWConnection, datagrams: NWConnection, group: NWConnectionGroup) {
         self.group = group
         self.connection = connection
+        self.datagrams = datagrams
+    }
+
+    private var ready: Bool {
+        !stopped.withLock { $0 } && connection.state == .ready && datagrams.state == .ready
+    }
+
+    /// Completion means the stack consumed the packet. The peer may still lose it.
+    func sendDatagram(_ data: Data, completion: @escaping @Sendable (NWError?) -> Void) {
+        guard (1...Self.maximumDatagramSize).contains(data.count) else {
+            return completion(.posix(.EMSGSIZE))
+        }
+        guard ready else { return completion(.posix(.ECANCELED)) }
+        datagrams.send(content: data, completion: .contentProcessed(completion))
+    }
+
+    /// Deliver one whole packet. The consumer controls when to request the next one.
+    func receiveDatagram(_ completion: @escaping @Sendable (Data?, NWError?) -> Void) {
+        guard ready else { return completion(nil, .posix(.ECANCELED)) }
+        datagrams.receiveMessage { [weak self] data, _, complete, error in
+            if let error { return completion(nil, error) }
+            guard self?.ready == true else { return completion(nil, .posix(.ECANCELED)) }
+            guard complete, let data, (1...Self.maximumDatagramSize).contains(data.count) else {
+                return completion(nil, .posix(.EMSGSIZE))
+            }
+            completion(data, nil)
+        }
     }
 
     static func open(host: Bool, local: NWEndpoint, peer: NWEndpoint, identity: SecIdentity,
@@ -38,8 +69,13 @@ final class DirectTransport: @unchecked Sendable {
     }
 
     func stop() {
+        guard stopped.withLock({ value in
+            defer { value = true }
+            return !value
+        }) else { return }
+        datagrams.forceCancel()
         connection.forceCancel()
-        group?.cancel()
+        group.cancel()
     }
 
     deinit { stop() }
@@ -63,10 +99,11 @@ final class DirectTransport: @unchecked Sendable {
         private let parameters: NWParameters
         private var group: NWConnectionGroup?
         private var listener: NWListener?
+        private var opening = [NWConnection]()
         private var pending: NWConnection?
+        private var datagrams: NWConnection?
         private var completion: CheckedContinuation<DirectTransport, Error>?
         private var finished = false
-        private var exchanging = false
 
         init(host: Bool, local: NWEndpoint, peer: NWEndpoint, identity: SecIdentity, pin: Data) throws {
             guard case .hostPort(.ipv4, let localPort) = local, localPort != .any,
@@ -81,8 +118,11 @@ final class DirectTransport: @unchecked Sendable {
             self.pin = pin
             let quic = NWProtocolQUIC.Options(alpn: [Self.alpn])
             quic.direction = .bidirectional
-            quic.initialMaxStreamsBidirectional = 1
+            // The outbound multiplex group reserves the first bidirectional
+            // stream. Explicitly extract the next one for application control.
+            quic.initialMaxStreamsBidirectional = 2
             quic.initialMaxStreamsUnidirectional = 0
+            quic.maxDatagramFrameSize = 1200
             let tls = quic.securityProtocolOptions
             sec_protocol_options_set_min_tls_protocol_version(tls, .TLSv13)
             sec_protocol_options_set_tls_resumption_enabled(tls, false)
@@ -128,7 +168,9 @@ final class DirectTransport: @unchecked Sendable {
             queue.asyncAfter(deadline: .now() + interval) { [weak self] in
                 self?.finish(.failure(Failure.timeout))
             }
-            if !host { return attach(NWConnection(to: peer, using: parameters)) }
+            if !host {
+                return connect(NWConnectionGroup(with: NWMultiplexGroup(to: peer), using: parameters))
+            }
             do {
                 let listener = try NWListener(using: parameters)
                 self.listener = listener
@@ -150,13 +192,14 @@ final class DirectTransport: @unchecked Sendable {
             } catch { finish(.failure(error)) }
         }
 
-        // A plain listener creates a server-initiated stream. Accept the
-        // multiplex group instead so we get the client's first stream.
         private func connect(_ group: NWConnectionGroup) {
             self.group = group
             group.stateUpdateHandler = { [weak self] state in
                 guard let self, !self.finished else { return }
                 switch state {
+                case .ready where !self.host && self.opening.isEmpty && self.pending == nil:
+                    guard let stream = self.group?.extract() else { return self.finish(.failure(Failure.closed)) }
+                    self.attach(stream)
                 // Network.framework reports .waiting(.ENETDOWN) while an
                 // incoming group completes TLS, even on a healthy path.
                 case .failed(let error): self.finish(.failure(error))
@@ -165,18 +208,19 @@ final class DirectTransport: @unchecked Sendable {
                 }
             }
             group.newConnectionHandler = { [weak self] stream in
-                guard let self, self.host, !self.finished, self.pending == nil else { return stream.cancel() }
+                guard let self, self.host, !self.finished, self.pending == nil, self.opening.count < 2
+                else { return stream.cancel() }
                 self.attach(stream)
             }
             group.start(queue: queue)
         }
 
         private func attach(_ connection: NWConnection) {
-            pending = connection
-            connection.stateUpdateHandler = { [weak self] state in
-                guard let self, !self.finished else { return }
+            opening.append(connection)
+            connection.stateUpdateHandler = { [weak self, weak connection] state in
+                guard let self, let connection, !self.finished else { return }
                 switch state {
-                case .ready: self.ready()
+                case .ready: self.ready(connection)
                 case .failed(let error), .waiting(let error): self.finish(.failure(error))
                 case .cancelled: self.finish(.failure(Failure.closed))
                 default: break
@@ -185,15 +229,15 @@ final class DirectTransport: @unchecked Sendable {
             connection.start(queue: queue)
         }
 
-        private func ready() {
-            guard !exchanging, let connection = pending else { return }
+        private func ready(_ connection: NWConnection) {
+            guard let index = opening.firstIndex(where: { $0 === connection }) else { return }
             guard matches(connection.currentPath?.localEndpoint, local),
                   matches(connection.currentPath?.remoteEndpoint, peer) else {
                 return finish(.failure(Failure.endpoint))
             }
             guard host || client.presented,
                   let metadata = connection.metadata(definition: NWProtocolQUIC.definition) as? NWProtocolQUIC.Metadata,
-                  metadata.negotiatedALPN == Self.alpn, metadata.streamIdentifier == 0,
+                  metadata.negotiatedALPN == Self.alpn,
                   !sec_protocol_metadata_get_early_data_accepted(metadata.securityProtocolMetadata) else {
                 return finish(.failure(Failure.authentication))
             }
@@ -202,7 +246,27 @@ final class DirectTransport: @unchecked Sendable {
                 if leaf == nil { leaf = Self.digest(sec_certificate_copy_ref(item).takeRetainedValue()) }
             }
             guard found, leaf == pin else { return finish(.failure(Failure.authentication)) }
-            exchanging = true
+            opening.remove(at: index)
+            if datagrams !== connection {
+                // Callbacks can arrive in either order. Never use the group's
+                // implicit stream (0) as the application control stream (4).
+                if host && metadata.streamIdentifier == 0 {
+                    connection.stateUpdateHandler = nil
+                    return connection.cancel()
+                }
+                guard metadata.streamIdentifier == 4, pending == nil else {
+                    return finish(.failure(Failure.authentication))
+                }
+                pending = connection
+                let options = NWProtocolQUIC.Options()
+                options.isDatagram = true
+                guard let flow = group?.extract(using: options) else { return finish(.failure(Failure.closed)) }
+                datagrams = flow
+                return attach(flow)
+            }
+            guard metadata.usableDatagramFrameSize >= DirectTransport.maximumDatagramSize else {
+                return finish(.failure(Failure.endpoint))
+            }
             // A remote QUIC stream becomes visible upon its first write.
             // Require a reply so a rejected client cannot return success.
             if host { receive(Self.hello) } else { send(Self.hello) }
@@ -227,19 +291,26 @@ final class DirectTransport: @unchecked Sendable {
         }
 
         private func succeed() {
-            guard let connection = pending else { return }
+            guard let connection = pending, let group, let datagrams,
+                  connection.state == .ready, datagrams.state == .ready else {
+                return finish(.failure(Failure.closed))
+            }
             connection.stateUpdateHandler = nil
+            datagrams.stateUpdateHandler = nil
             pending = nil
-            let group = self.group
+            self.datagrams = nil
             self.group = nil
-            finish(.success(DirectTransport(connection, group: group)))
+            finish(.success(DirectTransport(connection, datagrams: datagrams, group: group)))
         }
 
         func finish(_ result: Result<DirectTransport, Error>) {
             guard !finished else { return }
             finished = true
             listener?.cancel()
+            opening.forEach { $0.forceCancel() }
+            opening.removeAll()
             pending?.forceCancel()
+            datagrams?.forceCancel()
             group?.cancel()
             completion?.resume(with: result)
             completion = nil

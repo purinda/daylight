@@ -3,11 +3,11 @@ import DaylightPairing
 import Foundation
 import Network
 
-/// Direct control channel only. The existing desktop launch still owns
+/// The authenticated link is independent of desktop launch, which owns
 /// media, user input and sharing. Establishing a link grants none of those.
 final class DirectSession: Sendable {
     private let lease: DirectPeerLease
-    private let transport: DirectTransport
+    let transport: DirectTransport
     var connection: NWConnection { transport.connection }
 
     private init(lease: DirectPeerLease, transport: DirectTransport) {

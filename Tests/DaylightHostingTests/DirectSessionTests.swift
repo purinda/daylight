@@ -68,8 +68,15 @@ final class DirectSessionTests: LoopbackTestCase {
         defer { clientSide.stop(); hostSide.stop() }
         XCTAssertNil(fixture.granted, "Transport authentication alone must never launch a desktop")
         let exchanged = expectation(description: "Direct QUIC payloads received")
-        exchanged.expectedFulfillmentCount = 2
+        exchanged.expectedFulfillmentCount = 4
         for (from, to, byte) in [(hostSide, clientSide, UInt8(41)), (clientSide, hostSide, UInt8(19))] {
+            let packet = Data(repeating: byte, count: DirectTransport.maximumDatagramSize)
+            to.transport.receiveDatagram { data, error in
+                XCTAssertNil(error)
+                XCTAssertEqual(data, packet)
+                exchanged.fulfill()
+            }
+            from.transport.sendDatagram(packet) { error in XCTAssertNil(error) }
             let payload = Data(repeating: byte, count: 32768)
             from.connection.send(content: payload, completion: .contentProcessed { error in XCTAssertNil(error) })
             to.connection.receive(minimumIncompleteLength: payload.count, maximumLength: payload.count) {
