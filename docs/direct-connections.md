@@ -115,8 +115,9 @@ on an explicit unprivileged port at 127.0.0.1. It refuses redirects.
    after the client asked to play, the desktop ends as a media failure and is
    freed.
 7. Video and audio travel as paced datagrams carrying the existing GameStream
-   packets and parity. A lost picture brings a rate-limited keyframe. The
-   client puts audio back in order and waits for a missing packet only until
+   packets and parity. A lost picture brings a rate-limited keyframe. If the
+   lost picture had no parity, the host lowers the bitrate first, so the
+   keyframe sent in answer has parity. The client puts audio back in order and waits for a missing packet only until
    it is evidently late. It then rebuilds the packet from its block's parity
    if four of the block's six packets have arrived, and conceals it with Opus
    otherwise. The client feeds the existing playback queue and reads how much
@@ -169,13 +170,31 @@ of it, at least 1 Mbps, unless the session started lower. Once the path has
 shown its capacity the pacer releases no faster, so keyframes wait in the
 host rather than overflow the path.
 
+Parity covers only pictures of at most 848 data packets, about 0.94 MB, and
+VideoToolbox cannot keep pictures within that. At 4K and 150 Mbps on this
+Mac, keyframes reached 1.9 MB and busy ordinary pictures went over too. On a
+clean path such pictures arrive whole. On a lossy one, any lost datagram
+loses the picture, and the keyframe sent in answer is lost the same way. LAN
+has the same limit, since it uses the same packetizer. A keyframe request
+therefore counts as the loss of an unprotected picture when the newest
+keyframe the client saw, or a later picture, went out without parity and the
+client has since reported datagrams missing. Before the answering keyframe
+is encoded, the target drops until pictures like the largest recent one would
+fill 90% of the limit, never below the floor, and a ceiling holds it there.
+The ceiling lifts after ten seconds without another such loss. Each such loss
+within a minute of a lift doubles the next hold, up to a minute. One loss
+never cuts twice, whichever rule acts on it first.
+
 These bitrate figures are simulated and in memory, not network results. A
 2 Mbps bottleneck under a 4 Mbps session is met within 230 ms and settles at
 1.0 to 1.13 Mbps with at most 0.6% loss. Simulated 6 Mbps tail-drop,
 deep-buffer, managed-queue and policed paths settle at 90 to 91% of capacity
 with at most 0.57% loss, including a policer below the starting rate. Random
 loss up to 1.5% lets the rate grow as on a clean path, and 3 to 8% holds a
-mean of 98% of the rate between probes.
+mean of 98% of the rate between probes. With the real encoder and decoder
+over a simulated link losing 1% of datagrams, a 4K session at 150 Mbps lost
+its first keyframe, dropped once to 65.5 Mbps and then decoded 60 fps with
+every picture keeping parity. Without loss it kept 150 Mbps.
 
 ## Loopback results
 
@@ -220,6 +239,11 @@ coordinator.
   the user's choice.
 - [x] Find a policer slower than the starting rate, with a bounded probe
   below the delivered rate.
+- [x] Lower the bitrate when a picture without parity is lost, so the
+  answering keyframe has parity.
+- [ ] Decide whether to give parity to pictures beyond 848 data packets. It
+  needs a direct-only packetizer mode and a new direct media format version,
+  and is the only way to keep the full 4K bitrate on a lossy path.
 - [ ] Stop one device from exhausting the host core's launch-key history.
   After 65,536 launches in one app run, LAN or direct, every launch fails
   until the app restarts. The fix awaits a decision.
