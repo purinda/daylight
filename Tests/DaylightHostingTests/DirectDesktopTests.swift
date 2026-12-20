@@ -1,5 +1,6 @@
 import AppKit
 import CoreMedia
+import DaylightDiscovery
 import DaylightHosts
 import DaylightPairing
 import VideoToolbox
@@ -496,8 +497,15 @@ final class DirectDesktopTests: LoopbackTestCase {
         let hosting = try await startHosting()
         defer { hosting.host.stop() }
         let (client, _) = try await pairDirectClient(hosting.run)
-        let relay = DirectTestRelay()
-        let service = DirectWakeService(run: hosting.run, requests: relay.inbox(), coordinator: coordinator)
+        // Send the signed wake through the real account directory as well as
+        // meeting over UDP. Each endpoint has its own device credential.
+        let publisher = try testDirectory("HOST")
+        let relay = try testDirectory("CLIENT")
+        try await publisher.publish(id: hosting.run.id, name: "Harbor")
+        let hosts = try await relay.hosts()
+        XCTAssertTrue(hosts.contains { $0.id == hosting.run.id })
+        let service = DirectWakeService(run: hosting.run, requests: publisher.connectionRequests(for: hosting.run.id),
+                                        coordinator: coordinator)
         defer { service.stop() }
         let connector = DirectConnector(client: client, relay: relay, coordinator: coordinator,
                                         media: hosting.media.client)
@@ -514,6 +522,8 @@ final class DirectDesktopTests: LoopbackTestCase {
         try await until { hosting.input.count > typed }
         session.stop()
         try await until { await hosting.run.activity()?.session == nil }
+        service.stop()
+        try await publisher.withdraw(id: hosting.run.id)
     }
     #endif
 }

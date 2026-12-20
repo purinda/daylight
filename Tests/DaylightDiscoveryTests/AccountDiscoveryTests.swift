@@ -92,15 +92,53 @@ final class AccountDiscoveryTests: XCTestCase {
     }
 
     #if DAYLIGHT_COORDINATOR_TESTS
-    func testRealCoordinatorScopesListingsAndOwnershipByCredential() async throws {
+    private func directory(_ role: String? = nil) throws -> AccountDiscovery {
         let environment = ProcessInfo.processInfo.environment
         let port = try XCTUnwrap(environment["DAYLIGHT_TEST_DISCOVERY_PORT"].flatMap(UInt16.init))
         let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)"))
-        let host = try AccountDiscovery(baseURL: url, token: XCTUnwrap(environment["DAYLIGHT_TEST_HOST_TOKEN"]))
-        let client = try AccountDiscovery(baseURL: url, token: XCTUnwrap(environment["DAYLIGHT_TEST_CLIENT_TOKEN"]))
-        let other = try AccountDiscovery(baseURL: url, token: XCTUnwrap(environment["DAYLIGHT_TEST_OTHER_TOKEN"]))
+        if let role {
+            return try AccountDiscovery(baseURL: url, token: XCTUnwrap(environment["DAYLIGHT_TEST_\(role)_TOKEN"]))
+        }
         let unknown = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
-        let denied = try AccountDiscovery(baseURL: url, token: unknown)
+        return try AccountDiscovery(baseURL: url, token: unknown)
+    }
+
+    func testRealCoordinatorDeliversAndWithdrawsOnlyWithinTheAccount() async throws {
+        let host = try directory("HOST")
+        let client = try directory("CLIENT")
+        let other = try directory("OTHER")
+        let id = UUID()
+        let payload = Data(repeating: 0xff, count: 512)
+        try await host.publish(id: id, name: "Harbor")
+        try await expect(.httpStatus(404)) { _ = try await other.requestConnection(to: id, payload: payload) }
+        let receipt = try await client.requestConnection(to: id, payload: payload)
+        let retry = try await client.requestConnection(to: id, payload: payload)
+        XCTAssertEqual(retry.id, receipt.id)
+        try await expect(.httpStatus(404)) {
+            _ = try await other.connectionRequests(for: id, after: nil, wait: .zero)
+        }
+        try await expect(.httpStatus(403)) {
+            _ = try await client.connectionRequests(for: id, after: nil, wait: .zero)
+        }
+        try await other.cancelConnectionRequest(receipt.id, to: id)
+        let first = try await host.connectionRequests(for: id, after: nil, wait: .zero)
+        XCTAssertEqual(first.requests, [ConnectionRequest(id: receipt.id, payload: payload)])
+        let repeated = try await host.connectionRequests(for: id, after: nil, wait: .zero)
+        XCTAssertEqual(repeated.requests, first.requests)
+        let acknowledged = try await host.connectionRequests(for: id, after: repeated.cursor, wait: .zero)
+        XCTAssertTrue(acknowledged.requests.isEmpty)
+        let next = try await client.requestConnection(to: id, payload: Data([0, 1]))
+        try await client.cancelConnectionRequest(next.id, to: id)
+        let withdrawn = try await host.connectionRequests(for: id, after: acknowledged.cursor, wait: .zero)
+        XCTAssertTrue(withdrawn.requests.isEmpty)
+        try await host.withdraw(id: id)
+    }
+
+    func testRealCoordinatorScopesListingsAndOwnershipByCredential() async throws {
+        let host = try directory("HOST")
+        let client = try directory("CLIENT")
+        let other = try directory("OTHER")
+        let denied = try directory()
         let id = UUID()
 
         try await expect(.httpStatus(401)) { _ = try await denied.hosts() }
