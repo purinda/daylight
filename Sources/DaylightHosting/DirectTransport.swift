@@ -117,7 +117,10 @@ final class DirectTransport: @unchecked Sendable {
             let accepted = try await Self.start(stream, on: queue, timeout: remaining.map { min($0, opening) } ?? opening)
             switch Self.identifier(of: accepted) {
             case Self.auxiliaryStream:
-                streams.spend()
+                guard streams.spend(accepted) else {
+                    accepted.forceCancel()
+                    throw Failure.closed
+                }
                 return accepted
             case Self.implicitStream:
                 // Resetting the group's own stream would stop the client
@@ -187,7 +190,9 @@ final class DirectTransport: @unchecked Sendable {
 
     /// Streams after setup. A client opens one. A host takes the first two
     /// the peer opens, which can only be a late implicit stream and the
-    /// additional one, and refuses the rest.
+    /// additional one, and refuses the rest. Stopping the transport ends
+    /// every stream, including the one handed out, so whatever uses it
+    /// ends with the link even when the peer cannot say so.
     private final class Streams: @unchecked Sendable {
         typealias Completion = (Result<NWConnection, Error>) -> Void
         private struct State {
@@ -197,6 +202,7 @@ final class DirectTransport: @unchecked Sendable {
             var waiting: (id: UInt64, completion: Completion)?
             var waits: UInt64 = 0
             var retained: [NWConnection]
+            var issued: NWConnection?
             var spent = false
             var closed = false
         }
@@ -210,7 +216,8 @@ final class DirectTransport: @unchecked Sendable {
             state.withLock { state in
                 guard !state.closed, !state.opened else { return nil }
                 state.opened = true
-                return group.extract()
+                state.issued = group.extract()
+                return state.issued
             }
         }
 
@@ -233,12 +240,15 @@ final class DirectTransport: @unchecked Sendable {
         }
 
         /// The additional stream is taken. A later arrival can only be a late
-        /// implicit stream, so keep it unread.
-        func spend() {
+        /// implicit stream, so keep it unread. False once the transport stopped.
+        func spend(_ stream: NWConnection) -> Bool {
             state.withLock { state in
+                guard !state.closed else { return false }
                 state.spent = true
+                state.issued = stream
                 state.retained += state.arrived
                 state.arrived.removeAll()
+                return true
             }
         }
 
@@ -275,9 +285,10 @@ final class DirectTransport: @unchecked Sendable {
                 defer {
                     state.arrived.removeAll()
                     state.retained.removeAll()
+                    state.issued = nil
                     state.waiting = nil
                 }
-                return (state.arrived + state.retained, state.waiting?.completion)
+                return (state.arrived + state.retained + [state.issued].compactMap { $0 }, state.waiting?.completion)
             }
             streams.forEach { $0.forceCancel() }
             waiting?(.failure(Failure.closed))

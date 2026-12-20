@@ -368,6 +368,57 @@ final class DirectDesktopTests: LoopbackTestCase {
         try await until { await hosting.run.activity()?.session == nil }
     }
 
+    func testAClientThatLostTheNetworkResumesItsDesktopAndSharingBeforeTheHostGivesUp() async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        let (client, _) = try await pairDirectClient(hosting.run)
+        let relay = DirectTestRelay()
+        let meeting = DirectMeetingPoint(lossy: true)
+        let service = answer(hosting.run, relay, meeting)
+        defer { service.stop() }
+        let connector = connector(client, relay, meeting, hosting.media)
+        let session = try await connector.open(hosting.run.id, request: request(sharing: HostAccess.all.sharing))
+        let playback = Playback()
+        try playback.start(session)
+        try await until { playback.decoder.accepted > 10 }
+        let lostSharing = try await SharingSession.connect(direct: session, grants: HostAccess.all.sharing)
+        try await until { hosting.run.sharing() != nil }
+        let lostHostSharing = try XCTUnwrap(hosting.run.sharing())
+        let paths = await meeting.paths
+        let path = try XCTUnwrap(paths.last)
+        path.silent = true
+        try await until(.seconds(10)) { playback.ending != nil }
+        XCTAssertEqual(playback.ending, .timedOut)
+        let noticed = ContinuousClock.now
+        let stale = await hosting.run.activity()
+        let held = try XCTUnwrap(stale?.session?.id, "The host should still hold the desktop")
+
+        // The same device asks for its own desktop back on a new link.
+        var resume = request(sharing: HostAccess.all.sharing)
+        resume.resume = true
+        let again = try await connector.open(hosting.run.id, request: resume)
+        let resumed = Playback()
+        try resumed.start(again)
+        try await until { resumed.decoder.accepted > 10 }
+        let back = ContinuousClock.now - noticed
+        let current = await hosting.run.activity()
+        XCTAssertNotNil(current?.session)
+        XCTAssertNotEqual(current?.session?.id, held)
+        print("Direct desktop back \(String(format: "%.0f", back / .milliseconds(1)))ms after the client " +
+              "noticed the lost network")
+
+        // Sharing binds again for the new desktop. The old one is gone.
+        let remote = try await SharingSession.connect(direct: again, grants: HostAccess.all.sharing)
+        try await until {
+            guard let local = hosting.run.sharing() else { return false }
+            return local !== lostHostSharing
+        }
+        try await SharingPeer.exchangeTextAndFiles(XCTUnwrap(hosting.run.sharing()), remote)
+        XCTAssertTrue(lostSharing.permissions.isEmpty)
+        again.stop()
+        try await until { await hosting.run.activity()?.session == nil }
+    }
+
     #if DAYLIGHT_COORDINATOR_TESTS
     func testThroughTheCoordinatorAPairedMacPlaysAMovingDesktop() async throws {
         let coordinator = try testCoordinator()

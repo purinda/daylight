@@ -60,6 +60,25 @@ final class DirectTransportTests: XCTestCase {
         XCTAssertEqual(delivered, control)
     }
 
+    func testStoppingEitherEndCancelsItsAdditionalStreamWithoutHearingFromThePeer() async throws {
+        let queue = DispatchQueue(label: "test.daylight.direct.stream")
+        for stopping in ["client", "host"] {
+            let (host, client) = try await DirectLoopbackPeers().connect()
+            defer { host.stop(); client.stop() }
+            let opened = try await client.openStream(on: queue)
+            try await write(Data("hello".utf8), to: opened)
+            let accepted = try await host.acceptStream(on: queue)
+            _ = try await read(5, from: accepted)
+            // The stopping end's own stream ends, whatever the network does.
+            let (transport, stream) = stopping == "client" ? (client, opened) : (host, accepted)
+            transport.stop()
+            try await until(.seconds(1), "The \(stopping)'s stream outlived its transport") {
+                if case .cancelled = stream.state { return true }
+                return false
+            }
+        }
+    }
+
     func testWaitingForTheStreamEndsOnTimeoutOrStop() async throws {
         let (host, client) = try await DirectLoopbackPeers().connect()
         defer { client.stop() }
