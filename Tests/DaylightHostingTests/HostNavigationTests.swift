@@ -145,6 +145,23 @@ extension HostNavigationTests {
         XCTAssertEqual(library.selected?.name, "Harbor")
         try renderHostView(picker, named: "account-saved", width: 944, maxHeight: 650)
 
+        // Losing account presence changes the online indicator and the
+        // directory section, never the selected computer or its pairing.
+        list.stop()
+        try await fixture.wait { table.numberOfRows == 5 && table.selectedRow == 0 }
+        XCTAssertEqual(library.selected, saved)
+        XCTAssertEqual(session.pairing[saved.id], .daylight)
+        try renderHostView(picker, named: "account-signed-out", width: 944, maxHeight: 650)
+        response = .success([])
+        list.start()
+        try await fixture.wait { list.state == .ready([]) && table.selectedRow == 0 }
+        XCTAssertEqual(library.selected, saved)
+        try renderHostView(picker, named: "account-offline", width: 944, maxHeight: 650)
+        list.stop()
+        response = .success(rows)
+        list.start()
+        try await fixture.wait { list.state == .ready(rows) && table.numberOfRows == 7 }
+        try await fixture.wait { table.delegate?.tableView?(table, shouldSelectRow: 4) != false }
         table.selectRowIndexes(IndexSet(integer: 4), byExtendingSelection: false)
         try await fixture.wait { library.destination == .accountHost(incoming) }
         XCTAssertNil(library.selected)
