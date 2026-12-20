@@ -325,4 +325,110 @@ final class DirectMediaDeliveryTests: XCTestCase {
         XCTAssertEqual(receiver.statistics.discarded, 120)
         XCTAssertTrue(failures.errors.isEmpty, "\(failures.errors)")
     }
+
+    /// A receiver whose decoder holds the first picture it is offered
+    /// until `gate` is signalled, fed synthetic pictures by `feed`.
+    private struct BlockedReceiver {
+        let receiver: DirectMediaReceiver
+        let feed: DirectMediaTestFeed
+        let toHost: DirectMediaTestControl
+        let failures: DirectMediaTestFailures
+        let gate: DispatchSemaphore
+        let offers: OSAllocatedUnfairLock<Int>
+
+        func close() {
+            gate.signal()
+            feed.stop()
+            receiver.stop()
+        }
+    }
+
+    private func blockedReceiver() async throws -> BlockedReceiver {
+        let (host, link) = DirectMediaTestLink.pair()
+        let feed = try DirectMediaTestFeed(host)
+        let toHost = DirectMediaTestControl(), failures = DirectMediaTestFailures()
+        let gate = DispatchSemaphore(value: 0)
+        let offers = OSAllocatedUnfairLock(initialState: 0)
+        let receiver = try DirectMediaReceiver(configuration: .test(), link: link, video: { _, _ in
+            if offers.withLock({ count -> Int in
+                count += 1
+                return count
+            }) == 1 { gate.wait() }
+            return true
+        }, sendControl: toHost.send, failed: failures.record)
+        receiver.start()
+        try feed.picture(keyframe: true)
+        try await eventually { offers.withLock { $0 } == 1 }
+        return BlockedReceiver(receiver: receiver, feed: feed, toHost: toHost, failures: failures, gate: gate,
+                               offers: offers)
+    }
+
+    func testAReceiversStopWaitsForTheDecodeInProgressAndOffersNothingThatWaited() async throws {
+        // The client session cancels and never waits. Stop is for callers
+        // that must know no callback runs: it drops what waits at once,
+        // returns only once the held decode does, and offers nothing more.
+        let blocked = try await blockedReceiver()
+        defer { blocked.close() }
+        for _ in 0..<5 { try blocked.feed.picture(keyframe: false) }
+        try await eventually { blocked.receiver.statistics.pictures == 6 }
+        let returned = OSAllocatedUnfairLock(initialState: false)
+        let stopped = expectation(description: "Stop returned")
+        DispatchQueue.global().async {
+            blocked.receiver.stop()
+            returned.withLock { $0 = true }
+            stopped.fulfill()
+        }
+        try await eventually("Stop kept the waiting pictures") { blocked.receiver.statistics.discarded == 5 }
+        XCTAssertFalse(returned.withLock { $0 }, "Stop returned while a decode was still running")
+        blocked.gate.signal()
+        await fulfillment(of: [stopped], timeout: 2)
+        try blocked.feed.picture(keyframe: true)
+        XCTAssertEqual(blocked.offers.withLock { $0 }, 1, "A picture that waited, or came later, was offered")
+        XCTAssertEqual(blocked.receiver.statistics.decoded, 1)
+        XCTAssertTrue(blocked.failures.errors.isEmpty, "\(blocked.failures.errors)")
+    }
+
+    func testPicturesDroppedForADecodeBacklogAreNotReportedAsLoss() async throws {
+        // Every datagram arrives. The pictures dropped here are the
+        // client's own backlog, so the reports that steer the host's rate
+        // show no loss, and the rate suggestion for the next session holds.
+        let blocked = try await blockedReceiver()
+        defer { blocked.close() }
+        for _ in 0..<40 { try blocked.feed.picture(keyframe: false) }
+        try await eventually { blocked.receiver.statistics.pictures == 41 }
+        let reports = blocked.toHost.reports.count
+        try await eventually(timeout: .seconds(2), "No reports while the decode was held") {
+            blocked.toHost.reports.count >= reports + 3
+        }
+        let statistics = blocked.receiver.statistics
+        XCTAssertGreaterThanOrEqual(statistics.overflows, 1)
+        XCTAssertEqual(statistics.discarded, 40)
+        XCTAssertEqual(statistics.skippedPictures, 0)
+        XCTAssertEqual(statistics.recoveredPackets, 0)
+        let sent = blocked.toHost.reports
+        XCTAssertEqual(sent.map(\.skippedPictures).max(), 0, "Local drops were reported as lost pictures")
+        XCTAssertEqual(sent.map(\.recoveredPackets).max(), 0)
+        let last = try XCTUnwrap(sent.last)
+        XCTAssertEqual(last.receivedDatagrams, last.highestSequence &+ 1, "The host would see datagrams missing")
+        XCTAssertEqual(blocked.receiver.bitrateAdjustmentPercent, 0)
+    }
+
+    func testOverflowsAskForKeyframesNoFasterThanTheRequestInterval() async throws {
+        // Each stale chain asks for a keyframe through the receiver's one
+        // rate limit, however many overflow in a burst.
+        let blocked = try await blockedReceiver()
+        defer { blocked.close() }
+        let interval = Duration.nanoseconds(Int64(DirectMediaReceiver.keyframeInterval))
+        let started = ContinuousClock.now
+        for _ in 0..<6 {
+            // A keyframe replaces what waits; eight more fill the list and the ninth overflows.
+            try blocked.feed.picture(keyframe: true)
+            for _ in 0...DirectMediaDelivery.waitingLimit { try blocked.feed.picture(keyframe: false) }
+        }
+        try await eventually { blocked.receiver.statistics.overflows == 6 }
+        let elapsed = ContinuousClock.now - started
+        let requests = blocked.toHost.keyframeRequests.count
+        XCTAssertGreaterThanOrEqual(requests, 1)
+        XCTAssertLessThanOrEqual(requests, 1 + Int(elapsed / interval), "\(requests) requests in \(elapsed)")
+    }
 }
