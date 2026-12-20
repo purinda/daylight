@@ -65,6 +65,9 @@ struct HostRun: Sendable {
     let activity: @Sendable () async -> HostActivity?
     let endSession: @Sendable (UUID) -> Void
     let stopSharing: @Sendable (UUID) -> Void
+    /// Calls `handler` once this run stops, whatever stops it, or at once if
+    /// it already has. Work that serves only this run ends with it.
+    let whenStopped: @Sendable (@escaping @Sendable () -> Void) -> Void
 }
 
 /// One serial queue owns the Rust handle, both control listeners and all
@@ -144,6 +147,8 @@ final class HostRuntime: @unchecked Sendable {
         let publication: HostPublication?
         var transport: HostedStream?
         var waitingForPlay = false
+        /// Work that serves only this run. Each handler runs once, as it stops.
+        var stopHandlers = [@Sendable () -> Void]()
 
         init(queue: DispatchQueue, network: HostNetwork, generation: UUID, pairing: HostPairing, now: @escaping Clock,
              streaming: Bool, host: OpaquePointer, sharingEnabled: Bool, fileCleanup: DispatchGroup,
@@ -215,6 +220,9 @@ final class HostRuntime: @unchecked Sendable {
         }
 
         func stop() {
+            let handlers = stopHandlers
+            stopHandlers.removeAll()
+            handlers.forEach { $0() }
             direct = nil
             retireDirectPeers(ending: .hostStopped)
             directSessions.removeAll()
@@ -435,6 +443,14 @@ final class HostRuntime: @unchecked Sendable {
                               service.current?.id == id else { return }
                         service.sharing?.invalidate()
                     }
+                }, whenStopped: { [weak self] handler in
+                    guard let self else { return handler() }
+                    let running = self.queue.sync {
+                        guard let service = self.service, service.generation == generation else { return false }
+                        service.stopHandlers.append(handler)
+                        return true
+                    }
+                    if !running { handler() }
                 })
             }
             if let publication = run.publication {

@@ -69,6 +69,9 @@ package final class HostPanelModel: ObservableObject {
     @Published var advertise = false
     @Published private(set) var selectedDevice: HostDevice?
     @Published var sheet: HostPanelSheet?
+    /// Paired devices on the account can also connect over the internet: a
+    /// directory relays their requests and a coordinator introduces the Macs.
+    @Published private(set) var internetConnections = false
     let name: String
     let hostname: String
     let sharing: HostSharingModel
@@ -77,9 +80,13 @@ package final class HostPanelModel: ObservableObject {
     private let configuration: HostConfigurationSource
     private let identity: HostIdentityStore
     private let desktop: DesktopFactory
+    private let internet: HostInternetSource
     private let controls = HostLocalControls()
     private let presence = AccountPresence()
     private var directory: AccountDiscovery?
+    private var coordinator: DirectEndpoint?
+    /// Answers the current run's internet requests while both are configured.
+    private var answering: DirectWakeService?
     private var lifetime: Task<Void, Never>?
     private var revision = 0
     private var blockedAttempt: UUID?
@@ -94,11 +101,13 @@ package final class HostPanelModel: ObservableObject {
     }
 
     init(host: EmbeddedHost?, configuration: HostConfigurationSource, identity: HostIdentityStore,
-         name: String, hostname: String, sharing: HostSharingModel? = nil, desktop: @escaping DesktopFactory) {
+         name: String, hostname: String, sharing: HostSharingModel? = nil, internet: HostInternetSource = .live,
+         desktop: @escaping DesktopFactory) {
         self.sharing = sharing ?? HostSharingModel()
         self.host = host
         self.configuration = configuration
         self.identity = identity
+        self.internet = internet
         self.desktop = desktop
         self.hostname = hostname
         var label = name.components(separatedBy: .controlCharacters).joined(separator: " ")
@@ -112,15 +121,36 @@ package final class HostPanelModel: ObservableObject {
     package var hosting: Bool { run != nil }
     package var hostedID: UUID? { run?.id }
 
-    package func configureDirectory(_ directory: AccountDiscovery?) {
-        guard directory !== self.directory else { return }
+    /// A directory lists this Mac on the account while hosting. With a
+    /// coordinator as well, paired devices can also connect over the internet.
+    /// A change replaces the listing and the answering of requests, so no
+    /// request is served with credentials or a coordinator no longer in use.
+    package func configureDirectory(_ directory: AccountDiscovery?, coordinator: DirectEndpoint? = nil) {
+        let relisting = directory !== self.directory
+        guard relisting || coordinator != self.coordinator else { return }
         self.directory = directory
-        presence.update(directory: directory, id: run?.id, name: name)
+        self.coordinator = coordinator
+        internetConnections = directory != nil && coordinator != nil
+        if relisting { presence.update(directory: directory, id: run?.id, name: name) }
+        answerInternet()
     }
 
+    /// Takes this Mac off the account: no listing and no internet requests.
     /// Used independently of stopping the embedded host during termination.
     package func withdrawPresence() {
         presence.stop()
+        answering?.stop()
+        answering = nil
+    }
+
+    /// Answers the current run's requests while internet connections are
+    /// configured. The run also stops it whenever hosting stops, even on
+    /// sleep before this model notices.
+    private func answerInternet() {
+        answering?.stop()
+        answering = nil
+        guard let run, let directory, let coordinator else { return }
+        answering = internet.answer(run, directory, coordinator)
     }
 
     package var requestingPairing: Bool {
@@ -225,7 +255,10 @@ package final class HostPanelModel: ObservableObject {
             issue = "Couldn’t protect the local controls. Reopen Daylight and try again."
             return
         }
-        let policy = HostRuntime.SavedHosting(inputReady: mode == .normal) { [desktop] access in
+        // Every run can serve an internet desktop, so configuring the account
+        // later needs no restart. Only answered requests ever reach it.
+        let policy = HostRuntime.SavedHosting(inputReady: mode == .normal,
+                                              directMedia: internet.media) { [desktop] access in
             desktop(display.id, access, access.input ? gate : nil)
         }
         starting = true
@@ -241,6 +274,7 @@ package final class HostPanelModel: ObservableObject {
                 self?.newDeviceAccess.input = policy.inputReady
                 self?.run = run
                 self?.presence.update(directory: self?.directory, id: run.id, name: name)
+                self?.answerInternet()
                 self?.starting = false
                 self?.apply(initial)
                 while !Task.isCancelled {

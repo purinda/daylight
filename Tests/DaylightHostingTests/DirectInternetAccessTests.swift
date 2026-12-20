@@ -42,7 +42,7 @@ final class DirectInternetAccessTests: LoopbackTestCase {
                 pairWithAccess: run.pairWithAccess, updateAccess: run.updateAccess,
                 pairedCertificates: run.pairedCertificates, authorize: run.authorize, revoke: run.revoke,
                 serveDirect: run.serveDirect, sharing: run.sharing, activity: run.activity,
-                endSession: run.endSession, stopSharing: run.stopSharing)
+                endSession: run.endSession, stopSharing: run.stopSharing, whenStopped: run.whenStopped)
     }
 
     func testAPairedDeviceConnectsOverTheInternetFromAnAddressTheLocalNetworkRefuses() async throws {

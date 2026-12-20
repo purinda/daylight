@@ -5,6 +5,9 @@ import Foundation
 /// from a paired device with connection access. The service then meets that
 /// device at the rendezvous coordinator and serves the resulting link, which
 /// still needs a launch that passes saved access before anything starts.
+///
+/// It never outlives its run. Stopping hosting for any reason, including
+/// sleep, a lost network or quitting, stops it at once, as `stop` does.
 final class DirectWakeService: Sendable {
     /// Rendezvous attempts in flight across all peers. Further requests wait
     /// for the client to retry rather than queue up here.
@@ -17,7 +20,7 @@ final class DirectWakeService: Sendable {
     /// - Parameter connect: opens the authenticated link for a verified peer.
     init<Requests: AsyncSequence & Sendable>(run: HostRun, requests: Requests, connect: @escaping Connect)
     where Requests.Element == ConnectionRequest {
-        task = Task {
+        let task = Task {
             let attempts = Attempts()
             do {
                 for try await request in requests {
@@ -34,6 +37,8 @@ final class DirectWakeService: Sendable {
             }
             await attempts.cancelAll()
         }
+        self.task = task
+        run.whenStopped { task.cancel() }
     }
 
     /// Meet the peer at the coordinator with the run's own lease.
