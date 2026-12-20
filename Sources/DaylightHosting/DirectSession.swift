@@ -17,12 +17,14 @@ final class DirectSession: Sendable {
         self.transport = transport
     }
 
+    /// Meets a paired device with connection access from whatever address
+    /// it reaches the coordinator. The Allowed Local IP limits only the local
+    /// network: over the internet, the pairing lease identifies the device.
     static func accept(on run: HostRun, peer: Data, coordinator: DirectEndpoint,
                        timeout: Duration = .seconds(30)) async throws -> DirectSession {
         try Task.checkCancellation()
         let (lease, binding) = try run.directPeer(peer)
-        return try await open(lease, local: binding.local.address, allowed: binding.allowed,
-                              coordinator: coordinator, timeout: timeout)
+        return try await open(lease, local: binding.local.address, coordinator: coordinator, timeout: timeout)
     }
 
     /// Asks the host to meet this client, for example by a signed request
@@ -43,12 +45,11 @@ final class DirectSession: Sendable {
                         wake: @escaping Wake = { _ in }) async throws -> DirectSession {
         let lease = try await client.beginDirectConnection(to: id)
         return try await open(lease, local: coordinator.address == .loopback ? .loopback : .any,
-                              allowed: nil, coordinator: coordinator, timeout: timeout, wake: wake)
+                              coordinator: coordinator, timeout: timeout, wake: wake)
     }
 
-    private static func open(_ lease: DirectPeerLease, local: IPv4Address, allowed: HostSource?,
-                             coordinator: DirectEndpoint, timeout: Duration,
-                             wake: Wake? = nil) async throws -> DirectSession {
+    private static func open(_ lease: DirectPeerLease, local: IPv4Address, coordinator: DirectEndpoint,
+                             timeout: Duration, wake: Wake? = nil) async throws -> DirectSession {
         let deadline = ContinuousClock.now.advanced(by: timeout)
         let attempt = Task { [identity = lease.identity] in
             try Task.checkCancellation()
@@ -63,7 +64,7 @@ final class DirectSession: Sendable {
             let certificate = try ClientCredentials.certificateDER(credentials.certificate)
             let rendezvous = DirectRendezvous(coordinator: coordinator, identity: identity,
                                               fingerprint: Data(SHA256.hash(data: certificate)),
-                                              localAddress: local, allowedAddress: allowed)
+                                              localAddress: local)
             let match = try await rendezvous.match(timeout: ContinuousClock.now.duration(to: deadline))
             let host = identity.role == .host
             // Both endpoints hand the exact punched port to Network.framework.

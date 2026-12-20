@@ -39,6 +39,9 @@ struct HostRun: Sendable {
     let port: UInt16
     let securePort: UInt16
     let streamPort: UInt16?
+    /// A lease for one rendezvous with a paired device that has connection
+    /// access, and the LAN binding whose local address the rendezvous uses.
+    /// The binding's Allowed Local IP applies to the local network only.
     let directPeer: @Sendable (Data) throws -> (DirectPeerLease, HostRoute.Binding)
     /// Authenticate a relayed wake request and return the paired, allowed
     /// peer that signed it. Each request is accepted once.
