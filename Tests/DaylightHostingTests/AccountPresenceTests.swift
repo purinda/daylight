@@ -21,15 +21,9 @@ final class AccountPresenceTests: LoopbackTestCase {
 
     #if DAYLIGHT_COORDINATOR_TESTS
     func testHostPublishesOnlyWhileRunningAndSignedIn() async throws {
-        let env = ProcessInfo.processInfo.environment
-        let port = try XCTUnwrap(env["DAYLIGHT_TEST_DISCOVERY_PORT"].flatMap(UInt16.init))
-        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)"))
-        func directory(_ role: String) throws -> AccountDiscovery {
-            try AccountDiscovery(baseURL: url, token: XCTUnwrap(env["DAYLIGHT_TEST_\(role)_TOKEN"]))
-        }
-        let device = try directory("HOST")
-        let viewer = try directory("CLIENT")
-        let unrelated = try directory("OTHER")
+        let device = try testDirectory("HOST")
+        let viewer = try testDirectory("CLIENT")
+        let unrelated = try testDirectory("OTHER")
         let fixture = try HostPanelFixture()
         let model = await fixture.makeModel()
         defer { model.stop() }
@@ -69,3 +63,12 @@ final class AccountPresenceTests: LoopbackTestCase {
     }
     #endif
 }
+
+#if DAYLIGHT_COORDINATOR_TESTS
+func testDirectory(_ role: String) throws -> AccountDiscovery {
+    let env = ProcessInfo.processInfo.environment
+    let port = try XCTUnwrap(env["DAYLIGHT_TEST_DISCOVERY_PORT"].flatMap(UInt16.init))
+    let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)"))
+    return try AccountDiscovery(baseURL: url, token: XCTUnwrap(env["DAYLIGHT_TEST_\(role)_TOKEN"]))
+}
+#endif
