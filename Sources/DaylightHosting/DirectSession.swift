@@ -2,6 +2,7 @@ import CryptoKit
 import DaylightPairing
 import Foundation
 import Network
+import os
 
 /// The authenticated link is independent of desktop launch, which owns
 /// media, user input and sharing. Establishing a link grants none of those.
@@ -24,25 +25,32 @@ final class DirectSession: Sendable {
                               coordinator: coordinator, timeout: timeout)
     }
 
-    /// - Parameter wake: asks the host to meet this client, for example by a
-    ///   signed request relayed through the account directory.
+    /// Asks the host to meet this client, for example by a signed request
+    /// relayed through the account directory.
+    typealias Wake = @Sendable (DirectPeerIdentity) async throws -> Void
+
+    /// The wake is part of the attempt: revoking the lease, as forgetting the
+    /// host or starting a newer attempt does, cancels it, and the attempt's
+    /// one deadline bounds it.
     static func connect(to id: UUID, using client: SunshineSessionClient, coordinator: DirectEndpoint,
                         timeout: Duration = .seconds(12),
-                        wake: @Sendable (DirectPeerIdentity) async throws -> Void = { _ in }) async throws -> DirectSession {
+                        wake: @escaping Wake = { _ in }) async throws -> DirectSession {
         let lease = try await client.beginDirectConnection(to: id)
-        do { try await wake(lease.identity) } catch {
-            lease.revoke()
-            throw error
-        }
         return try await open(lease, local: coordinator.address == .loopback ? .loopback : .any,
-                              allowed: nil, coordinator: coordinator, timeout: timeout)
+                              allowed: nil, coordinator: coordinator, timeout: timeout, wake: wake)
     }
 
     private static func open(_ lease: DirectPeerLease, local: IPv4Address, allowed: HostSource?,
-                             coordinator: DirectEndpoint, timeout: Duration) async throws -> DirectSession {
+                             coordinator: DirectEndpoint, timeout: Duration,
+                             wake: Wake? = nil) async throws -> DirectSession {
         let deadline = ContinuousClock.now.advanced(by: timeout)
         let attempt = Task { [identity = lease.identity] in
             try Task.checkCancellation()
+            if let wake {
+                try await wake(identity)
+                // A wake that answers after the attempt ended goes no further.
+                try Task.checkCancellation()
+            }
             // Pairing keys authenticate this attempt but never leave the device.
             // A recorded endpoint claim cannot authenticate a later QUIC connection.
             let credentials = try ClientCredentials.generate()
@@ -61,8 +69,20 @@ final class DirectSession: Sendable {
                                                   identity: credentials.identity(), expectedPeerSHA256: match.peer.fingerprint,
                                                   timeout: min(.seconds(6), remaining))
         }
+        // A wake has no timeout of its own, so the deadline cancels the attempt
+        // wherever it waits, as revoking the lease does.
+        let expired = OSAllocatedUnfairLock(initialState: false)
+        let expiry = Task {
+            try await Task.sleep(until: deadline, clock: .continuous)
+            expired.withLock { $0 = true }
+            attempt.cancel()
+        }
+        defer { expiry.cancel() }
+        // A lease already revoked cancels the attempt at once. Every ending
+        // waits for the attempt, so whatever its wake delivered is known by
+        // the time this throws.
+        try? lease.onRevoke { attempt.cancel() }
         do {
-            try lease.onRevoke { attempt.cancel() }
             let transport = try await withTaskCancellationHandler {
                 try await attempt.value
             } onCancel: {
@@ -72,7 +92,13 @@ final class DirectSession: Sendable {
             try Task.checkCancellation()
             return session
         } catch {
+            let revoked = lease.isRevoked
             lease.revoke()
+            // Only the deadline turns a cancelled attempt into a timeout. A
+            // revoked lease or a cancelled caller leaves it a cancellation.
+            if error is CancellationError, !revoked, !Task.isCancelled, expired.withLock({ $0 }) {
+                throw DirectError.timedOut
+            }
             throw error
         }
     }

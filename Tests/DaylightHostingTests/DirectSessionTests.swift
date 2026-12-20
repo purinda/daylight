@@ -1,10 +1,15 @@
-import DaylightPairing
 import Network
 import XCTest
+import os
 @testable import DaylightHosting
+@testable import DaylightPairing
 
 @MainActor
 final class DirectSessionTests: LoopbackTestCase {
+    private let request = DirectLaunchRequest(resume: false, width: 1280, height: 720, fps: 60, hevc: false,
+                                              audio: false, startBitrateKbps: 10_000, maximumBitrateKbps: 10_000,
+                                              sharing: [])
+
     func testHostRequiresLiveAllowedPairAndRevokesOutstandingLease() async throws {
         let fixture = try HostPanelFixture()
         let model = await fixture.makeModel()
@@ -51,6 +56,103 @@ final class DirectSessionTests: LoopbackTestCase {
         catch is CancellationError {}
     }
 
+    // MARK: Waking the host
+
+    func testForgettingTheHostEndsItsWakeAtOnce() async throws {
+        let (client, host) = try pairedClient()
+        let wake = StalledWake()
+        let coordinator = try unusedCoordinator()
+        let connecting = Task {
+            try await DirectSession.connect(to: host, using: client, coordinator: coordinator,
+                                            timeout: .seconds(30), wake: wake.wake)
+        }
+        defer { connecting.cancel() }
+        try await until { wake.arrivals == 1 }
+        try await client.forget(id: host)
+        try await until(.seconds(1), "The wake outlived Forget") { wake.cancellations == 1 }
+        do {
+            _ = try await connecting.value
+            XCTFail("A forgotten host's attempt connected")
+        } catch is CancellationError {}
+    }
+
+    func testANewerAttemptEndsTheWakeOfTheAttemptItReplaces() async throws {
+        let (client, host) = try pairedClient()
+        let wake = StalledWake()
+        let coordinator = try unusedCoordinator()
+        let connecting = Task {
+            try await DirectSession.connect(to: host, using: client, coordinator: coordinator,
+                                            timeout: .seconds(30), wake: wake.wake)
+        }
+        defer { connecting.cancel() }
+        try await until { wake.arrivals == 1 }
+        let newer = try await client.beginDirectConnection(to: host)
+        defer { newer.revoke() }
+        try await until(.seconds(1), "The replaced attempt's wake kept waiting") { wake.cancellations == 1 }
+        do {
+            _ = try await connecting.value
+            XCTFail("A replaced attempt connected")
+        } catch is CancellationError {}
+        XCTAssertFalse(newer.isRevoked, "Ending the replaced attempt revoked the newer one")
+    }
+
+    func testTheDeadlineEndsAWakeThatNeverFinishes() async throws {
+        let (client, host) = try pairedClient()
+        let wake = StalledWake()
+        let coordinator = try unusedCoordinator()
+        let connecting = Task {
+            try await DirectSession.connect(to: host, using: client, coordinator: coordinator,
+                                            timeout: .milliseconds(200), wake: wake.wake)
+        }
+        defer { connecting.cancel() }
+        try await until(.seconds(2), "The wake outlived the attempt's deadline") { wake.cancellations == 1 }
+        do {
+            _ = try await connecting.value
+            XCTFail("An expired attempt connected")
+        } catch { XCTAssertEqual(error as? DirectError, .timedOut, "\(error)") }
+    }
+
+    /// The relay answers only after the deadline has ended the attempt, so
+    /// the request it took must still be withdrawn.
+    func testTheConnectorWithdrawsAWakeTheRelayAnswersAfterTheDeadline() async throws {
+        let (client, host) = try pairedClient()
+        let relay = LateRelay()
+        let connector = try DirectConnector(client: client, relay: relay, coordinator: unusedCoordinator(),
+                                            timeout: .milliseconds(200))
+        let opening = Task { [request] in try await connector.open(host, request: request) }
+        defer {
+            relay.release()
+            opening.cancel()
+        }
+        try await until(.seconds(2), "The deadline never reached the wake") { relay.interrupted }
+        relay.release()
+        do {
+            let session = try await opening.value
+            session.stop()
+            XCTFail("An expired attempt opened a desktop")
+        } catch { XCTAssertEqual(error as? DirectConnectionFailure, .unreachable, "\(error)") }
+        XCTAssertEqual(relay.delivered.count, 1)
+        try await until { relay.withdrawn == relay.delivered }
+    }
+
+    /// A client whose saved Daylight pairing is with `host`, a host that
+    /// exists only as that pairing.
+    private func pairedClient() throws -> (SunshineSessionClient, UUID) {
+        let store = IsolatedPairings()
+        let host = UUID()
+        let server = try ClientCredentials.generate()
+        store.save(Pairing(client: try ClientCredentials.generate(),
+                           serverDER: try ClientCredentials.certificateDER(server.certificate), daylight: true),
+                   for: host)
+        return (SunshineSessionClient(store: store), host)
+    }
+
+    /// These attempts end while they wake the host, before they reach a
+    /// coordinator, so none runs.
+    private func unusedCoordinator() throws -> DirectEndpoint {
+        try DirectEndpoint(.loopback, 47995)
+    }
+
     #if DAYLIGHT_COORDINATOR_TESTS
     func testPairedMacsExchangeDirectDataAndStopOnRevocation() async throws {
         let fixture = try HostPanelFixture()
@@ -94,4 +196,92 @@ final class DirectSessionTests: LoopbackTestCase {
         XCTAssertTrue(model.hosting)
     }
     #endif
+}
+
+/// A wake whose relay never answers. It waits, with no timer of its own,
+/// until its attempt is cancelled.
+private final class StalledWake: Sendable {
+    private struct State {
+        var arrivals = 0
+        var cancellations = 0
+        var cancelled = false
+        var waiting: CheckedContinuation<Void, Never>?
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    var arrivals: Int { state.withLock { $0.arrivals } }
+    /// How many of its waits the attempt's cancellation ended.
+    var cancellations: Int { state.withLock { $0.cancellations } }
+
+    var wake: @Sendable (DirectPeerIdentity) async throws -> Void {
+        { [state] _ in
+            state.withLock { $0.arrivals += 1 }
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    let cancelled = state.withLock { state in
+                        if !state.cancelled { state.waiting = continuation }
+                        return state.cancelled
+                    }
+                    if cancelled { continuation.resume() }
+                }
+            } onCancel: {
+                let waiting = state.withLock { state in
+                    state.cancelled = true
+                    defer { state.waiting = nil }
+                    return state.waiting
+                }
+                waiting?.resume()
+            }
+            state.withLock { $0.cancellations += 1 }
+            throw CancellationError()
+        }
+    }
+}
+
+/// Takes each wake request but answers only once released, whatever happens
+/// to the attempt meanwhile, as a slow directory can. It notes a cancelled
+/// attempt, and records the requests it answered and those withdrawn.
+private final class LateRelay: DirectWakeRelay {
+    private struct State {
+        var interrupted = false
+        var released = false
+        var answering: CheckedContinuation<Void, Never>?
+        var delivered = [UUID]()
+        var withdrawn = [UUID]()
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    var interrupted: Bool { state.withLock { $0.interrupted } }
+    var delivered: [UUID] { state.withLock { $0.delivered } }
+    var withdrawn: [UUID] { state.withLock { $0.withdrawn } }
+
+    func release() {
+        let answering = state.withLock { state in
+            state.released = true
+            defer { state.answering = nil }
+            return state.answering
+        }
+        answering?.resume()
+    }
+
+    func deliver(_ request: Data, to host: UUID) async throws -> UUID {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let released = state.withLock { state in
+                    if !state.released { state.answering = continuation }
+                    return state.released
+                }
+                if released { continuation.resume() }
+            }
+        } onCancel: {
+            state.withLock { $0.interrupted = true }
+        }
+        let id = UUID()
+        state.withLock { $0.delivered.append(id) }
+        return id
+    }
+
+    func withdraw(_ id: UUID, from host: UUID) async {
+        state.withLock { $0.withdrawn.append(id) }
+    }
 }
