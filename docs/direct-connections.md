@@ -146,20 +146,31 @@ control stream the newest datagram sequence, the datagrams and bytes received
 so far, and the standing queue: how far the interval's least one-way delay
 sits above the least of the last ten seconds. The host logs the bytes it
 released by sequence and measures loss in bytes, so small audio datagrams
-cannot hide lost video. Its controller follows WebRTC's congestion control.
-A standing queue above 30 ms, or loss with a short queue or soon after
-growth, drops the target to 85% of what the path delivered. Other loss above
-10% cuts it in proportion, and any other loss or queue holds it. Two clean
-seconds grow it by 8% a second, never beyond 1.5 times what the encoder uses,
-and reports that stop cut it by 30% a second. The target never exceeds the
-user's bitrate, and never falls below 5% of it, at least 1 Mbps, unless the
-session started lower. Once the path has shown its capacity the pacer
-releases no faster, so keyframes wait in the host rather than overflow the
-path. These figures are simulated and in memory, not network results: a
-2 Mbps bottleneck under a 4 Mbps session is met within 175 ms and settles at
-1.0 to 1.26 Mbps without loss, and simulated 6 Mbps tail-drop, deep-buffer,
-managed-queue and policed paths settle at 89 to 91% of capacity with at most
-0.21% loss. A policer below the starting rate still holds at about 6% loss.
+cannot hide lost video. It judges loss over the last second's reports, and
+for signs of overload also over the newest one, and acts only when the
+datagrams counted make the loss clear, so random loss cannot drive the rate
+down by chance. Its controller follows WebRTC's congestion control. A
+standing queue above 30 ms, clear loss with a short queue, or loss that rises
+clearly soon after growth drops the target to 85% of what the path
+delivered. Other clear loss above 10% cuts it in proportion, and any other
+clear loss or queue holds it. Loss that stays steady without a queue may come
+from a policer, so the target then drops to 85% of what the path delivered
+for three seconds. It stays there if the loss clears and returns if it does
+not, and each failed probe doubles the wait before the next, from 10 seconds
+up to a minute. Two clean seconds grow the target by 8% a second, never
+beyond 1.5 times what the encoder uses, and reports that stop cut it by 30% a
+second. The target never exceeds the user's bitrate, and never falls below 5%
+of it, at least 1 Mbps, unless the session started lower. Once the path has
+shown its capacity the pacer releases no faster, so keyframes wait in the
+host rather than overflow the path.
+
+These bitrate figures are simulated and in memory, not network results. A
+2 Mbps bottleneck under a 4 Mbps session is met within 230 ms and settles at
+1.0 to 1.13 Mbps with at most 0.6% loss. Simulated 6 Mbps tail-drop,
+deep-buffer, managed-queue and policed paths settle at 90 to 91% of capacity
+with at most 0.57% loss, including a policer below the starting rate. Random
+loss up to 1.5% lets the rate grow as on a clean path, and 3 to 8% holds a
+mean of 98% of the rate between probes.
 
 ## Loopback results
 
@@ -202,8 +213,8 @@ coordinator.
   nor answers wake requests.
 - [x] Adapt the bitrate during a direct session from loss and delay, capped by
   the user's choice.
-- [ ] Leave the loss hold below a policer slower than the starting rate. A
-  bounded probe is in progress.
+- [x] Find a policer slower than the starting rate, with a bounded probe
+  below the delivered rate.
 - [ ] Stop one device from exhausting the host core's launch-key history.
   After 65,536 launches in one app run, LAN or direct, every launch fails
   until the app restarts. The fix awaits a decision.
