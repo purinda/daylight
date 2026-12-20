@@ -201,6 +201,16 @@ final class HostVideoEncoderTests: XCTestCase {
         }
     }
 
+    func testTimestampsCountTheFrameNumberIn90kHzTicks() {
+        XCTAssertEqual(HostVideoEncoder.timestamp(frame: 0, fps: 60), 0)
+        XCTAssertEqual(HostVideoEncoder.timestamp(frame: 3, fps: 60), 4_500)
+        XCTAssertEqual(HostVideoEncoder.timestamp(frame: 1, fps: 144), 625)
+        // Like an RTP timestamp it wraps, after about 13 hours at 60 fps.
+        XCTAssertEqual(HostVideoEncoder.timestamp(frame: 2_863_312, fps: 60), UInt32(truncatingIfNeeded: 4_294_968_000))
+        XCTAssertNil(HostVideoEncoder.timestamp(frame: .max / 1_000, fps: 60))
+        XCTAssertNil(HostVideoEncoder.timestamp(frame: 1, fps: 0))
+    }
+
     func testRejectsInvalidSettingsAndFramesBeforeSubmitting() throws {
         XCTAssertThrowsError(try HostVideoEncoder.testPattern(width: 4097, height: 720))
         for (width, fps, bitrate) in [(641, 60, 5000), (640, 0, 5000), (640, 60, Int.max)] {

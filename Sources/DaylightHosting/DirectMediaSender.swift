@@ -33,6 +33,13 @@ final class DirectMediaSender: @unchecked Sendable {
         /// Loss over the last second, and the newest report's standing queue.
         var lossPercent = 0
         var queueDelayMilliseconds = 0
+        /// Pictures larger than the packetizer gives parity, sent as data alone.
+        var unprotectedPictures = 0
+        /// Keyframe requests traced to a lost picture without parity. Each
+        /// held the target at most where pictures keep parity.
+        var lostUnprotectedPictures = 0
+        /// The highest target while pictures need it to keep parity, or zero.
+        var parityCeilingKbps = 0
     }
 
     /// Check for missing reports this often.
@@ -80,6 +87,12 @@ final class DirectMediaSender: @unchecked Sendable {
     private var firstKeyframeEnd: Int?
     private var firstKeyframeSent = false
     private var awaitingFirstKeyframe: CheckedContinuation<Void, Error>?
+    /// Pictures handed to the encoder and not yet delivered, by timestamp,
+    /// with the target and picture log generation they were submitted
+    /// under. The encoder holds at most three.
+    private var submissions = [(timestamp: UInt32, kbps: Int, generation: Int)]()
+    private static let submissionLimit = 8
+    private var pictureLog = DirectPictureLog()
 
     init(configuration: DirectMediaConfiguration, desktop: HostDesktop, link: any DirectDatagramLink,
          sendControl: @escaping @Sendable (Data) -> Void, failed: @escaping @Sendable (Error) -> Void) throws {
@@ -239,6 +252,11 @@ final class DirectMediaSender: @unchecked Sendable {
             return
         }
         preparingVideo = true
+        // The video worker applies any later retarget after this picture.
+        if let timestamp = HostVideoEncoder.timestamp(frame: tick, fps: configuration.fps) {
+            submissions.append((timestamp, targetKbps, pictureLog.generation))
+            if submissions.count > Self.submissionLimit { submissions.removeFirst() }
+        }
         let force = forceKeyframe
         forceKeyframe = false
         videoWorker.async { [weak self] in
@@ -265,10 +283,15 @@ final class DirectMediaSender: @unchecked Sendable {
 
     private func send(_ bytes: Data, keyframe: Bool, ticks: UInt32) {
         guard phase == .running else { return }
+        let submission = submitted(ticks)
         var frame: UInt32?
+        var parity = true
         do {
             try packetizer.packetize(bytes, keyframe: keyframe, ticks: ticks) { packet in
-                if frame == nil { frame = DirectVideoSender.frame(of: packet) }
+                if frame == nil {
+                    frame = DirectVideoSender.frame(of: packet)
+                    parity = DirectVideoSender.hasParity(packet)
+                }
                 pacer.enqueue(DirectMediaDatagram.unsent(.video, packet), .video)
                 videoQueued += 1
                 return true
@@ -278,18 +301,38 @@ final class DirectMediaSender: @unchecked Sendable {
             forceKeyframe = true
             return
         }
-        if keyframe, let frame { keyframes.emitted(keyframe: frame) }
+        if let frame {
+            if keyframe { keyframes.emitted(keyframe: frame) }
+            pictureLog.record(.init(frame: frame, bytes: bytes.count, keyframe: keyframe, parity: parity,
+                                    kbps: submission?.kbps ?? targetKbps,
+                                    generation: submission?.generation ?? -1, time: now))
+        }
         // Video leaves in the order it was queued.
         if keyframe, firstKeyframeEnd == nil { firstKeyframeEnd = videoQueued }
         encodedBytes += UInt64(bytes.count)
-        let queued = pacer.queuedDatagrams
+        let queued = pacer.queuedDatagrams, unprotected = !parity
         counters.withLock {
             $0.pictures += 1
             if keyframe { $0.keyframes += 1 }
+            if unprotected { $0.unprotectedPictures += 1 }
             $0.peakQueuedDatagrams = max($0.peakQueuedDatagrams, queued)
         }
         pump()
     }
+
+    /// What a delivered picture was submitted under. Earlier submissions,
+    /// which the encoder dropped or never took, are discarded.
+    private func submitted(_ ticks: UInt32) -> (kbps: Int, generation: Int)? {
+        while let first = submissions.first, Int32(bitPattern: first.timestamp &- ticks) < 0 {
+            submissions.removeFirst()
+        }
+        guard let first = submissions.first, first.timestamp == ticks else { return nil }
+        submissions.removeFirst()
+        return (first.kbps, first.generation)
+    }
+
+    /// The target the encoder follows.
+    private var targetKbps: Int { bitrate?.kbps ?? configuration.startBitrateKbps }
 
     // MARK: Audio
 
@@ -342,12 +385,15 @@ final class DirectMediaSender: @unchecked Sendable {
                                     encoded: encodedBytes, released: log.released)
         let changed = bitrate.receive(report, sent: sent, at: now)
         self.bitrate = bitrate
+        pictureLog.reported(highestSequence: report.highestSequence, receivedDatagrams: report.receivedDatagrams)
         pacer.setRate(videoKbps: bitrate.kbps, capacityKbps: bitrate.pacingKbps)
         let loss = Int(((bitrate.recentLoss ?? 0) * 100).rounded()), queue = bitrate.queueDelayMilliseconds
+        let ceiling = bitrate.parityCeilingKbps ?? 0
         counters.withLock {
             $0.reports += 1
             $0.lossPercent = loss
             $0.queueDelayMilliseconds = queue
+            $0.parityCeilingKbps = ceiling
         }
         retarget(changed)
     }
@@ -382,11 +428,30 @@ final class DirectMediaSender: @unchecked Sendable {
 
     private func requestKeyframe(newestFrame: UInt32?) {
         counters.withLock { $0.keyframeRequests += 1 }
+        protectPictures(newestFrame: newestFrame)
         switch keyframes.request(newestFrame: newestFrame, now: now) {
         case .force: forceNextPicture()
         case .ignore: break
         case .wait(let until): scheduleKeyframe(at: until)
         }
+    }
+
+    /// A request traced to a lost picture without parity lowers the target
+    /// before the keyframe that answers it is submitted, so that the
+    /// keyframe keeps parity.
+    private func protectPictures(newestFrame: UInt32?) {
+        guard phase == .running, var bitrate,
+              let bytesPerKbps = pictureLog.lostWithoutParity(newestFrame: newestFrame, at: now) else { return }
+        let changed = bitrate.lostWithoutParity(bytesPerKbps: bytesPerKbps,
+                                                limitBytes: packetizer.protectedPictureBytes, at: now)
+        self.bitrate = bitrate
+        pictureLog.consume()
+        let ceiling = bitrate.parityCeilingKbps ?? 0
+        counters.withLock {
+            $0.lostUnprotectedPictures += 1
+            $0.parityCeilingKbps = ceiling
+        }
+        retarget(changed)
     }
 
     private func forceNextPicture() {

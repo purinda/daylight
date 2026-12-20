@@ -69,7 +69,16 @@ struct DirectSentTotals: Equatable {
 /// second, though never beyond half as much again as the encoder used, so
 /// a quiet desktop does not raise the rate without evidence that the path
 /// carries it. Reports that stop for a second cut the rate by 30% for each
-/// silent second. Owned by the sender's queue. Times are uptime nanoseconds.
+/// silent second.
+///
+/// The packetizer gives parity only to pictures up to a size, which
+/// VideoToolbox cannot hold pictures to, so at a high rate a busy desktop's
+/// largest pictures go out as data alone, and any loss among their packets
+/// loses them. When the client loses one, the rate drops until pictures like
+/// the largest recent ones would fit with a margin, and grows no higher
+/// until no such loss has come for ten seconds. Each such loss within a
+/// minute of that hold ending doubles the next hold, up to a minute. Owned
+/// by the sender's queue. Times are uptime nanoseconds.
 struct DirectBitrateController {
     /// What the reports since the previous sample showed.
     struct Sample: Equatable {
@@ -179,6 +188,9 @@ struct DirectBitrateController {
     static let capacityExceeded = 1.2
     static let silenceLimit: UInt64 = 1_000_000_000
     static let silenceCut = 0.7
+    /// After a lost picture without parity, a picture like the largest
+    /// recent one may fill this share of the packetizer's limit.
+    static let parityMargin = 0.9
 
     let floorKbps: Int
     let maximumKbps: Int
@@ -233,6 +245,12 @@ struct DirectBitrateController {
     private var lastSilenceCut: UInt64?
     private var calmSince: UInt64?
     private var lastIncrease: UInt64?
+    /// The highest rate while pictures need it to keep parity, until the
+    /// hold ends. Holds back off as probes do.
+    private var parityCeiling: Double?
+    private var parityHeldUntil: UInt64 = 0
+    private var parityHold = DirectBitrateController.firstProbeInterval
+    private var parityReleased: UInt64?
 
     /// The floor is 5% of the ceiling, at least 1 Mbps, and never above the start.
     init(startKbps: Int, maximumKbps: Int, at now: UInt64) {
@@ -246,6 +264,9 @@ struct DirectBitrateController {
 
     /// The target the encoder and pacer follow.
     var kbps: Int { Int(rate.rounded()) }
+
+    /// The highest target allowed while pictures need it to keep parity.
+    var parityCeilingKbps: Int? { parityCeiling.map { Int($0.rounded()) } }
 
     /// The share of bytes lost over the loss window.
     var recentLoss: Double? { recent.loss }
@@ -263,6 +284,10 @@ struct DirectBitrateController {
         let previous = kbps
         lastReport = now
         lastSilenceCut = nil
+        if parityCeiling != nil, now >= parityHeldUntil {
+            parityCeiling = nil
+            parityReleased = now
+        }
         let arrived = report.highestSequence != lastHighest
         lastHighest = report.highestSequence
         measureUsage(sent, at: now)
@@ -364,6 +389,41 @@ struct DirectBitrateController {
         growing = false
         set(rate * Self.silenceCut, at: now)
         abandonProbe(at: now)
+        return kbps == previous ? nil : kbps
+    }
+
+    /// The client lost a picture that went out without parity, which the
+    /// packetizer gives only pictures of up to `limitBytes`. Drop the target
+    /// until a picture of `bytesPerKbps`, the largest recent pictures' bytes
+    /// per kilobit a second of their target, would fit with a margin, and
+    /// hold the rate at most there. Returns the new target when it changed.
+    mutating func lostWithoutParity(bytesPerKbps: Double, limitBytes: Int, at now: UInt64) -> Int? {
+        guard bytesPerKbps > 0, limitBytes > 0 else { return nil }
+        let previous = kbps
+        let fit = min(Double(maximumKbps),
+                      max(Double(floorKbps), Self.parityMargin * Double(limitBytes) / bytesPerKbps))
+        if let ceiling = parityCeiling {
+            // Lost during the hold: pictures were larger than it allowed for.
+            parityCeiling = min(ceiling, fit)
+        } else {
+            // Lost soon after the previous hold ended: it ended too soon.
+            if let released = parityReleased, now &- released < Self.longestProbeInterval {
+                parityHold = min(2 * parityHold, Self.longestProbeInterval)
+            } else {
+                parityHold = Self.firstProbeInterval
+            }
+            parityCeiling = fit
+        }
+        parityHeldUntil = now &+ parityHold
+        guard fit < rate else { return nil }
+        set(fit, at: now)
+        lastDecrease = now
+        calmSince = nil
+        growing = false
+        abandonProbe(at: now)
+        // The sample in progress holds the loss that cost the picture. Forget
+        // it with the window, so the loss rules cannot cut for it as well.
+        opening = nil
         return kbps == previous ? nil : kbps
     }
 
@@ -478,10 +538,11 @@ struct DirectBitrateController {
 
     /// A new rate takes a while to reach the reports, so steady loss is
     /// measured from then. A lower rate also forgets the loss that caused
-    /// it, which would otherwise cut again on the same evidence.
+    /// it, which would otherwise cut again on the same evidence. The rate
+    /// stays within any ceiling pictures need to keep parity.
     private mutating func set(_ value: Double, at now: UInt64) {
         let before = rate
-        rate = min(Double(maximumKbps), max(Double(floorKbps), value))
+        rate = min(parityCeiling ?? Double(maximumKbps), max(Double(floorKbps), value))
         if rate != before { steadySince = now &+ Self.settle }
         if rate < before {
             samples.removeAll()

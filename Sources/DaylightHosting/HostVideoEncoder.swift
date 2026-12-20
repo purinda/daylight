@@ -97,8 +97,7 @@ final class HostVideoEncoder: @unchecked Sendable {
         submission.lock()
         defer { submission.unlock() }
         guard let session else { throw Failure.stopped }
-        let (ticks, overflow) = frame.multipliedReportingOverflow(by: 90_000)
-        guard !overflow, lastFrame.map({ frame > $0 }) ?? true,
+        guard let timestamp = Self.timestamp(frame: frame, fps: fps), lastFrame.map({ frame > $0 }) ?? true,
               CVPixelBufferGetWidth(buffer) == width, CVPixelBufferGetHeight(buffer) == height
         else { throw Failure.invalidFrame }
         let force = try state.withLock { state in
@@ -112,7 +111,6 @@ final class HostVideoEncoder: @unchecked Sendable {
             return forceKeyframe || state.forceNext
         }
         let options = force ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
-        let timestamp = UInt32(truncatingIfNeeded: ticks / UInt64(fps))
         let status = VTCompressionSessionEncodeFrame(
             session, imageBuffer: buffer, presentationTimeStamp: CMTime(value: Int64(frame), timescale: Int32(fps)),
             duration: CMTime(value: 1, timescale: Int32(fps)), frameProperties: options, infoFlagsOut: nil
@@ -150,6 +148,14 @@ final class HostVideoEncoder: @unchecked Sendable {
             throw Failure.videoToolbox(status)
         }
         lastFrame = frame
+    }
+
+    /// The 90 kHz timestamp a picture with this frame number is delivered
+    /// with, or nil when the frame number is too large to stamp.
+    static func timestamp(frame: UInt64, fps: Int) -> UInt32? {
+        let (ticks, overflow) = frame.multipliedReportingOverflow(by: 90_000)
+        guard !overflow, fps > 0 else { return nil }
+        return UInt32(truncatingIfNeeded: ticks / UInt64(fps))
     }
 
     /// Retarget the average bitrate of pictures submitted from now on, while

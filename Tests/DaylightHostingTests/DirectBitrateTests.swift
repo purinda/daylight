@@ -566,6 +566,135 @@ final class DirectBitrateTests: XCTestCase {
         XCTAssertEqual(log.released(through: sequence &- UInt32(DirectSendLog.capacity)), 5_001)
     }
 
+    // MARK: Pictures without parity
+
+    /// Run in report steps until the parity ceiling lifts. Returns the seconds it held.
+    private static func hold(_ path: inout Simulation) -> Double {
+        let start = path.now
+        while path.controller.parityCeilingKbps != nil, path.now - start < 120 * second {
+            _ = path.run(seconds: 0.1)
+        }
+        return Double(path.now - start) / 1e9
+    }
+
+    func testALostPictureWithoutParityCutsUntilTheLargestFitsAndHoldsThere() {
+        var path = Simulation(start: 150_000, maximum: 150_000)
+        _ = path.run(seconds: 2)
+        XCTAssertEqual(path.controller.kbps, 150_000)
+        // VideoToolbox's 4K keyframe at 150 Mbps: 1,928,879 bytes, twice what the packetizer protects.
+        let keyframe = 1_928_879.0 / 150_000
+        XCTAssertEqual(path.controller.lostWithoutParity(bytesPerKbps: keyframe, limitBytes: 936_184, at: path.now),
+                       65_522)
+        XCTAssertEqual(path.controller.parityCeilingKbps, 65_522)
+        let held = path.run(seconds: 9.9)
+        XCTAssertEqual(Set(held), [65_522], "Growth waits for the hold")
+        _ = path.run(seconds: 0.1)
+        XCTAssertNil(path.controller.parityCeilingKbps, "Ten seconds without another such loss")
+        let regrown = path.run(seconds: 3)
+        XCTAssertGreaterThan(regrown.last ?? 0, 78_000, "Growth resumes at 8% a second")
+        XCTAssertTrue(zip(regrown.dropFirst(), regrown).allSatisfy { $0 >= $1 }, Self.describe(regrown))
+    }
+
+    func testEachLossSoonAfterAHoldEndsDoublesTheNextHoldUpToAMinute() {
+        var path = Simulation(start: 10_000, maximum: 10_000)
+        _ = path.run(seconds: 1)
+        var holds = [Double]()
+        for _ in 0..<5 {
+            XCTAssertEqual(path.controller.lostWithoutParity(bytesPerKbps: 10, limitBytes: 100_000, at: path.now),
+                           9_000)
+            holds.append(Self.hold(&path))
+            // The path regrows into pictures without parity and loses one a second later.
+            _ = path.run(seconds: 1)
+        }
+        XCTAssertEqual(holds, [10, 20, 40, 60, 60])
+        // A loss more than a minute after the hold ended starts again from ten seconds.
+        _ = path.run(seconds: 60)
+        _ = path.controller.lostWithoutParity(bytesPerKbps: 10, limitBytes: 100_000, at: path.now)
+        XCTAssertEqual(Self.hold(&path), 10)
+    }
+
+    func testALossDuringTheHoldLowersTheCeilingAndRestartsIt() {
+        var path = Simulation(start: 10_000, maximum: 10_000)
+        _ = path.run(seconds: 1)
+        XCTAssertEqual(path.controller.lostWithoutParity(bytesPerKbps: 10, limitBytes: 100_000, at: path.now), 9_000)
+        _ = path.run(seconds: 5)
+        // Pictures at the ceiling were a fifth larger than allowed for.
+        XCTAssertEqual(path.controller.lostWithoutParity(bytesPerKbps: 12, limitBytes: 100_000, at: path.now), 7_500)
+        XCTAssertEqual(path.controller.parityCeilingKbps, 7_500)
+        _ = path.run(seconds: 5)
+        // The same evidence again changes nothing but the hold's end.
+        XCTAssertNil(path.controller.lostWithoutParity(bytesPerKbps: 12, limitBytes: 100_000, at: path.now))
+        XCTAssertEqual(path.controller.kbps, 7_500)
+        XCTAssertEqual(Self.hold(&path), 10, "Held ten seconds from the newest loss, not doubled")
+    }
+
+    func testTheCutStopsAtTheFloorAndACeilingAboveTheRateOnlyStopsGrowth() {
+        var controller = DirectBitrateController(startKbps: 50_000, maximumKbps: 150_000, at: 0)
+        // Larger than the limit even at the floor.
+        XCTAssertEqual(controller.lostWithoutParity(bytesPerKbps: 1_000, limitBytes: 936_184, at: Self.second), 7_500)
+        XCTAssertEqual(controller.parityCeilingKbps, 7_500)
+
+        var path = Simulation(start: 8_000, maximum: 20_000)
+        _ = path.run(seconds: 1)
+        XCTAssertNil(path.controller.lostWithoutParity(bytesPerKbps: 10, limitBytes: 100_000, at: path.now))
+        XCTAssertEqual(path.controller.parityCeilingKbps, 9_000)
+        _ = path.run(seconds: 8.9)
+        XCTAssertEqual(path.controller.kbps, 9_000, "Grew to the ceiling and stopped")
+        _ = path.run(seconds: 2)
+        XCTAssertNil(path.controller.parityCeilingKbps)
+        XCTAssertGreaterThan(path.controller.kbps, 9_000)
+    }
+
+    func testOneLossNeverCutsTwiceWhicheverRuleHearsOfItFirst() {
+        // Two clean reports open the window. The loss in the next one also
+        // cost a picture without parity, whose keyframe request can arrive
+        // before or after that report.
+        func opened() -> (DirectBitrateController, Ledger) {
+            var controller = DirectBitrateController(startKbps: 10_000, maximumKbps: 10_000, at: 0)
+            var ledger = Ledger()
+            for _ in 0..<2 {
+                let (report, sent, time) = ledger.next()
+                _ = controller.receive(report, sent: sent, at: time)
+            }
+            return (controller, ledger)
+        }
+        // Alone, losing half the interval's datagrams cuts to 8,750.
+        var (lossOnly, ledger) = opened()
+        var (report, sent, time) = ledger.next(lost: 50)
+        XCTAssertEqual(lossOnly.receive(report, sent: sent, at: time), 8_750)
+
+        for fit in [7_000, 9_000] {
+            let bytesPerKbps = 0.9 * 100_000 / Double(fit)
+            // The request first: the parity rule cuts, and forgets the
+            // sample in progress with the loss it holds.
+            var (parityFirst, early) = opened()
+            _ = parityFirst.lostWithoutParity(bytesPerKbps: bytesPerKbps, limitBytes: 100_000,
+                                              at: early.time + 50 * Self.millisecond)
+            (report, sent, time) = early.next(lost: 50)
+            XCTAssertNil(parityFirst.receive(report, sent: sent, at: time), "fit \(fit)")
+            XCTAssertEqual(parityFirst.kbps, fit)
+            // The report first: the loss rules cut, then the parity rule only
+            // where it asks for less.
+            var (lossFirst, late) = opened()
+            (report, sent, time) = late.next(lost: 50)
+            _ = lossFirst.receive(report, sent: sent, at: time)
+            _ = lossFirst.lostWithoutParity(bytesPerKbps: bytesPerKbps, limitBytes: 100_000,
+                                            at: time + 50 * Self.millisecond)
+            XCTAssertEqual(lossFirst.kbps, min(8_750, fit))
+            XCTAssertEqual(lossFirst.parityCeilingKbps, fit)
+            // Neither order compounds the cuts, and clean reports cut no further.
+            for (var controller, var ledger) in [(parityFirst, early), (lossFirst, late)] {
+                XCTAssertGreaterThanOrEqual(controller.kbps, min(8_750, fit))
+                let rate = controller.kbps
+                for _ in 0..<4 {
+                    (report, sent, time) = ledger.next()
+                    _ = controller.receive(report, sent: sent, at: time)
+                }
+                XCTAssertEqual(controller.kbps, rate, "fit \(fit)")
+            }
+        }
+    }
+
     // MARK: Evidence for the next session
 
     func testACutThatPersistsWithMediaFlowingLowersTheNextStart() {

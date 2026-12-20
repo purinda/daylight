@@ -19,6 +19,24 @@ final class DirectVideoSenderTests: XCTestCase {
         XCTAssertThrowsError(try sender.packets(Data(), keyframe: true, ticks: 3000))
     }
 
+    func testPicturesKeepParityUpToTheProtectedSizeAndNoFurther() throws {
+        let sender = try DirectVideoSender(codec: .h264)
+        XCTAssertEqual(sender.protectedPictureBytes, 936_184)
+        XCTAssertEqual(try DirectVideoSender(codec: .hevc, stride: 528).protectedPictureBytes, 848 * 496 - 8)
+        let prefix = Data([0, 0, 0, 1, 0x67, 0, 0, 0, 1, 0x68, 0, 0, 0, 1, 0x65])
+        func packets(_ bytes: Int) throws -> [Data] {
+            try sender.packets(prefix + Data(repeating: 7, count: bytes - prefix.count), keyframe: true, ticks: 0)
+        }
+        let largest = try packets(sender.protectedPictureBytes)
+        // Four blocks of 212 data packets, each with 43 parity packets.
+        XCTAssertEqual(largest.count, 848 + 4 * 43)
+        XCTAssertTrue(largest.allSatisfy { $0.withUnsafeBytes(DirectVideoSender.hasParity) })
+        let larger = try packets(sender.protectedPictureBytes + 1)
+        XCTAssertEqual(larger.count, 849)
+        XCTAssertFalse(larger.contains { $0.withUnsafeBytes(DirectVideoSender.hasParity) })
+        XCTAssertFalse(Data(count: 31).withUnsafeBytes(DirectVideoSender.hasParity))
+    }
+
     func testStrideMustSuitTheParityEncoder() throws {
         for stride in [512, 527, 1136 + 8, 1440] {
             XCTAssertThrowsError(try DirectVideoSender(codec: .hevc, stride: stride), "stride \(stride)")

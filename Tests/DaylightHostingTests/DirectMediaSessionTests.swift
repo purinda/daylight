@@ -364,6 +364,67 @@ final class DirectMediaSessionTests: XCTestCase {
         session.assertNoFailures()
     }
 
+    // MARK: Pictures without parity
+
+    /// The user's highest bitrate at 4K, where busy pictures outgrow the
+    /// 848 data packets the packetizer gives parity.
+    private func busy4K(toClient path: DirectMediaTestLink.Path) throws -> DirectMediaTestSession {
+        let source = try DirectMediaNoiseSource(width: 3840, height: 2160)
+        let (host, client) = DirectMediaTestLink.pair(toClient: path)
+        return try DirectMediaTestSession(.test(width: 3840, height: 2160, start: 150_000),
+                                          desktop: HostDesktop { _, _, _, _ in source }, host: host,
+                                          client: client, decoder: DirectMediaTestDecoder(record: false))
+    }
+
+    func testACleanPathKeepsTheUsersBitrateThoughPicturesGoWithoutParity() async throws {
+        let session = try busy4K(toClient: DirectMediaTestLink.Path())
+        defer { session.stop() }
+        try await session.start()
+        try await eventually { session.decoder.accepted >= 30 }
+        try await Task.sleep(for: .seconds(1))
+        let sent = session.sender.statistics
+        print("Direct clean 4K at 150 Mbps (in memory, not a network): pictures=\(sent.pictures) " +
+              "withoutParity=\(sent.unprotectedPictures) keyframes=\(sent.keyframes) " +
+              "decoded=\(session.decoder.accepted)")
+        XCTAssertGreaterThan(sent.unprotectedPictures, 0, "The first keyframe alone outgrows parity")
+        XCTAssertEqual(sent.lostUnprotectedPictures, 0)
+        XCTAssertEqual(sent.parityCeilingKbps, 0)
+        XCTAssertEqual(sent.bitrateKbps, 150_000)
+        XCTAssertEqual(session.toClient.bitrates, [], "Nothing lost, so nothing to protect")
+        session.assertNoFailures()
+    }
+
+    func testLossOnPicturesWithoutParityLowersTheTargetUntilTheyKeepIt() async throws {
+        var path = DirectMediaTestLink.Path()
+        path.loss = 0.01
+        let session = try busy4K(toClient: path)
+        defer { session.stop() }
+        try await session.start()
+        // The first keyframe, about 1,700 packets without parity, is lost.
+        try await eventually(timeout: .seconds(5)) { session.decoder.accepted >= 60 }
+        try await Task.sleep(for: .seconds(1))
+        let settling = (sent: session.sender.statistics, decoded: session.decoder.accepted)
+        try await Task.sleep(for: .seconds(2))
+        let settled = (sent: session.sender.statistics, decoded: session.decoder.accepted)
+        let received = session.receiver.statistics
+        print("Direct 4K at 150 Mbps with 1% loss (in memory, not a network): targets=\(session.toClient.bitrates) " +
+              "ceiling=\(settled.sent.parityCeilingKbps) lostWithoutParity=\(settled.sent.lostUnprotectedPictures) " +
+              "withoutParity=\(settled.sent.unprotectedPictures) of \(settled.sent.pictures) " +
+              "keyframes=\(settled.sent.keyframes) requests=\(received.keyframeRequests) " +
+              "recovered=\(received.recoveredPackets) decodedInLast2s=\(settled.decoded - settling.decoded)")
+        XCTAssertGreaterThanOrEqual(settled.sent.lostUnprotectedPictures, 1)
+        XCTAssertGreaterThan(settled.sent.parityCeilingKbps, 0)
+        XCTAssertLessThanOrEqual(settled.sent.bitrateKbps, settled.sent.parityCeilingKbps)
+        XCTAssertGreaterThanOrEqual(settled.sent.bitrateKbps, 7_500, "Never below the floor")
+        XCTAssertEqual(settled.sent.unprotectedPictures, settling.sent.unprotectedPictures,
+                       "Once settled every picture keeps parity")
+        XCTAssertEqual(settled.sent.lostUnprotectedPictures, settling.sent.lostUnprotectedPictures)
+        XCTAssertGreaterThan(received.recoveredPackets, 0, "Parity rebuilds what the loss takes")
+        XCTAssertGreaterThanOrEqual(settled.decoded - settling.decoded, 100, "Pictures keep decoding")
+        XCTAssertEqual(session.decoder.refused, 0)
+        session.assertNoFailures()
+    }
+
     // MARK: Loopback QUIC
 
     func testLoopbackQUICCarriesFullBitrateH264At1440pAnd4K() async throws {

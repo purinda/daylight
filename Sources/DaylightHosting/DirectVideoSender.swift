@@ -5,6 +5,14 @@ import Foundation
 /// packet layout, frame numbering and parity, inside QUIC's encryption.
 final class DirectVideoSender {
     private static let rtpHeader = 16
+    /// As video.rs lays packets out: every packet starts with RTP, its
+    /// extension and the video header, and a picture's first data also
+    /// carries the frame header.
+    private static let packetHeader = 32
+    private static let frameHeader = 8
+    /// The packetizer gives a picture parity only when it fits in four
+    /// blocks of 212 data packets. A larger one goes out as data alone.
+    static let protectedDataPackets = 4 * 212
     let stride: Int
     private let packetizer: OpaquePointer
 
@@ -22,10 +30,24 @@ final class DirectVideoSender {
 
     deinit { dl_video_destroy(packetizer) }
 
+    /// The largest picture the packetizer gives parity. Any loss among the
+    /// packets of a larger one loses it.
+    var protectedPictureBytes: Int {
+        Self.protectedDataPackets * (stride - Self.packetHeader) - Self.frameHeader
+    }
+
     /// The packetizer's frame number. Every packet of a picture carries it.
     static func frame(of packet: UnsafeRawBufferPointer) -> UInt32? {
         guard packet.count >= 24 else { return nil }
         return UInt32(littleEndian: packet.loadUnaligned(fromByteOffset: 20, as: UInt32.self))
+    }
+
+    /// Whether a packet's block has parity, by the parity percentage in its
+    /// video header. All of a picture's blocks have it, or none has.
+    static func hasParity(_ packet: UnsafeRawBufferPointer) -> Bool {
+        guard packet.count >= packetHeader else { return false }
+        let info = UInt32(littleEndian: packet.loadUnaligned(fromByteOffset: 28, as: UInt32.self))
+        return (info >> 4) & 255 != 0
     }
 
     /// Hand each packet, in transmission order, to `emit` while borrowing it.
