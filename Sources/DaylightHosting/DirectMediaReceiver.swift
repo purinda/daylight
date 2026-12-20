@@ -26,6 +26,8 @@ final class DirectMediaReceiver: @unchecked Sendable {
         /// Opus packets accepted, parity excluded.
         var audioPackets = 0
         var concealedAudio = 0
+        /// Lost or late audio packets rebuilt from parity in their turn.
+        var recoveredAudio = 0
         /// Packets of concealment added to grow the audio buffer.
         var stretchedAudio = 0
         var lateAudio = 0
@@ -274,6 +276,7 @@ final class DirectMediaReceiver: @unchecked Sendable {
         counters.withLock {
             $0.audioPackets = statistics.packets
             $0.concealedAudio = statistics.concealed
+            $0.recoveredAudio = statistics.recovered
             $0.stretchedAudio = statistics.stretched
             $0.lateAudio = statistics.late
             $0.droppedAudio = statistics.dropped

@@ -217,6 +217,12 @@ final class DirectAudioTests: XCTestCase {
         struct Result {
             var statistics = DirectAudioReceiver.Statistics()
             var lostData = 0
+            /// The send order of every packet the path lost, parity included.
+            var lost = [Int]()
+            /// The Opus packet of each data packet sent, by sequence number.
+            var sent = [Data]()
+            /// What the receiver handed the output, in order.
+            var outputs = [DirectAudioReceiver.Output]()
             /// When reads ran short after playback first began, in milliseconds.
             var shortReads = [Double]()
             var maximumQueued = 0
@@ -235,8 +241,13 @@ final class DirectAudioTests: XCTestCase {
                 let sent = Double(index) * Double(DirectAudioPacket.duration) / hostRate
                 for packet in try sender.next(from: tones) {
                     defer { order += 1 }
+                    if packet[1] == DirectAudioPacket.dataType {
+                        result.sent.append(try XCTUnwrap(
+                            DirectAudioPacket.opus(fromPayload: packet.dropFirst(DirectAudioPacket.rtpHeader))))
+                    }
                     guard !lose(order, sent) else {
                         if packet[1] == DirectAudioPacket.dataType { result.lostData += 1 }
+                        result.lost.append(order)
                         continue
                     }
                     arrivals.append((sent + delay(order, sent), order, packet))
@@ -246,12 +257,13 @@ final class DirectAudioTests: XCTestCase {
 
             let receiver = DirectAudioReceiver()
             let playback = try XCTUnwrap(DirectAudioPlayback())
+            let output = RecordingOutput(playback)
             var pcm = [Int16](repeating: 0, count: max(quantum, resize?.quantum ?? 0) * 2)
             var started = false
             let end = (arrivals.last?.time ?? 0) + tail
             var next = 0, tick = 0.0, read = firstRead
             func service(_ now: Double) {
-                receiver.play(to: playback, at: UInt64(now * 1_000_000))
+                receiver.play(to: output, at: UInt64(now * 1_000_000))
                 result.maximumQueued = max(result.maximumQueued, playback.queuedFrames)
             }
             while true {
@@ -280,8 +292,32 @@ final class DirectAudioTests: XCTestCase {
                 }
             }
             result.statistics = receiver.statistics
+            result.outputs = output.outputs
             return result
         }
+    }
+
+    /// Hands what the receiver plays to a playback queue and records it.
+    private final class RecordingOutput: DirectAudioOutput {
+        let playback: DirectAudioPlayback
+        private(set) var outputs = [DirectAudioReceiver.Output]()
+
+        init(_ playback: DirectAudioPlayback) { self.playback = playback }
+
+        var queuedFrames: Int { playback.queuedFrames }
+        var quantumFrames: Int { playback.quantumFrames }
+
+        func play(_ opus: Data) {
+            outputs.append(.opus(opus))
+            playback.play(opus)
+        }
+
+        func conceal() {
+            outputs.append(.conceal)
+            playback.conceal()
+        }
+
+        func stop() {}
     }
 
     private func assertTones(_ samples: [Int16], file: StaticString = #filePath, line: UInt = #line) {
@@ -343,18 +379,76 @@ final class DirectAudioTests: XCTestCase {
         assertTones(result.recent)
     }
 
-    func testLostPacketsAreConcealedInTurn() throws {
+    func testLostPacketsAreRebuiltOrConcealedInTurn() throws {
         var random = SplitMix(seed: 11)
         let losses = (0..<1500).map { _ in random.next() < 0.03 }
         // Losses stay clear of the first and last 100 ms.
         let result = try Simulation(lose: { order, sent in losses[order] && (100..<4900).contains(sent) }).run()
         XCTAssertGreaterThan(result.lostData, 10)
-        XCTAssertEqual(result.statistics.concealed, result.lostData)
+        // Data packet 4j + k is the 6j + k-th sent, and parity i of block j
+        // the 6j + 4 + i-th. Parity can rebuild a block that kept four of six.
+        let lostInBlock = Dictionary(grouping: result.lost, by: { $0 / 6 }).mapValues(\.count)
+        let rebuildable = result.lost.filter { $0 % 6 < 4 && lostInBlock[$0 / 6]! <= 2 }
+        // Parity arrives with a block's last data packet, at most 10 ms
+        // after any but its first, which a late packet always has.
+        let assured = rebuildable.filter { $0 % 6 > 0 }
+        XCTAssertGreaterThan(assured.count, 5)
+        XCTAssertGreaterThanOrEqual(result.statistics.recovered, assured.count)
+        XCTAssertLessThanOrEqual(result.statistics.recovered, rebuildable.count)
+        XCTAssertEqual(result.statistics.recovered + result.statistics.concealed, result.lostData)
         XCTAssertEqual(result.statistics.late, 0)
         // A gap still to be concealed counts as buffered, so loss never steers.
         XCTAssertEqual(result.statistics.stretched, 0)
         XCTAssertEqual(result.statistics.dropped, 0)
         XCTAssertEqual(result.shortReads, [])
+        assertTones(result.recent)
+    }
+
+    func testLostPacketsAreRebuiltFromParityInTheirTurn() throws {
+        // Data packet 4j + k is the 6j + k-th sent, and parity i of block j
+        // the 6j + 4 + i-th.
+        func order(_ block: Int, _ packet: Int) -> Int { 6 * block + packet }
+        // One data packet in each of 40 blocks, ten at each position, so
+        // parity arrives 15, 10, 5 or 0 ms after the packet would have, at
+        // varied points in the output's cycle.
+        var lost = Set<Int>((0..<40).map { (n: Int) -> Int in order(20 + 5 * n, n % 4) })
+        // Parity cannot rebuild two data packets and a parity packet, or a
+        // data packet and both parity packets.
+        for block in [230, 235] { lost.formUnion([order(block, 1), order(block, 2), order(block, 4)]) }
+        for block in [240, 245] { lost.formUnion([order(block, 3), order(block, 4), order(block, 5)]) }
+        let threeLost: [Int] = [230, 235].flatMap { (block: Int) -> [Int] in [4 * block + 1, 4 * block + 2] }
+        let parityLost: [Int] = [240, 245].map { (block: Int) -> Int in 4 * block + 3 }
+        let unrecoverable = Set<Int>(threeLost + parityLost)
+        // The blocks whose first packet was lost: every fourth of the 40.
+        let first = Set<Int>((0..<10).map { (n: Int) -> Int in 4 * (20 + 20 * n) })
+        let result = try Simulation(seconds: 6, lose: { order, _ in lost.contains(order) }).run()
+        XCTAssertEqual(result.lostData, 46)
+        XCTAssertEqual(result.statistics.dropped, 0)
+        XCTAssertEqual(result.statistics.stretched, 0)
+        XCTAssertEqual(result.statistics.late, 0)
+        XCTAssertEqual(result.statistics.fills, 1)
+        XCTAssertEqual(result.shortReads, [])
+        // Nothing was skipped or added, so the output's nth packet is the nth
+        // sent. Rebuilt packets are identical to those lost.
+        XCTAssertGreaterThan(result.outputs.count, 4 * 245 + 4)
+        var recovered = 0
+        for (sequence, output) in result.outputs.enumerated() {
+            let original = DirectAudioReceiver.Output.opus(result.sent[sequence])
+            if unrecoverable.contains(sequence) {
+                XCTAssertEqual(output, .conceal, "packet \(sequence)")
+            } else if first.contains(sequence) {
+                // A block's first packet has parity 15 ms later, which a late
+                // packet has only when the output holds enough at the time.
+                XCTAssertTrue(output == original || output == .conceal, "packet \(sequence)")
+                if output == original { recovered += 1 }
+            } else {
+                XCTAssertEqual(output, original, "packet \(sequence)")
+                if lost.contains(order(sequence / 4, sequence % 4)) { recovered += 1 }
+            }
+        }
+        XCTAssertGreaterThanOrEqual(recovered, 30)
+        XCTAssertEqual(result.statistics.recovered, recovered)
+        XCTAssertEqual(result.statistics.concealed, 46 - recovered)
         assertTones(result.recent)
     }
 
@@ -498,15 +592,17 @@ final class DirectAudioTests: XCTestCase {
         let device = try XCTUnwrap(opened.withLock { $0 })
         let counts = device.counts, received = session.receiver.statistics
         print("Direct audio session played=\(counts.played) concealed=\(counts.concealed) " +
+              "recovered=\(received.recoveredAudio) " +
               "stretched=\(received.stretchedAudio) reads=\(counts.reads) shortReads=\(counts.shortReads) " +
               "late=\(received.lateAudio) " +
               "dropped=\(received.droppedAudio) fills=\(received.audioFills) " +
               "pathDropped=\(host.counters.dropped)")
         XCTAssertGreaterThan(received.audioPackets, 300)
-        // Every packet accepted was played, skipped or still held at the end.
-        XCTAssertTrue((0...16).contains(received.audioPackets - counts.played - received.droppedAudio),
-                      "\(received)")
-        XCTAssertGreaterThan(received.concealedAudio, 0, "Two percent of packets were lost")
+        // Every packet accepted or rebuilt was played, skipped or still held at the end.
+        XCTAssertTrue((0...16).contains(received.audioPackets + received.recoveredAudio - counts.played
+                                            - received.droppedAudio), "\(received)")
+        XCTAssertGreaterThan(received.concealedAudio + received.recoveredAudio, 0,
+                             "Two percent of packets were lost")
         XCTAssertEqual(counts.concealed, received.concealedAudio + received.stretchedAudio)
         XCTAssertEqual(received.audioFills, 1)
         XCTAssertEqual(counts.shortReads, 0)

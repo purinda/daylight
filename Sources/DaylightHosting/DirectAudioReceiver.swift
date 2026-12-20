@@ -1,3 +1,4 @@
+import CDaylightHost
 import Foundation
 
 /// Turns one direct desktop's audio packets into a steady stream for an
@@ -6,7 +7,9 @@ import Foundation
 /// Packets go back in order into the output's queue, which is kept below
 /// the level where the playback queue would discard audio. The rest wait
 /// here. A missing packet is awaited until it is evidently late and the
-/// output could otherwise run short, then concealed. Twice a second the
+/// output could otherwise run short. It is then rebuilt from its block's
+/// parity if four of the block's six packets have arrived, and concealed
+/// otherwise. Twice a second the
 /// least audio buffered over the last interval steers the delay: too little
 /// adds a packet of concealment, too much skips a packet. Jitter therefore
 /// grows the buffer, and drift between the host's and the output's clocks
@@ -29,6 +32,8 @@ final class DirectAudioReceiver {
         var parity = 0
         /// Packets concealed because they were lost or too late.
         var concealed = 0
+        /// Packets rebuilt from parity because they were lost or too late.
+        var recovered = 0
         /// Packets of concealment added to grow the buffer.
         var stretched = 0
         /// Packets that arrived after their turn or more than once.
@@ -100,6 +105,9 @@ final class DirectAudioReceiver {
     private var interval: (start: UInt64, least: Int)?
     /// Whether to add a packet of concealment once the output has room.
     private var stretch = false
+    /// The padded payloads of each parity block not yet played through,
+    /// four data then two parity, by the block's first sequence number.
+    private var blocks = [UInt16: [Data?]]()
 
     /// Accept the payload of one audio datagram.
     func receive(_ packet: Data, at now: UInt64) throws {
@@ -111,12 +119,16 @@ final class DirectAudioReceiver {
             let payload = packet.dropFirst(DirectAudioPacket.rtpHeader)
             guard packet.count == DirectAudioPacket.dataLength,
                   DirectAudioPacket.opus(fromPayload: payload) != nil else { throw Failure.malformed }
-            store(Data(payload), sequence: Self.big16(packet, 2))
+            let sequence = Self.big16(packet, 2)
+            store(Data(payload), sequence: sequence)
+            remember(Data(payload), shard: Int(sequence % 4), block: sequence & ~3)
         case DirectAudioPacket.parityType:
             guard packet.count == DirectAudioPacket.parityLength, packet[packet.startIndex + 12] < 2,
                   packet[packet.startIndex + 13] == DirectAudioPacket.dataType,
                   Self.big16(packet, 14) % 4 == 0 else { throw Failure.malformed }
             statistics.parity += 1
+            remember(Data(packet.dropFirst(DirectAudioPacket.rtpHeader + DirectAudioPacket.fecHeader)),
+                     shard: 4 + Int(packet[packet.startIndex + 12]), block: Self.big16(packet, 14))
         default:
             throw Failure.malformed
         }
@@ -157,16 +169,23 @@ final class DirectAudioReceiver {
                 advance()
             } else {
                 guard queued < levels.low, isLate(at: now) else { break release }
-                guard concealedInRow < Self.concealLimit else {
-                    // A stall rather than a loss. Let the output drain.
-                    filling = true
-                    interval = nil
-                    break release
+                if let opus = rebuild() {
+                    output.append(.opus(opus))
+                    statistics.recovered += 1
+                    concealedInRow = 0
+                    advance()
+                } else {
+                    guard concealedInRow < Self.concealLimit else {
+                        // A stall rather than a loss. Let the output drain.
+                        filling = true
+                        interval = nil
+                        break release
+                    }
+                    output.append(.conceal)
+                    statistics.concealed += 1
+                    concealedInRow += 1
+                    advance()
                 }
-                output.append(.conceal)
-                statistics.concealed += 1
-                concealedInRow += 1
-                advance()
             }
             queued += DirectAudioPacket.frames
         }
@@ -188,6 +207,7 @@ final class DirectAudioReceiver {
         if ahead >= Self.window {
             // Playback fell far behind the stream. Start again from here.
             held.removeAll()
+            blocks.removeAll()
             next = sequence
             filling = true
             interval = nil
@@ -262,8 +282,38 @@ final class DirectAudioReceiver {
         return DirectAudioPacket.opus(fromPayload: payload)
     }
 
+    /// Keep a packet of a parity block that is still to be played through,
+    /// late packets included, so that a missing one can be rebuilt.
+    private func remember(_ payload: Data, shard: Int, block: UInt16) {
+        guard next != nil, offset(block &+ 3) >= 0, offset(block) < Self.window else { return }
+        blocks[block, default: Array(repeating: nil, count: 6)][shard] = payload
+    }
+
+    /// The next packet rebuilt from its block, once four of the block's six
+    /// packets have arrived. The block keeps every data packet rebuilt.
+    private func rebuild() -> Data? {
+        guard let next, var shards = blocks[next & ~3] else { return nil }
+        let index = Int(next % 4), stride = DirectAudioPacket.stride
+        if shards[index] == nil {
+            guard shards.filter({ $0 != nil }).count >= 4 else { return nil }
+            var block = [UInt8](repeating: 0, count: shards.count * stride)
+            for (shard, payload) in shards.enumerated() {
+                if let payload { block.replaceSubrange(shard * stride..<(shard + 1) * stride, with: payload) }
+            }
+            let missing = shards.map { $0 == nil ? UInt8(1) : 0 }
+            guard dl_audio_fec_reconstruct(&block, block.count, missing, missing.count) else { return nil }
+            for shard in 0..<4 where shards[shard] == nil {
+                shards[shard] = Data(block[shard * stride..<(shard + 1) * stride])
+            }
+            blocks[next & ~3] = shards
+        }
+        return shards[index].flatMap(DirectAudioPacket.opus(fromPayload:))
+    }
+
     private func advance() {
         next = next.map { $0 &+ 1 }
+        // A block played through can no longer help.
+        if let next, next % 4 == 0 { blocks[next &- 4] = nil }
     }
 
     private static func big16(_ data: Data, _ offset: Int) -> UInt16 {
