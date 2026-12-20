@@ -404,16 +404,16 @@ final class SessionModel: ObservableObject {
     private func explainInternetFailure(_ error: Error, offer: InternetOffer) {
         let name = offer.computer.name
         let title = "Couldn’t connect to \(name)"
-        let hosting = "Check that Daylight is hosting on \(name), then check the network and allowed IP address."
+        let hosting = DirectDesktopEnding.hostStopped.explanation(on: name)
         switch error {
         case DirectDesktopFailure.unreachable where reachableOverInternet(offer.computer):
-            let prompt = Failure(title: title, message: "Check that \(name) is still hosting. If the problem continues, try another network.",
+            let prompt = Failure(title: title, message: DirectDesktopEnding.lost.explanation(on: name),
                                  offer: .retryOverInternet)
             internetOffer = InternetOffer(prompt: prompt.id, computer: offer.computer, mode: offer.mode,
                                           preferHEVC: offer.preferHEVC)
             failure = prompt
         case DirectDesktopFailure.denied:
-            failure = Failure(title: title, message: "Check Paired Devices and the allowed IP address on \(name).")
+            failure = Failure(title: title, message: DirectDesktopEnding.revoked.explanation(on: name))
         case DirectDesktopFailure.busy:
             failure = Failure(title: title, message: "Another device is connected. Wait for it to disconnect and try again.")
         case DirectDesktopFailure.unsupported:

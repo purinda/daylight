@@ -73,13 +73,13 @@ extension DirectDesktopRequest {
 }
 
 extension DirectDesktopEnding {
-    /// Shown under "Stream ended". No ending offers to retry by itself: the
-    /// user chooses Connect again, which tries the local network first.
+    /// The same recovery advice applies before and after playback starts.
+    /// The LAN address filter never applies to a direct connection.
     func explanation(on name: String) -> String {
         switch self {
         case .endedByHost: "\(name) ended the session. Choose Connect to open Desktop again."
-        case .revoked: "Check Paired Devices and the allowed IP address on \(name)."
-        case .hostStopped: "Check that Daylight is hosting on \(name), then check the network and allowed IP address."
+        case .revoked: "On \(name), open Paired Devices and check Allow Connections for this Mac."
+        case .hostStopped: "Check that \(name) is hosting and both Macs are online on the same account."
         case .mediaFailed, .lost: "Check that \(name) is still hosting. If the problem continues, try another network."
         }
     }

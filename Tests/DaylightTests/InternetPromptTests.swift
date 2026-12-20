@@ -214,7 +214,7 @@ private final class SSHClipboard: ClipboardLink {
 
 @MainActor
 final class InternetPromptTests: XCTestCase {
-    private let hosting = "Check that Daylight is hosting on Harbor, then check the network and allowed IP address."
+    private let hosting = "Check that Harbor is hosting and both Macs are online on the same account."
     private let unsteady = "Check that Harbor is still hosting. If the problem continues, try another network."
 
     private func harbor() throws -> SavedComputer {
@@ -609,7 +609,7 @@ final class InternetPromptTests: XCTestCase {
         let route = AccountRoute(listing: computer.id)
         let session = makeSession(route: route)
         let refusals: [(any Error, String)] = [
-            (DirectDesktopFailure.denied, "Check Paired Devices and the allowed IP address on Harbor."),
+            (DirectDesktopFailure.denied, "On Harbor, open Paired Devices and check Allow Connections for this Mac."),
             (DirectDesktopFailure.busy, "Another device is connected. Wait for it to disconnect and try again."),
             (DirectDesktopFailure.unsupported, "Choose a supported stream size, frame rate and bitrate."),
             (DirectDesktopFailure.incompatible, "Update Daylight on both Macs and try again."),
@@ -695,7 +695,7 @@ final class InternetPromptTests: XCTestCase {
         let session = makeSession(route: route)
         let endings: [(DirectDesktopEnding, String)] = [
             (.endedByHost, "Harbor ended the session. Choose Connect to open Desktop again."),
-            (.revoked, "Check Paired Devices and the allowed IP address on Harbor."),
+            (.revoked, "On Harbor, open Paired Devices and check Allow Connections for this Mac."),
             (.hostStopped, hosting),
             (.mediaFailed, unsteady),
             (.lost, unsteady)
