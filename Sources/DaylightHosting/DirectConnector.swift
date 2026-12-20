@@ -69,31 +69,82 @@ final class DirectConnector: Sendable {
     /// Returns once the host has committed to a configuration. Nothing plays
     /// until the caller plays the returned session.
     func open(_ host: UUID, request: DirectLaunchRequest) async throws -> DirectClientSession {
-        let delivered = OSAllocatedUnfairLock<UUID?>(initialState: nil)
+        // The link can end before the relay answers, so the request is
+        // withdrawn by whichever of the two comes second.
+        let receipt = WakeReceipt()
         let session: DirectSession
         do {
             session = try await link(host) { [relay] identity in
                 let wake = try DirectWakeRequest.make(by: identity, for: host)
+                let id: UUID
                 do {
-                    let id = try await relay.deliver(wake, to: host)
-                    delivered.withLock { $0 = id }
+                    id = try await relay.deliver(wake, to: host)
                 } catch {
                     try Task.checkCancellation()
                     throw Undelivered()
                 }
+                if receipt.arrive(id) {
+                    Self.withdraw(id, from: host, over: relay)
+                    throw CancellationError()
+                }
             }
         } catch {
-            if let id = delivered.withLock({ $0 }) {
-                // Outlives a cancelled caller. A host that collects the request
-                // anyway meets no one and gives up when its attempt times out.
-                Task { [relay] in await relay.withdraw(id, from: host) }
-            }
+            if let id = receipt.abandon() { Self.withdraw(id, from: host, over: relay) }
             throw Self.failure(for: error)
         }
         do {
             return try await DirectClientSession.launch(request, over: session, media: media)
         } catch {
             throw Self.failure(for: error)
+        }
+    }
+
+    /// Outlives a cancelled caller. A host that collects the request anyway
+    /// meets no one and gives up when its attempt times out.
+    private static func withdraw(_ id: UUID, from host: UUID, over relay: any DirectWakeRelay) {
+        Task { await relay.withdraw(id, from: host) }
+    }
+
+    /// What became of one wake request, so that it is withdrawn exactly once
+    /// if its attempt fails, whether the relay answers before or after that.
+    final class WakeReceipt: Sendable {
+        private enum State {
+            case pending, received(UUID), abandoned, withdrawn
+        }
+        private let state = OSAllocatedUnfairLock(initialState: State.pending)
+
+        /// The relay took the request. True if its attempt already failed, so
+        /// the caller must withdraw it now.
+        func arrive(_ id: UUID) -> Bool {
+            state.withLock { state in
+                switch state {
+                case .pending:
+                    state = .received(id)
+                    return false
+                case .abandoned:
+                    state = .withdrawn
+                    return true
+                case .received, .withdrawn:
+                    return false
+                }
+            }
+        }
+
+        /// The attempt failed. Returns the request to withdraw now, if the
+        /// relay already answered.
+        func abandon() -> UUID? {
+            state.withLock { state in
+                switch state {
+                case .pending:
+                    state = .abandoned
+                    return nil
+                case .received(let id):
+                    state = .withdrawn
+                    return id
+                case .abandoned, .withdrawn:
+                    return nil
+                }
+            }
         }
     }
 

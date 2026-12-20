@@ -29,9 +29,10 @@ final class DirectSession: Sendable {
     /// relayed through the account directory.
     typealias Wake = @Sendable (DirectPeerIdentity) async throws -> Void
 
-    /// The wake is part of the attempt: revoking the lease, as forgetting the
-    /// host or starting a newer attempt does, cancels it, and the attempt's
-    /// one deadline bounds it.
+    /// The wake is part of the attempt. The attempt's one deadline, revoking
+    /// its lease, as forgetting the host or starting a newer attempt does, and
+    /// cancelling the caller each end it at once, even while a wake ignores
+    /// cancellation. A wake that answers after that goes no further.
     static func connect(to id: UUID, using client: SunshineSessionClient, coordinator: DirectEndpoint,
                         timeout: Duration = .seconds(12),
                         wake: @escaping Wake = { _ in }) async throws -> DirectSession {
@@ -69,36 +70,27 @@ final class DirectSession: Sendable {
                                                   identity: credentials.identity(), expectedPeerSHA256: match.peer.fingerprint,
                                                   timeout: min(.seconds(6), remaining))
         }
-        // A wake has no timeout of its own, so the deadline cancels the attempt
-        // wherever it waits, as revoking the lease does.
-        let expired = OSAllocatedUnfairLock(initialState: false)
+        // Nothing here waits for the attempt to stop: a wake may ignore
+        // cancellation, and whatever it delivered is for its caller to undo.
+        let outcome = Outcome(of: attempt)
         let expiry = Task {
             try await Task.sleep(until: deadline, clock: .continuous)
-            expired.withLock { $0 = true }
-            attempt.cancel()
+            outcome.end(DirectError.timedOut)
         }
         defer { expiry.cancel() }
-        // A lease already revoked cancels the attempt at once. Every ending
-        // waits for the attempt, so whatever its wake delivered is known by
-        // the time this throws.
-        try? lease.onRevoke { attempt.cancel() }
+        // A lease already revoked ends the attempt at once.
+        try? lease.onRevoke { outcome.end(CancellationError()) }
         do {
             let transport = try await withTaskCancellationHandler {
-                try await attempt.value
+                try await outcome.transport()
             } onCancel: {
-                attempt.cancel()
+                outcome.end(CancellationError())
             }
             let session = try attach(lease, transport)
             try Task.checkCancellation()
             return session
         } catch {
-            let revoked = lease.isRevoked
             lease.revoke()
-            // Only the deadline turns a cancelled attempt into a timeout. A
-            // revoked lease or a cancelled caller leaves it a cancellation.
-            if error is CancellationError, !revoked, !Task.isCancelled, expired.withLock({ $0 }) {
-                throw DirectError.timedOut
-            }
             throw error
         }
     }
@@ -114,4 +106,55 @@ final class DirectSession: Sendable {
 
     func stop() { lease.revoke() }
     deinit { stop() }
+}
+
+/// Decides an attempt by whichever comes first: the attempt's own result or
+/// an ending, such as its deadline. An ending cancels the attempt before it
+/// is reported, so an attempt still running, for example on a wake that
+/// ignores cancellation, finds itself cancelled wherever it goes next. A
+/// transport the attempt opens after its ending is stopped.
+private final class Outcome: Sendable {
+    private struct State {
+        var result: Result<DirectTransport, Error>?
+        var waiting: CheckedContinuation<DirectTransport, Error>?
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let attempt: Task<DirectTransport, Error>
+
+    init(of attempt: Task<DirectTransport, Error>) {
+        self.attempt = attempt
+        Task { [self] in
+            let result = await attempt.result
+            if !decide(result), case .success(let transport) = result { transport.stop() }
+        }
+    }
+
+    /// Call once.
+    func transport() async throws -> DirectTransport {
+        try await withCheckedThrowingContinuation { continuation in
+            let result: Result<DirectTransport, Error>? = state.withLock { state in
+                if state.result == nil { state.waiting = continuation }
+                return state.result
+            }
+            if let result { continuation.resume(with: result) }
+        }
+    }
+
+    func end(_ error: Error) {
+        attempt.cancel()
+        decide(.failure(error))
+    }
+
+    /// False if the attempt was already decided.
+    @discardableResult
+    private func decide(_ result: Result<DirectTransport, Error>) -> Bool {
+        let (first, waiting): (Bool, CheckedContinuation<DirectTransport, Error>?) = state.withLock { state in
+            guard state.result == nil else { return (false, nil) }
+            state.result = result
+            defer { state.waiting = nil }
+            return (true, state.waiting)
+        }
+        waiting?.resume(with: result)
+        return first
+    }
 }
