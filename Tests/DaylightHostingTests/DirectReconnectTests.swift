@@ -617,7 +617,8 @@ private final class HeldStopMediaFactory: Sendable {
 
 /// Records each desktop the runtime grants. The runtime grants one only once
 /// the host core has accepted the launch, so this also records host core
-/// launches. Each desktop opens its own input device once capture runs.
+/// launches. Each desktop opens its own input device only once its media
+/// start returns.
 private final class GrantedDesktops: Sendable {
     private struct State {
         var granted: [HostAccess] = []
