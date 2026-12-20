@@ -1,6 +1,6 @@
 use daylight_host::video::{
     EncodeShards, Packetizer, VideoError, dl_video_create, dl_video_create_fec,
-    dl_video_create_fec_for_format, dl_video_destroy, dl_video_packetize,
+    dl_video_create_fec_for_format, dl_video_destroy, dl_video_packetize, dl_video_valid_prefix,
 };
 use std::{ffi::c_void, ptr, slice};
 
@@ -8,6 +8,24 @@ const IDR: &[u8] = &[
     0, 0, 0, 1, 0x67, 0x64, 0, 0, 1, 0x68, 0x45, 0, 0, 0, 1, 0x65, 0x42,
 ];
 const P_FRAME: &[u8] = &[0, 0, 1, 0x41, 0x22];
+
+#[test]
+fn direct_prefix_requires_the_negotiated_format_and_frame_type() {
+    // SAFETY: The slices remain valid throughout. Null is rejected before reading.
+    unsafe {
+        assert!(dl_video_valid_prefix(IDR.as_ptr(), IDR.len(), true, 0));
+        assert!(dl_video_valid_prefix(
+            P_FRAME.as_ptr(),
+            P_FRAME.len(),
+            false,
+            0
+        ));
+        assert!(!dl_video_valid_prefix(IDR.as_ptr(), IDR.len(), false, 0));
+        assert!(!dl_video_valid_prefix(IDR.as_ptr(), IDR.len(), true, 1));
+        assert!(!dl_video_valid_prefix(IDR.as_ptr(), IDR.len(), true, 2));
+        assert!(!dl_video_valid_prefix(ptr::null(), 0, true, 0));
+    }
+}
 
 #[test]
 fn short_idr_and_predictive_frame_have_exact_lengths_and_flags() {

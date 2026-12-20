@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import secrets
 import select
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,10 +19,16 @@ os.chdir(root)
 env = os.environ.copy()
 env.setdefault("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer")
 env.pop("DAYLIGHT_ADMIN_TOKEN", None)
-cargo = subprocess.check_output(["rustup", "which", "cargo"], text=True).strip()
-env["PATH"] = str(Path(cargo).parent) + os.pathsep + env["PATH"]
-subprocess.run(["cargo", "build", "--locked"], cwd=server, env=env, check=True)
-binary = server / "target/debug/daylight-cordinator"
+if os.uname().machine != "arm64" or sys.platform != "darwin":
+    sys.exit("The embedded host integration tests require an Apple silicon Mac.")
+if not shutil.which("cargo"):
+    cargo = subprocess.check_output(["rustup", "which", "cargo"], text=True).strip()
+    env["PATH"] = str(Path(cargo).parent) + os.pathsep + env["PATH"]
+subprocess.run(["./Scripts/prepare-dependencies.sh"], env=env, check=True)
+build = subprocess.check_output(["cargo", "build", "--locked", "--message-format=json-render-diagnostics"],
+                                cwd=server, env=env, text=True)
+binary = next(item["executable"] for item in map(json.loads, build.splitlines())
+              if item.get("executable") and item["target"]["name"] == "daylight-cordinator")
 with tempfile.TemporaryDirectory(prefix="daylight-tests-") as directory:
     credentials = Path(directory) / "devices.json"
     accounts = []
@@ -47,7 +54,7 @@ with tempfile.TemporaryDirectory(prefix="daylight-tests-") as directory:
             env["DAYLIGHT_TEST_UDP_PORT"] = port.group(1)
             subprocess.run(["swift", "test", "--scratch-path", ".build/daylight-host-swift",
                             "-Xswiftc", "-DDAYLIGHT_COORDINATOR_TESTS", "--filter",
-                            "Direct(Rendezvous|Session|Transport|PeerIdentity)Tests|Account(Discovery|HostList|Presence)Tests"],
+                            "Direct(Rendezvous|Session|Transport|PeerIdentity|Recovery|Video[A-Za-z]+)Tests|Account(Discovery|HostList|Presence)Tests"],
                            env=env, check=True)
         finally:
             process.terminate()

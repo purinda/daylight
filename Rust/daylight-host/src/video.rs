@@ -303,6 +303,34 @@ fn valid_prefix(first: &[u8], keyframe: bool, format: VideoFormat) -> bool {
     }
 }
 
+/// Validate a reassembled first shard against the negotiated codec using
+/// the same access-unit rules as the host packetizer.
+///
+/// # Safety
+/// The caller lends the prefix bytes unchanged for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dl_video_valid_prefix(
+    prefix: *const u8,
+    length: usize,
+    keyframe: bool,
+    bitstream_format: u32,
+) -> bool {
+    let format = match bitstream_format {
+        0 => VideoFormat::H264,
+        1 => VideoFormat::Hevc,
+        _ => return false,
+    };
+    if prefix.is_null() || length == 0 || length > MAX_UDP {
+        return false;
+    }
+    // SAFETY: The caller supplies a readable slice for this synchronous check.
+    valid_prefix(
+        unsafe { slice::from_raw_parts(prefix, length) },
+        keyframe,
+        format,
+    )
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn dl_video_create(packet_size: u32) -> *mut Packetizer {
     match Packetizer::new(packet_size) {

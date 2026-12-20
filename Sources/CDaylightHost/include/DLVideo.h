@@ -20,6 +20,9 @@ DLVideo *dl_video_create_fec_for_format(uint32_t packet_size, uint32_t bitstream
                                        DLVideoFEC encode);
 void dl_video_destroy(DLVideo *video);
 
+// Check the first shard's Annex B prefix against the negotiated format.
+bool dl_video_valid_prefix(const uint8_t *prefix, size_t length, bool keyframe, uint32_t bitstream_format);
+
 // Pass this callback to dl_video_create_fec. Stride includes the 16-byte
 // RTP header. Each data shard must be zero-padded to the complete stride.
 bool dl_fec_encode(uint8_t *shards, size_t length, uint32_t data_count,
