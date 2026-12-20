@@ -57,7 +57,7 @@ package struct HostPanel: View {
             .scrollBounceBehavior(.basedOnSize)
             VStack(spacing: 16) {
                 Divider()
-                if model.hosting { sessionButtons } else { setupButtons }
+                if model.hosting { sessionButtons } else { setupButtons(compact: compact) }
             }
             .padding(.horizontal, 32)
             .padding(.bottom, compact ? 20 : 32)
@@ -200,14 +200,18 @@ package struct HostPanel: View {
         return "\(who) can connect without another approval while hosting is on."
     }
 
-    private var setupButtons: some View {
-        HStack {
-            if model.starting {
+    @ViewBuilder private func setupButtons(compact: Bool) -> some View {
+        if model.starting {
+            HStack {
                 ProgressView().controlSize(.small)
                 Text("Starting hosting…")
                 Spacer()
                 Button("Cancel", action: model.stop).controlSize(.large)
-            } else {
+            }
+        } else {
+            let stacked = compact && model.canStartWithoutControl
+            let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout())
+            layout {
                 if let issue = model.issue {
                     Label(issue, systemImage: "exclamationmark.circle")
                         .foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
@@ -216,16 +220,24 @@ package struct HostPanel: View {
                         .foregroundStyle(!model.address.isEmpty && !model.canStart ? Color.red : Color.hostDetail)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer()
-                if model.permission != nil {
-                    Button("Open System Settings…", action: model.openSettings)
-                        .buttonStyle(.borderedProminent).controlSize(.large)
-                } else {
-                    Button("Start Hosting", action: model.start)
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
-                        .disabled(!model.canStart)
+                if !stacked { Spacer() }
+                HStack {
+                    if stacked { Spacer() }
+                    if model.canStartWithoutControl {
+                        Button("Start Without Control", action: model.startWithoutControl)
+                            .disabled(!model.canStart)
+                    }
+                    if model.permission != nil {
+                        Button("Open System Settings…", action: model.openSettings)
+                            .buttonStyle(.borderedProminent)
+                    } else {
+                        Button("Start Hosting", action: model.start)
+                            .buttonStyle(.borderedProminent)
+                            .disabled(!model.canStart)
+                    }
                 }
+                .controlSize(.large)
+                .fixedSize(horizontal: !stacked, vertical: true)
             }
         }
     }

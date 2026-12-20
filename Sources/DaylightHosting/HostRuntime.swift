@@ -67,7 +67,7 @@ final class HostRuntime: @unchecked Sendable {
 
     enum SetupRequired: Error {
         case review(HostAccessList)
-        case inputPermission
+        case inputPermission(HostAccessList)
     }
 
     typealias Clock = @Sendable () -> ContinuousClock.Instant
@@ -235,8 +235,8 @@ final class HostRuntime: @unchecked Sendable {
                 guard list.certificates.count == list.permissions.count else {
                     throw SetupRequired.review(list)
                 }
-                if !savedHosting.inputReady && list.permissions.values.contains(where: { $0.connections && $0.input }) {
-                    throw SetupRequired.inputPermission
+                if !savedHosting.inputReady && list.permissions.values.contains(where: \.requiresInput) {
+                    throw SetupRequired.inputPermission(list)
                 }
             }
             let failed: @Sendable () -> Void = { [weak self] in

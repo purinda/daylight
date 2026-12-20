@@ -36,8 +36,14 @@ private struct PairingSheet: View {
     @ObservedObject var model: HostPanelModel
     let request: HostPairingRequest
     @State private var pin = ""
-    @State private var choices = HostAccess.all
+    @State private var choices: HostAccess
     @FocusState private var editingPIN: Bool
+
+    init(model: HostPanelModel, request: HostPairingRequest) {
+        self.model = model
+        self.request = request
+        _choices = State(initialValue: model.newDeviceAccess)
+    }
 
     private var name: String { HostDevice.name(for: request.fingerprint) }
 
@@ -68,7 +74,8 @@ private struct PairingSheet: View {
                     .foregroundStyle(Color.hostDetail)
                     .lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
-                HostAccessOptions(name: name, access: saved.map(Binding.constant) ?? $choices)
+                HostAccessOptions(name: name, access: saved.map(Binding.constant) ?? $choices,
+                                  inputAvailable: model.newDeviceAccess.input)
                     .disabled(saved != nil)
             }
         }

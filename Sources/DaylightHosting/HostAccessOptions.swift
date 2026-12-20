@@ -4,6 +4,7 @@ import SwiftUI
 struct HostAccessOptions: View {
     let name: String
     @Binding var access: HostAccess
+    var inputAvailable = true
 
     private var note: String {
         if !access.connections { return "This device stays paired. Its settings are kept while access is blocked." }
@@ -18,6 +19,7 @@ struct HostAccessOptions: View {
                 Divider()
                 VStack(spacing: 0) {
                     option("Keyboard and mouse", "keyboard", $access.input)
+                        .disabled(!inputAvailable)
                     Divider()
                     option("System audio", "speaker.wave.2", $access.audio)
                     Divider()

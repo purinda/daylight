@@ -301,19 +301,27 @@ and saved computers as the installed app. It leaves the installed copy in place.
    from any IPv4 address reaching that interface, or enter the other Mac’s
    IPv4 address to restrict it. Both modes require pairing. Keep
    **Show on Local Network** off for a direct test.
-2. Click **Start Hosting**. Allow Screen Recording and local network access
-   if prompted. If macOS requires a restart, reopen the same build and repeat
-   the setup. Check that the firewall allows incoming connections to Daylight.
+2. Click **Start Hosting**. Daylight checks Screen Recording first, then
+   keyboard and mouse control, before pairing begins. If prompted, click
+   **Open System Settings…** and allow Daylight access. For keyboard and
+   mouse control on macOS 27.3, this opens
+   [System & App Protection Override](https://support.apple.com/en-us/149699).
+   Return to Daylight and click **Start Hosting** again. If macOS requires
+   a restart, reopen the same build.
+
+   If you skip keyboard and mouse access, Daylight offers **Start Without
+   Control** only when no paired device has both **Allow Connections** and
+   **Keyboard and mouse** enabled. Review saved access in **Paired Devices…**.
+   Allow local network access if prompted and check that the firewall allows
+   incoming connections to Daylight.
 3. On the other Mac, choose **Add Computer**, enter the **host’s** IPv4 address
    shown next to the network, add it and choose **Pair**. On the host, check
    the requesting device and enter the four-digit PIN within 90 seconds.
    New devices start with connections, keyboard and mouse, audio and both
-   directions for clipboard and files enabled. Adjust any switches before
-   choosing **Pair & Allow**. If macOS needs permission for keyboard and
-   mouse control, click **Open System Settings…** on the host. On macOS 27.3
-   this opens [System & App Protection Override](https://support.apple.com/en-us/149699).
-   Review Daylight’s access, then return to **Pair & Allow**. To test without
-   remote input, turn off **Keyboard and mouse** instead.
+   directions for clipboard and files enabled. **Start Without Control**
+   turns off only **Keyboard and mouse** for new devices. Review the switches
+   and choose **Pair & Allow**. If macOS revokes control during pairing,
+   restore access in System Settings or turn off **Keyboard and mouse**.
    If the PIN expires, leave hosting on and choose **Pair** again on the other
    Mac to request a new PIN.
 4. Choose **Connect** on the other Mac. Disconnect and connect again.

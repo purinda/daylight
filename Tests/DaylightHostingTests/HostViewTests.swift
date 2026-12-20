@@ -77,6 +77,18 @@ extension LoopbackStreamTests {
         try panel("01-denied", width: 540, height: 550)
         fixture.screenAccess = true
         model.checkSettings()
+        fixture.canInput = false
+        model.start()
+        try await fixture.wait { model.canStartWithoutControl }
+        try panel("01-input-permission")
+        try panel("01-input-compact", width: 540, height: 550)
+        model.startWithoutControl()
+        try await fixture.wait { model.hosting }
+        _ = try await fixture.pair(model, decline: true) { _ in
+            try sheet("03-pin-without-control")
+        }
+        model.stop()
+        fixture.canInput = true
         model.start()
         try panel("02-starting")
         try await fixture.wait { model.hosting }
@@ -121,6 +133,12 @@ extension LoopbackStreamTests {
             model.sheet = .details(try XCTUnwrap(model.session?.id))
             try sheet("07-details")
         }
+        model.stop()
+        fixture.canInput = false
+        model.start()
+        try await fixture.wait { model.permission == .accessibility }
+        XCTAssertFalse(model.canStartWithoutControl)
+        try panel("01-input-required")
     }
 
     func testNativeLegacyDeviceReviewBeforeHosting() async throws {

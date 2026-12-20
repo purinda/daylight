@@ -15,6 +15,7 @@ final class HostPanelFixture {
     let host: EmbeddedHost
     var screenAccess = true
     var canInput = true
+    var grantInputOnRequest = false
     var screenRequests = 0
     var inputRequests = 0
     var opened: HostPermission?
@@ -39,7 +40,11 @@ final class HostPanelFixture {
             AsyncStream { $0.yield(networks); $0.finish() }
         }, displays: { self.displays }, screenAccess: { self.screenAccess }, inputAccess: { self.canInput },
             requestScreenAccess: { self.screenRequests += 1; return false },
-            requestInputAccess: { self.inputRequests += 1; return false },
+            requestInputAccess: {
+                self.inputRequests += 1
+                if self.grantInputOnRequest { self.canInput = true }
+                return self.canInput
+            },
             openSettings: { self.opened = $0; return true })
         let model = HostPanelModel(host: host, configuration: source, identity: HostIdentityStore(storage: storage),
                                    name: "Harbor", hostname: "harbor.local",
@@ -63,7 +68,7 @@ final class HostPanelFixture {
         }
     }
 
-    func pair(_ model: HostPanelModel, decline: Bool = false, access: HostAccess = .all,
+    func pair(_ model: HostPanelModel, decline: Bool = false, access: HostAccess? = nil,
               onRequest: (HostPairingRequest) throws -> Void = { _ in }) async throws
         -> (SunshineSessionClient, HostEndpoint) {
         let run = try XCTUnwrap(model.run)
@@ -120,6 +125,7 @@ final class HostPanelModelTests: LoopbackTestCase {
     func testNoListenersCredentialsOrPromptsUntilExplicitStartWithValidPeer() async throws {
         let fixture = try HostPanelFixture()
         fixture.screenAccess = false
+        fixture.canInput = false
         let model = await fixture.makeModel()
         defer { model.stop() }
         XCTAssertFalse(model.advertise)
@@ -135,12 +141,15 @@ final class HostPanelModelTests: LoopbackTestCase {
         model.peer = "192.168.1.42"
         model.start()
         XCTAssertEqual(fixture.screenRequests, 1)
+        XCTAssertEqual(fixture.inputRequests, 0)
         XCTAssertEqual(model.permission, .screenRecording)
+        XCTAssertFalse(model.canStartWithoutControl)
         model.openSettings()
         XCTAssertEqual(fixture.opened, .screenRecording)
         XCTAssertEqual(fixture.host.status, .stopped)
         XCTAssertNil(try fixture.storage.read())
         fixture.screenAccess = true
+        fixture.canInput = true
         model.checkSettings()
         XCTAssertNil(model.permission)
         model.start()
@@ -150,13 +159,124 @@ final class HostPanelModelTests: LoopbackTestCase {
         XCTAssertEqual(fixture.host.status, .stopped)
     }
 
-    func testPairingExpiresWhileReviewingInputAccessAndCanRetryWithoutRestart() async throws {
+    func testInputSetupPrecedesListeningAndWaitsForExplicitStartAfterSettings() async throws {
         let fixture = try HostPanelFixture()
         fixture.canInput = false
         let model = await fixture.makeModel()
         defer { model.stop() }
         model.start()
+        try await fixture.wait { !model.starting }
+        XCTAssertEqual(fixture.inputRequests, 1)
+        XCTAssertEqual(model.permission, .accessibility)
+        XCTAssertTrue(model.canStartWithoutControl)
+        XCTAssertEqual(fixture.host.status, .stopped)
+        XCTAssertNil(try fixture.storage.read())
+        XCTAssertNil(model.sheet)
+        model.openSettings()
+        XCTAssertEqual(fixture.opened, .accessibility)
+        fixture.clock.withLock { $0 += .seconds(120) }
+        model.checkSettings()
+        XCTAssertEqual(model.permission, .accessibility)
+        fixture.canInput = true
+        model.checkSettings()
+        XCTAssertNil(model.permission)
+        XCTAssertNil(model.issue)
+        XCTAssertFalse(model.canStartWithoutControl)
+        XCTAssertFalse(model.starting)
+        XCTAssertEqual(fixture.host.status, .stopped)
+        model.start()
         try await fixture.wait { model.hosting }
+        _ = try await fixture.pair(model)
+        XCTAssertEqual(model.permissions.values.first, .all)
+        XCTAssertEqual(fixture.inputRequests, 1)
+    }
+
+    func testGrantingControlAtStartDoesNotAskAgainOnPairingOrRestart() async throws {
+        let fixture = try HostPanelFixture()
+        fixture.canInput = false
+        fixture.grantInputOnRequest = true
+        let model = await fixture.makeModel()
+        defer { model.stop() }
+        model.start()
+        try await fixture.wait { model.hosting }
+        XCTAssertNil(model.permission)
+        _ = try await fixture.pair(model)
+        XCTAssertEqual(model.permissions.values.first, .all)
+        model.stop()
+        model.start()
+        try await fixture.wait { model.hosting }
+        XCTAssertEqual(fixture.inputRequests, 1)
+    }
+
+    func testStartWithoutControlLimitsNewDevicesOnlyAndPersistsTheirChoice() async throws {
+        let fixture = try HostPanelFixture()
+        let model = await fixture.makeModel()
+        defer { model.stop() }
+        model.start()
+        try await fixture.wait { model.hosting }
+        _ = try await fixture.pair(model, access: .review)
+        let blocked = try XCTUnwrap(model.selectedDevice)
+        model.stop()
+
+        fixture.canInput = false
+        model.start()
+        try await fixture.wait { model.canStartWithoutControl }
+        XCTAssertEqual(fixture.host.status, .stopped)
+        model.startWithoutControl()
+        try await fixture.wait { model.hosting }
+        XCTAssertNil(model.permission)
+        var limited = HostAccess.all
+        limited.input = false
+        XCTAssertEqual(model.newDeviceAccess, limited)
+        _ = try await fixture.pair(model)
+        let allowed = try XCTUnwrap(model.selectedDevice)
+        XCTAssertEqual(model.permissions, [blocked.id: .review, allowed.id: limited])
+        XCTAssertEqual(fixture.inputRequests, 1)
+        model.stop()
+        fixture.canInput = true
+        model.start()
+        try await fixture.wait { model.hosting }
+        XCTAssertEqual(model.newDeviceAccess, .all)
+        XCTAssertEqual(model.permissions, [blocked.id: .review, allowed.id: limited])
+    }
+
+    func testStartWithoutControlRechecksSavedAccessAndFailsClosedIfUnreadable() async throws {
+        let fixture = try HostPanelFixture()
+        let model = await fixture.makeModel()
+        defer { model.stop() }
+        fixture.canInput = false
+        fixture.storage.fail(.read)
+        model.start()
+        try await fixture.wait { !model.starting }
+        XCTAssertFalse(model.canStartWithoutControl)
+        XCTAssertTrue(model.issue?.contains("Keychain") == true)
+        XCTAssertEqual(fixture.host.status, .stopped)
+
+        fixture.storage.fail(nil)
+        model.start()
+        try await fixture.wait { model.canStartWithoutControl }
+        let store = HostIdentityStore(storage: fixture.storage)
+        var record = try store.loadOrCreate()
+        let peer = try ClientCredentials.certificateDER(ClientCredentials.generate().certificate)
+        record.trusted.insert(peer)
+        record.permissions[peer] = .all
+        try store.save(record)
+        model.startWithoutControl()
+        try await fixture.wait { !model.starting }
+        XCTAssertEqual(fixture.host.status, .stopped)
+        XCTAssertFalse(model.canStartWithoutControl)
+        XCTAssertEqual(model.permission, .accessibility)
+        XCTAssertEqual(model.permissions[peer], .all)
+        XCTAssertEqual(fixture.inputRequests, 2)
+    }
+
+    func testPairingExpiresAfterLosingInputAccessAndCanRetryWithoutRestart() async throws {
+        let fixture = try HostPanelFixture()
+        let model = await fixture.makeModel()
+        defer { model.stop() }
+        model.start()
+        try await fixture.wait { model.hosting }
+        fixture.canInput = false
         let run = try XCTUnwrap(model.run)
         let endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))
         let client = SunshineSessionClient(store: IsolatedPairings())
@@ -183,7 +303,7 @@ final class HostPanelModelTests: LoopbackTestCase {
         _ = try await fixture.pair(model)
         XCTAssertNil(model.issue)
         XCTAssertEqual(model.devices.count, 1)
-        XCTAssertEqual(fixture.inputRequests, 1)
+        XCTAssertEqual(fixture.inputRequests, 0, "Never prompt for macOS access during a timed PIN")
     }
 
     func testPairDenyInputEditAndForgetWhileOffline() async throws {
@@ -252,6 +372,37 @@ final class HostPanelModelTests: LoopbackTestCase {
         XCTAssertFalse(model.canStart)
     }
 
+    func testLegacyReviewPreservesStartWithoutControlAndReturningToPanelRechecksAccess() async throws {
+        let fixture = try HostPanelFixture()
+        let store = HostIdentityStore(storage: fixture.storage)
+        var old = try store.loadOrCreate()
+        let peer = try ClientCredentials.certificateDER(ClientCredentials.generate().certificate)
+        old.trusted.insert(peer)
+        try store.save(old)
+        fixture.canInput = false
+        let model = await fixture.makeModel()
+        defer { model.stop() }
+        model.start()
+        try await fixture.wait { model.canStartWithoutControl }
+        model.startWithoutControl()
+        try await fixture.wait { model.reviewingBeforeStart }
+        XCTAssertEqual(fixture.host.status, .stopped)
+        await model.saveDevices([peer: .review])
+        try await fixture.wait { !model.starting }
+        XCTAssertTrue(model.hosting)
+        XCTAssertFalse(model.newDeviceAccess.input)
+        XCTAssertEqual(model.permissions[peer], .review)
+        XCTAssertEqual(fixture.inputRequests, 1)
+        model.stop()
+        model.start()
+        try await fixture.wait { model.canStartWithoutControl }
+        fixture.canInput = true
+        await model.observeChoices()
+        XCTAssertNil(model.permission)
+        XCTAssertFalse(model.canStartWithoutControl)
+        XCTAssertEqual(fixture.host.status, .stopped)
+    }
+
     func testReviewBeforeListeningIsOnlyNeededOnceAndDoesNotApproveUnselectedDevices() async throws {
         let fixture = try HostPanelFixture()
         let store = HostIdentityStore(storage: fixture.storage)
@@ -292,9 +443,15 @@ final class HostPanelModelTests: LoopbackTestCase {
         model.start()
         try await fixture.wait { model.permission == .accessibility }
         XCTAssertFalse(model.hosting)
+        XCTAssertFalse(model.canStartWithoutControl)
+        model.startWithoutControl()
+        XCTAssertFalse(model.starting)
+        XCTAssertEqual(fixture.inputRequests, 1)
         await model.showDevices()
         await model.saveDevices([first: HostAccess(connections: true), second: HostAccess()])
         model.start()
+        try await fixture.wait { model.canStartWithoutControl }
+        model.startWithoutControl()
         try await fixture.wait { model.hosting }
         XCTAssertNil(model.sheet)
     }

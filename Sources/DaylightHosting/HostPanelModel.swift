@@ -40,15 +40,18 @@ enum HostPanelSheet: Identifiable, Equatable {
 @MainActor
 package final class HostPanelModel: ObservableObject {
     typealias DesktopFactory = @Sendable (CGDirectDisplayID, HostAccess, HostInputGate?) -> HostDesktop
+    private enum StartMode { case normal, withoutControl }
 
     @Published private(set) var starting = false
     @Published private(set) var run: HostRun?
     @Published private(set) var session: HostActivity.Session?
     @Published private(set) var access = HostAccess()
+    private(set) var newDeviceAccess = HostAccess.all
     @Published private(set) var verifying: HostPairingRequest?
     @Published private(set) var devices = [HostDevice]()
     @Published private(set) var permissions = [Data: HostAccess]()
-    @Published private(set) var reviewingBeforeStart = false
+    @Published private var startAfterReview: StartMode?
+    var reviewingBeforeStart: Bool { startAfterReview != nil }
     @Published private(set) var managing = false
     @Published private(set) var issue: String?
     @Published private(set) var deviceIssue: String?
@@ -122,6 +125,9 @@ package final class HostPanelModel: ObservableObject {
     var canStart: Bool {
         !starting && !hosting && !managing && host != nil && display != nil && network?.route(peer: address) != nil
     }
+    var canStartWithoutControl: Bool {
+        !hosting && sheet == nil && permission == .accessibility && !permissions.values.contains(where: \.requiresInput)
+    }
 
     var setupHint: String {
         if host == nil { return "Hosting is unavailable. Reopen Daylight and try again." }
@@ -136,6 +142,7 @@ package final class HostPanelModel: ObservableObject {
     }
 
     func observeChoices() async {
+        checkSettings()
         refreshDisplays()
         for await choices in configuration.networks() {
             guard !Task.isCancelled else { return }
@@ -175,6 +182,15 @@ package final class HostPanelModel: ObservableObject {
     }
 
     func start() {
+        start(.normal)
+    }
+
+    func startWithoutControl() {
+        guard canStartWithoutControl else { return }
+        start(.withoutControl)
+    }
+
+    private func start(_ mode: StartMode) {
         guard canStart, sheet == nil, let host, let display, let route = network?.route(peer: address) else { return }
         issue = nil
         permission = nil
@@ -183,13 +199,17 @@ package final class HostPanelModel: ObservableObject {
             permission = .screenRecording
             return
         }
+        if mode == .normal && !configuration.inputAccess() && !configuration.requestInputAccess() {
+            reviewInputRequirement()
+            return
+        }
         // The input gate belongs to the hosting run, including every
         // reconnect. Remote events must never operate the local settings.
         guard let gate = controls.begin() else {
             issue = "Couldn’t protect the local controls. Reopen Daylight and try again."
             return
         }
-        let policy = HostRuntime.SavedHosting(inputReady: configuration.inputAccess()) { [desktop] access in
+        let policy = HostRuntime.SavedHosting(inputReady: mode == .normal) { [desktop] access in
             desktop(display.id, access, access.input ? gate : nil)
         }
         starting = true
@@ -202,6 +222,7 @@ package final class HostPanelModel: ObservableObject {
                 let initial = await run.activity()
                 guard !Task.isCancelled else { return }
                 guard let initial else { throw CancellationError() }
+                self?.newDeviceAccess.input = policy.inputReady
                 self?.run = run
                 self?.starting = false
                 self?.apply(initial)
@@ -226,17 +247,40 @@ package final class HostPanelModel: ObservableObject {
                 switch error {
                 case HostRuntime.SetupRequired.review(let list):
                     loadDevices(list)
-                    reviewingBeforeStart = true
+                    startAfterReview = mode
                     deviceIssue = nil
                     sheet = .devices
-                case HostRuntime.SetupRequired.inputPermission:
-                    permission = .accessibility
-                    issue = "Allow keyboard and mouse control in System Settings or turn it off in Paired Devices."
+                case HostRuntime.SetupRequired.inputPermission(let list):
+                    showInputRequirement(list)
                 default:
                     issue = Self.startFailure(error)
                 }
             }
         }
+    }
+
+    // Read saved grants without creating an identity or opening a listener.
+    // The runtime checks them again when the operator starts without control.
+    private func reviewInputRequirement() {
+        starting = true
+        lifetime = Task { [weak self, identity] in
+            let result = await Task.detached { try identity.accessList() }.result
+            guard let self, !Task.isCancelled else { return }
+            starting = false
+            guard !configuration.inputAccess() else { return }
+            switch result {
+            case .success(let list): showInputRequirement(list)
+            case .failure: issue = "Couldn’t read paired devices. Check Daylight’s Keychain access."
+            }
+        }
+    }
+
+    private func showInputRequirement(_ list: HostAccessList) {
+        loadDevices(list)
+        permission = .accessibility
+        issue = canStartWithoutControl
+            ? "Allow keyboard and mouse control in System Settings."
+            : "Allow keyboard and mouse control in System Settings or turn it off in Paired Devices."
     }
 
     private static func startFailure(_ error: Error) -> String {
@@ -261,6 +305,7 @@ package final class HostPanelModel: ObservableObject {
         controls.end()
         clearAccess()
         run = nil
+        newDeviceAccess = .all
         starting = false
         verifying = nil
         sheet = nil
@@ -270,7 +315,7 @@ package final class HostPanelModel: ObservableObject {
         devices = []
         permissions = [:]
         blockedAttempt = nil
-        reviewingBeforeStart = false
+        startAfterReview = nil
         deviceIssue = nil
         revision += 1
     }
@@ -343,15 +388,15 @@ package final class HostPanelModel: ObservableObject {
     private static let inputHint =
         "Allow keyboard and mouse control in System Settings or turn it off to continue."
 
-    private func canEnableInput(_ access: HostAccess) -> Bool {
-        !access.connections || !access.input || configuration.inputAccess() || configuration.requestInputAccess()
-    }
-
-    func decide(_ request: HostPairingRequest, pin: String?, access: HostAccess = .all) {
+    func decide(_ request: HostPairingRequest, pin: String?, access choices: HostAccess? = nil) {
         guard let run, sheet == .pair(request) else { return }
+        var access = choices ?? newDeviceAccess
+        if !newDeviceAccess.input { access.input = false }
         if let pin {
             guard pin.utf8.count == 4, pin.utf8.allSatisfy({ (48...57).contains($0) }) else { return }
-            guard canEnableInput(access) else {
+            // Access can be revoked mid-run. Never trigger a system prompt
+            // while the other device is waiting for PIN verification.
+            if access.requiresInput && !configuration.inputAccess() {
                 permission = .accessibility
                 issue = Self.inputHint
                 return
@@ -395,8 +440,9 @@ package final class HostPanelModel: ObservableObject {
 
     func cancelDevices() {
         guard !managing, sheet == .devices else { return }
-        reviewingBeforeStart = false
+        startAfterReview = nil
         deviceIssue = nil
+        if !hosting && permission != nil { issue = nil }
         permission = nil
         sheet = nil
     }
@@ -411,7 +457,7 @@ package final class HostPanelModel: ObservableObject {
         // Revoking one device must work even if an unrelated client has
         // input enabled and macOS has since withdrawn that permission.
         let enablesInput = changes.contains { id, access in
-            guard access.connections && access.input else { return false }
+            guard access.requiresInput else { return false }
             let previous = permissions[id]
             return reviewingBeforeStart || previous?.connections != true || previous?.input != true
         }
@@ -434,9 +480,9 @@ package final class HostPanelModel: ObservableObject {
             if let peer = session?.peer, permissions[peer] != list.permissions[peer] { clearAccess() }
             loadDevices(list)
             issue = nil
-            let shouldStart = reviewingBeforeStart
+            let mode = startAfterReview
             cancelDevices()
-            if shouldStart { start() }
+            if let mode { start(enablesInput ? .normal : mode) }
         } catch {
             managing = false
             guard revision == operation else { return }

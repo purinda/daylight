@@ -12,6 +12,7 @@ struct HostAccess: Equatable, Sendable {
                                 sharing: [.sendText, .receiveText, .sendFiles, .receiveFiles])
     static let review = HostAccess(input: true, audio: true, sharing: all.sharing)
 
+    var requiresInput: Bool { connections && input }
     var isValid: Bool { sharing.isSubset(of: Self.all.sharing) }
 }
 
