@@ -28,6 +28,9 @@ final class DirectBitrateTests: XCTestCase {
         var policerBucket: Double?
         /// Lose one video datagram in this many before the bottleneck. One loses them all.
         var videoLossEvery: Int?
+        /// Lose each datagram with this probability before the bottleneck, as
+        /// a poor radio link does. The sequence repeats from run to run.
+        var randomLoss: Double?
         var audio = false
         /// What the desktop needs, which the encoder produces when its
         /// target allows. Nil needs everything, as noise does.
@@ -51,6 +54,7 @@ final class DirectBitrateTests: XCTestCase {
         private var free: UInt64 = 0
         private var tokens = 0.0
         private var refilled: UInt64 = 0
+        private var random = SplitMix64(state: 1)
 
         init(start: Int, maximum: Int) {
             controller = DirectBitrateController(startKbps: start, maximumKbps: maximum, at: 0)
@@ -93,7 +97,7 @@ final class DirectBitrateTests: XCTestCase {
             log.release(sequence, bytes: size)
             released += 1
             defer { sequence &+= 1 }
-            if lost {
+            if lost || randomLoss.map({ Double.random(in: 0..<1, using: &random) < $0 }) ?? false {
                 dropped += 1
             } else if let capacityKbps, let policerBucket {
                 tokens = min(policerBucket, tokens + Double(now - refilled) / 1e6 * capacityKbps / 8)
@@ -133,6 +137,19 @@ final class DirectBitrateTests: XCTestCase {
         private mutating func arrive(_ sequence: UInt32, _ size: Int, sent: UInt64, at time: UInt64) {
             feedback.received(sequence: sequence, sent: UInt32(truncatingIfNeeded: sent / 1000), length: size,
                               at: time)
+        }
+    }
+
+    /// A seeded generator, so simulated random loss repeats exactly.
+    private struct SplitMix64: RandomNumberGenerator {
+        var state: UInt64
+
+        mutating func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var mixed = state
+            mixed = (mixed ^ (mixed >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            mixed = (mixed ^ (mixed >> 27)) &* 0x94D0_49BB_1331_11EB
+            return mixed ^ (mixed >> 31)
         }
     }
 
@@ -277,36 +294,98 @@ final class DirectBitrateTests: XCTestCase {
         XCTAssertGreaterThan(wire.reduce(0, +) / Double(wire.count), 0.8)
     }
 
-    func testAPolicerBelowTheStartingRateLeavesLessThanTenPercentLoss() {
-        // Cut into the policer's range from above, the rate holds where loss
-        // is below 10%, as WebRTC's loss rules do. Nothing tells the policer
-        // from a poor radio link here without probing the path.
+    func testAPolicerBelowTheStartingRateIsFoundByAProbe() {
+        // Cut into the policer's range from above, loss below 10% stays
+        // without a queue, as a poor radio link's would. A probe below what
+        // the path delivered clears it, which only a limit's loss does.
         var path = Simulation(start: 10_000, maximum: 10_000)
         path.capacityKbps = 6_000
         path.policerBucket = 3 * Double(Simulation.videoSize)
-        _ = path.run(seconds: 5)
+        let found = path.run(seconds: 10)
+        let probe = found.firstIndex { Double($0) * Simulation.overhead < 6_000 * DirectBitrateController.drain * 1.01 }
+        XCTAssertNotNil(probe, Self.describe(found))
         let lostBefore = path.dropped, releasedBefore = path.released
         let held = path.run(seconds: 30)
         let lost = Double(path.dropped - lostBefore) / Double(path.released - releasedBefore)
-        print("Simulated policer from the start: held \(held.min()!)...\(held.max()!) kbps, " +
+        let wire = held.map { Double($0) * Simulation.overhead / 6_000 }
+        print("Simulated policer from the start: probed after \(Double(probe ?? 0) / Double(Self.perSecond)) s, " +
+              "held \(held.min()!)...\(held.max()!) kbps, mean " +
+              "\(Int(wire.reduce(0, +) / Double(wire.count) * 100))% of capacity, " +
               "loss \(String(format: "%.2f", lost * 100))%")
-        XCTAssertLessThan(lost, DirectBitrateController.heavyLoss)
-        XCTAssertGreaterThanOrEqual(Double(held.min()!) * Simulation.overhead, 6_000 * 0.8, Self.describe(held))
+        XCTAssertLessThan(lost, 0.01, Self.describe(held))
+        XCTAssertGreaterThanOrEqual(wire.min()!, 0.7, Self.describe(held))
+        XCTAssertGreaterThan(wire.reduce(0, +) / Double(wire.count), 0.8)
     }
 
-    func testSomeRandomLossHoldsTheRate() {
+    func testLossThatStaysThroughAProbeHoldsTheRateAndBacksOffTheProbes() {
+        // 5% loss without a queue holds the rate. Three seconds of it at a
+        // steady rate start a probe to 85% of the 9.5 Mbps of video
+        // delivered. The loss stays there, so the rate returns and each
+        // later probe waits twice as long, up to a minute.
         var path = Simulation(start: 10_000, maximum: 20_000)
         path.videoLossEvery = 20
-        XCTAssertEqual(Set(path.run(seconds: 10)), [10_000])
+        let targets = path.run(seconds: 120)
+        var probes = [(start: Int, end: Int?, kbps: Int)]()
+        for (entry, previous) in zip(path.trace.dropFirst(), path.trace) {
+            if entry.kbps < 10_000, previous.kbps == 10_000 { probes.append((entry.millisecond, nil, entry.kbps)) }
+            if entry.kbps == 10_000, previous.kbps < 10_000, !probes.isEmpty {
+                probes[probes.count - 1].end = entry.millisecond
+            }
+        }
+        XCTAssertEqual(probes.map(\.start), [3_000, 16_000, 39_000, 82_000], Self.describe(targets))
+        for probe in probes {
+            XCTAssertEqual(probe.end.map { $0 - probe.start }, 3_000, "Settling and measuring take three seconds")
+            XCTAssertEqual(Double(probe.kbps), DirectBitrateController.drain * 9_500, accuracy: 9_500 * 0.01)
+        }
+        XCTAssertEqual(targets.max(), 10_000, "Clear loss holds growth")
+        XCTAssertEqual(targets.last, 10_000)
+    }
+
+    func testRandomLossNeverDrivesTheRateDown() {
+        // Light random loss is never clear in a second's datagrams, so the
+        // rate grows as on a clean path.
+        for loss in [0.005, 0.01, 0.015] {
+            var path = Simulation(start: 3_000, maximum: 10_000)
+            path.randomLoss = loss
+            let targets = path.run(seconds: 30)
+            XCTAssertEqual(targets, targets.sorted(), "\(loss * 100)% loss cut the rate: \(Self.describe(targets))")
+            XCTAssertEqual(targets.last, 10_000, "\(loss * 100)% loss")
+        }
+        // Clearer random loss holds the rate, apart from probes that restore
+        // it. A probe goes no deeper than 85% of what was delivered, give or
+        // take a tenth for a short sample's measure of it.
+        for loss in [0.03, 0.05, 0.08] {
+            let depth = DirectBitrateController.drain * (1 - loss) * 0.9
+            var high = Simulation(start: 10_000, maximum: 10_000)
+            high.randomLoss = loss
+            let held = high.run(seconds: 120)
+            let mean = Double(held.reduce(0, +)) / Double(held.count)
+            var low = Simulation(start: 3_000, maximum: 10_000)
+            low.randomLoss = loss
+            let lowHeld = low.run(seconds: 120)
+            print("Simulated \(loss * 100)% random loss: from 10 Mbps held a mean of \(Int(mean)) kbps, " +
+                  "lowest \(held.min()!); from 3 Mbps lowest \(lowHeld.min()!), median " +
+                  "\(lowHeld.sorted()[lowHeld.count / 2]), last \(lowHeld.last!)")
+            XCTAssertGreaterThan(mean, 0.95 * 10_000, "\(loss * 100)% loss")
+            XCTAssertGreaterThanOrEqual(Double(held.min()!), depth * 10_000, "\(loss * 100)% loss")
+            XCTAssertEqual(held.last, 10_000, "\(loss * 100)% loss")
+            XCTAssertGreaterThanOrEqual(Double(lowHeld.min()!), depth * 3_000, "\(loss * 100)% loss")
+            XCTAssertGreaterThanOrEqual(lowHeld.sorted()[lowHeld.count / 2], 3_000, "\(loss * 100)% loss")
+        }
     }
 
     func testHeavyRandomLossCutsInProportionAtMostEveryHalfSecond() {
         var path = Simulation(start: 10_000, maximum: 20_000)
         path.videoLossEvery = 5
         let targets = path.run(seconds: 2)
-        // 20% loss cuts by 10% once the first sample closes, then every half second.
+        // 20% loss cuts by 10% once the first sample closes, then every half
+        // second, once a sample since the cut has closed.
         let cuts = zip(targets.dropFirst(), targets).enumerated().filter { $1.0 < $1.1 }
-        XCTAssertEqual(cuts.map(\.offset), [0, 5, 10, 15], Self.describe(targets))
+        XCTAssertEqual(cuts.count, 4, Self.describe(targets))
+        XCTAssertEqual(cuts.first?.offset, 0)
+        for (cut, previous) in zip(cuts.dropFirst(), cuts) {
+            XCTAssertTrue((5...6).contains(cut.offset - previous.offset), Self.describe(targets))
+        }
         for (_, (after, before)) in cuts {
             XCTAssertEqual(Double(after) / Double(before), 0.9, accuracy: 0.002)
         }
@@ -316,15 +395,19 @@ final class DirectBitrateTests: XCTestCase {
     }
 
     func testLostVideoIsNotHiddenBySmallAudioDatagrams() {
-        var path = Simulation(start: 2_000, maximum: 2_000)
+        var path = Simulation(start: 2_000, maximum: 4_000)
         path.audio = true
         // One video datagram in seven is 14% of video, but under 10% of datagrams.
         path.videoLossEvery = 7
-        let targets = path.run(seconds: 0.5)
-        let loss = path.controller.latest?.loss ?? 0
-        XCTAssertGreaterThan(loss, DirectBitrateController.heavyLoss)
-        XCTAssertLessThan(loss, 1.0 / 7)
-        XCTAssertLessThan(targets.last!, 2_000)
+        let targets = path.run(seconds: 3)
+        let datagrams = Double(path.dropped) / Double(path.released)
+        let bytes = path.controller.recentLoss ?? 0
+        XCTAssertLessThan(datagrams, DirectBitrateController.heavyLoss)
+        XCTAssertGreaterThan(bytes, DirectBitrateController.heavyLoss)
+        XCTAssertLessThan(bytes, 1.0 / 7)
+        XCTAssertEqual(path.controller.latest?.loss ?? 0, bytes, accuracy: 0.03)
+        // The loss is clear, so the rate never grows.
+        XCTAssertEqual(targets.max(), 2_000)
     }
 
     func testAQuietDesktopDoesNotRaiseTheRateWithoutEvidence() {
@@ -390,13 +473,36 @@ final class DirectBitrateTests: XCTestCase {
         var ledger = Ledger()
         var targets = [Int]()
         for _ in 0..<5 {
-            let (report, sent, time) = ledger.next(datagrams: 4, lost: 1)
+            let (report, sent, time) = ledger.next(datagrams: 5, lost: 1)
             _ = controller.receive(report, sent: sent, at: time)
             targets.append(controller.kbps)
         }
-        // One loss in four proves little. A second of them is enough: 4 of 16 lost since the first report.
-        XCTAssertEqual(targets, [10_000, 10_000, 10_000, 10_000, 8_750])
-        XCTAssertEqual(controller.latest?.loss ?? 0, 0.25, accuracy: 1e-9)
+        // A second of them closes a sample: 4 of 20 lost since the first
+        // report. That is 20%, but so few datagrams could show it from 8%.
+        XCTAssertEqual(controller.latest?.loss ?? 0, 0.2, accuracy: 1e-9)
+        // A busier desktop's 100 more with the same loss make it clear.
+        let (report, sent, time) = ledger.next(datagrams: 100, lost: 20)
+        _ = controller.receive(report, sent: sent, at: time)
+        targets.append(controller.kbps)
+        XCTAssertEqual(targets, [10_000, 10_000, 10_000, 10_000, 10_000, 9_000])
+    }
+
+    func testLossIsClearOnlyWhenEnoughDatagramsShowIt() {
+        func tally(datagrams: Double, loss: Double) -> DirectBitrateController.LossTally {
+            let bytes = datagrams * Double(DirectMediaDatagram.headerSize + DirectMediaDatagram.videoStride)
+            return DirectBitrateController.LossTally(sent: bytes, lost: bytes * loss)
+        }
+        // Wilson's score interval two standard errors below what was seen.
+        XCTAssertEqual(tally(datagrams: 16, loss: 0.25).lowerBound, 0.1, accuracy: 1e-9)
+        XCTAssertEqual(tally(datagrams: 100, loss: 0.2).lowerBound, (0.22 - 2 * 0.0017.squareRoot()) / 1.04,
+                       accuracy: 1e-9)
+        // The same 3% is unclear among 100 datagrams and clear among 2,000.
+        XCTAssertLessThan(tally(datagrams: 100, loss: 0.03).lowerBound, DirectBitrateController.someLoss)
+        XCTAssertGreaterThan(tally(datagrams: 2_000, loss: 0.03).lowerBound, DirectBitrateController.someLoss)
+        XCTAssertGreaterThan(tally(datagrams: 1_000, loss: 1).lowerBound, 0.99)
+        XCTAssertEqual(tally(datagrams: 1_000, loss: 0).lowerBound, 0)
+        XCTAssertEqual(DirectBitrateController.LossTally().lowerBound, 0)
+        XCTAssertNil(DirectBitrateController.LossTally().loss)
     }
 
     func testWrappingCountersAndReorderingNeverCountAsGain() {

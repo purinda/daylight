@@ -30,7 +30,7 @@ final class DirectMediaSender: @unchecked Sendable {
         var bitrateChanges = 0
         /// Changes the encoder refused. The pacer still followed them.
         var rateChangeFailures = 0
-        /// From the newest report that measured them.
+        /// Loss over the last second, and the newest report's standing queue.
         var lossPercent = 0
         var queueDelayMilliseconds = 0
     }
@@ -313,7 +313,7 @@ final class DirectMediaSender: @unchecked Sendable {
         let changed = bitrate.receive(report, sent: sent, at: now)
         self.bitrate = bitrate
         pacer.setRate(videoKbps: bitrate.kbps, capacityKbps: bitrate.pacingKbps)
-        let loss = Int(((bitrate.latest?.loss ?? 0) * 100).rounded()), queue = bitrate.queueDelayMilliseconds
+        let loss = Int(((bitrate.recentLoss ?? 0) * 100).rounded()), queue = bitrate.queueDelayMilliseconds
         counters.withLock {
             $0.reports += 1
             $0.lossPercent = loss

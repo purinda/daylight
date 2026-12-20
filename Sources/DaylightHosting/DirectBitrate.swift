@@ -43,21 +43,33 @@ struct DirectSentTotals: Equatable {
 /// WebRTC's congestion control.
 ///
 /// Loss is the share of bytes sent that never arrived, so small audio
-/// datagrams cannot hide lost video. A standing queue is how far the least
+/// datagrams cannot hide lost video. It is judged over the samples of the
+/// last second, or for signs of overload also over the newest sample, and
+/// a rule acts on it only when the datagrams counted make it clear: random
+/// loss among few datagrams would otherwise trip the rules by chance and
+/// drive the rate down for no gain. A standing queue is how far the least
 /// delay of a report interval sits above the least of the last ten seconds.
+///
 /// A standing queue above 30 ms means the path is overloaded, and so does
-/// loss with a short standing queue, as an active queue manager or a
-/// shallow buffer keeps, or loss soon after the rate grew, as a policer
-/// causes: the rate drops just below what the path delivered, which drains
-/// any queue at once. Other loss above 10% cuts the rate in proportion to
-/// the loss, as a poor radio link needs. A cut
-/// relative to the rate comes at most every half second. Any loss or
-/// standing queue, or a report without new datagrams, holds the rate. Once
-/// the path has stayed clean for two seconds the rate grows by 8% a second,
-/// though never beyond half as much again as the encoder used, so a quiet
-/// desktop does not raise the rate without evidence that the path carries
-/// it. Reports that stop for a second cut the rate by 30% for each silent
-/// second. Owned by the sender's queue. Times are uptime nanoseconds.
+/// clear loss with a short standing queue, as an active queue manager or a
+/// shallow buffer keeps, or loss that rises clearly soon after the rate
+/// grew, as a policer causes: the rate drops just below what the path
+/// delivered, which drains any queue at once. Other clear loss above 10%
+/// cuts the rate in proportion to the loss, as a poor radio link needs. A
+/// cut relative to the rate comes at most every half second. Clear loss, a
+/// standing queue or a report without new datagrams holds the rate.
+///
+/// Loss that persists at a steady rate without a queue may still be a
+/// policer's, which nothing else tells from a poor radio link's. The rate
+/// then drops below what the path delivered for a few seconds, and stays
+/// there only if the loss clears. Each probe that finds the loss is not
+/// the rate's own doubles the wait before the next, up to a minute.
+///
+/// Once the path has stayed clean for two seconds the rate grows by 8% a
+/// second, though never beyond half as much again as the encoder used, so
+/// a quiet desktop does not raise the rate without evidence that the path
+/// carries it. Reports that stop for a second cut the rate by 30% for each
+/// silent second. Owned by the sender's queue. Times are uptime nanoseconds.
 struct DirectBitrateController {
     /// What the reports since the previous sample showed.
     struct Sample: Equatable {
@@ -68,12 +80,53 @@ struct DirectBitrateController {
         var wireKbps: Double
         /// What the path delivered, as the encoder bitrate it carries.
         var deliveredKbps: Double?
+        /// The wire bytes the sample expected.
+        var sentBytes: Double
+    }
+
+    /// Bytes sent and lost over several samples.
+    struct LossTally: Equatable {
+        var sent = 0.0
+        var lost = 0.0
+
+        var loss: Double? { sent > 0 ? lost / sent : nil }
+
+        /// The least loss the datagrams counted allow: the lower end of
+        /// Wilson's score interval at the controller's confidence. Bytes
+        /// count as full video datagrams.
+        var lowerBound: Double {
+            guard let loss else { return 0 }
+            let datagrams = sent / Double(DirectMediaDatagram.headerSize + DirectMediaDatagram.videoStride)
+            let z = DirectBitrateController.confidence, z2 = z * z
+            let spread = z * (loss * (1 - loss) / datagrams + z2 / (4 * datagrams * datagrams)).squareRoot()
+            return max(0, (loss + z2 / (2 * datagrams) - spread) / (1 + z2 / datagrams))
+        }
+
+        mutating func add(_ sample: Sample) {
+            sent += sample.sentBytes
+            lost += sample.sentBytes * sample.loss
+        }
+    }
+
+    /// A lower rate held for a while to learn whether loss is the rate's own.
+    private struct Probe {
+        var restore: Double
+        var restoreCapacity: Double?
+        var lossBefore: Double
+        /// Samples count once the lower rate has reached the reports.
+        var measureFrom: UInt64
+        var tally = LossTally()
     }
 
     /// Judge loss over at least this many expected datagrams, or this long,
     /// so that a single loss among few datagrams does not swing the estimate.
     static let lossSample = 100
     static let lossSampleTime: UInt64 = 1_000_000_000
+    /// The rules judge loss over the samples of about this long.
+    static let lossWindow: UInt64 = 1_000_000_000
+    /// Standard errors by which loss must clear a threshold before a rule
+    /// acts on it.
+    static let confidence = 2.0
     /// Measure the encoder's output, and the share of wire bytes it makes
     /// up, over about this long, so that a keyframe still waiting in the
     /// pacer skews neither.
@@ -91,13 +144,27 @@ struct DirectBitrateController {
     /// delivered rate, but never more than this many milliseconds, which a
     /// quiet desktop's low rate would otherwise suggest.
     static let largestTransmission = 10.0
-    /// How far below the delivered rate an overload sets the target.
+    /// How far below the delivered rate an overload or a probe sets the target.
     static let drain = 0.85
     static let decreaseInterval: UInt64 = 500_000_000
     /// How long after a cut a shrinking queue counts as draining.
     static let drainingInterval: UInt64 = 1_000_000_000
+    /// How long a new rate takes to show in the reports.
+    static let settle: UInt64 = 1_000_000_000
     /// How long after the rate grew new loss counts as the path's own.
     static let growthEvidence: UInt64 = 2_000_000_000
+    /// Probe a steady rate whose loss has been clear for this long, and
+    /// measure the loss before growth over this long.
+    static let holdEvidence: UInt64 = 2_000_000_000
+    static let probeMeasure: UInt64 = 2_000_000_000
+    /// A probe keeps its lower rate only when the loss falls below the
+    /// threshold that holds growth, and to at most this share of the loss
+    /// before it.
+    static let probeCleared = 0.5
+    /// Each probe that finds the loss is not the rate's own doubles the
+    /// wait before the next, from the first interval up to the longest.
+    static let firstProbeInterval: UInt64 = 10_000_000_000
+    static let longestProbeInterval: UInt64 = 60_000_000_000
     static let calmBeforeIncrease: UInt64 = 2_000_000_000
     /// Grow in steps no closer than this, which bounds encoder changes and notices.
     static let increaseInterval: UInt64 = 250_000_000
@@ -141,6 +208,20 @@ struct DirectBitrateController {
     private var lastHighest: UInt32?
     private var previousQueue = 0
     private var lastGrowth: UInt64?
+    /// Samples of the hold evidence's length, and their loss over the
+    /// whole of it and over the loss window.
+    private var samples = [(time: UInt64, sample: Sample)]()
+    private var steady = LossTally()
+    private var recent = LossTally()
+    /// When the current rate reached the reports.
+    private var steadySince: UInt64
+    /// Whether the newest growth step raised the rate, and the loss before
+    /// the steps began.
+    private var growing = false
+    private var baselineLoss = 0.0
+    private var probe: Probe?
+    private var probeInterval = DirectBitrateController.firstProbeInterval
+    private var nextProbe: UInt64
     /// The sender's totals at the reports of the last usage window.
     private var history = [(time: UInt64, encoded: UInt64, released: UInt64)]()
     /// The share of wire bytes that is encoded video, over the usage window.
@@ -159,10 +240,15 @@ struct DirectBitrateController {
         floorKbps = min(max(1, startKbps), max(1_000, maximumKbps / 20))
         rate = Double(min(max(startKbps, floorKbps), self.maximumKbps))
         lastReport = now
+        steadySince = now &+ Self.settle
+        nextProbe = now
     }
 
     /// The target the encoder and pacer follow.
     var kbps: Int { Int(rate.rounded()) }
+
+    /// The share of bytes lost over the loss window.
+    var recentLoss: Double? { recent.loss }
 
     /// The wire rate to pace at once the path has shown its capacity, so a
     /// keyframe waits in the sender rather than overflowing the path's
@@ -181,7 +267,7 @@ struct DirectBitrateController {
         lastHighest = report.highestSequence
         measureUsage(sent, at: now)
         let fresh = sample(report, sent, at: now)
-        if let fresh { latest = fresh }
+        if let fresh { record(fresh, at: now) }
         var transmission = 0.0
         if let wire = latest?.wireKbps, wire > 0 {
             let datagram = Double(DirectMediaDatagram.headerSize + DirectMediaDatagram.videoStride)
@@ -190,18 +276,25 @@ struct DirectBitrateController {
         let queue = Int(max(0, Double(report.queueDelayMilliseconds) - transmission).rounded())
         queueDelayMilliseconds = queue
 
-        // A cut relative to the rate compounds if it repeats before its
-        // effect reaches the reports, so it waits. One to just below the
-        // delivered rate does not compound.
+        // Loss rules act on new evidence only. A cut relative to the rate
+        // compounds if it repeats before its effect reaches the reports, so
+        // it waits. One to just below the delivered rate does not compound.
+        let windowed = fresh == nil ? 0 : recent.lowerBound
         var relative = Double.infinity, absolute = Double.infinity
-        if let fresh, fresh.loss > Self.heavyLoss {
-            relative = rate * (1 - 0.5 * fresh.loss)
+        if windowed > Self.heavyLoss, let loss = recent.loss {
+            relative = rate * (1 - 0.5 * loss)
         }
         // Loss is the path's own when it comes with a standing queue, or
-        // soon after growth, which a poor radio link's loss does not follow.
+        // when it rises soon after growth, which a poor radio link's loss
+        // does not follow. Loss that starts suddenly is clear in the newest
+        // sample before the window shows it.
+        var newest = LossTally()
+        if let fresh { newest.add(fresh) }
+        let clearLoss = max(windowed, newest.lowerBound)
         let grew = lastGrowth.map { now &- $0 < Self.growthEvidence } ?? false
         let overloaded = queue > Self.overloadedQueue
-            || ((fresh?.loss ?? 0) >= Self.someLoss && (queue >= Self.congestionQueue || grew))
+            || (clearLoss >= Self.someLoss && queue >= Self.congestionQueue)
+            || (grew && clearLoss >= baselineLoss + Self.someLoss)
         // A queue that shrinks after a cut shows the cut working. Cutting
         // again on the delivered rate meanwhile only follows its noise down.
         let draining = queue < previousQueue
@@ -217,29 +310,44 @@ struct DirectBitrateController {
         let waited = lastDecrease.map { now &- $0 >= Self.decreaseInterval } ?? true
         let cut = min(absolute, waited ? relative : .infinity)
         if cut < rate {
-            set(cut)
+            set(cut, at: now)
             lastDecrease = now
+            abandonProbe(at: now)
         }
         if absolute.isFinite, let wire = latest?.wireKbps, wire > 0 {
             // The path just saturated, so it delivered what it can carry.
             capacityKbps = wire
         }
+        if probe != nil {
+            concludeProbe(at: now)
+        } else if fresh != nil {
+            startProbe(queue: queue, at: now)
+        }
+
         // Calm needs a sample, and datagrams still arriving.
-        if min(absolute, relative) < rate || queue >= Self.fullQueue || !arrived
-            || (latest?.loss ?? 1) >= Self.someLoss {
+        if min(absolute, relative) < rate || queue >= Self.fullQueue || !arrived || samples.isEmpty
+            || recent.lowerBound >= Self.someLoss {
             calmSince = nil
+            growing = false
         } else {
             let calm = calmSince ?? now
             calmSince = calm
             let increasing = calm &+ Self.calmBeforeIncrease
-            if now >= increasing, lastIncrease.map({ now &- $0 >= Self.increaseInterval }) ?? true,
+            if probe == nil, now >= increasing, lastIncrease.map({ now &- $0 >= Self.increaseInterval }) ?? true,
                let usage = encodedKbps {
                 let from = max(lastIncrease ?? increasing, increasing)
                 let grown = rate * pow(Self.increasePerSecond, Double(now &- from) / 1e9)
-                let before = rate
-                set(min(grown, max(rate, Self.usageHeadroom * usage)))
+                let before = rate, baseline = steady.loss ?? 0
+                set(min(grown, max(rate, Self.usageHeadroom * usage)), at: now)
                 lastIncrease = now
-                if rate > before { lastGrowth = now }
+                if rate > before {
+                    // The loss before the steps began, at a steady rate.
+                    if !growing { baselineLoss = baseline }
+                    growing = true
+                    lastGrowth = now
+                } else {
+                    growing = false
+                }
             }
         }
         return kbps == previous ? nil : kbps
@@ -253,8 +361,63 @@ struct DirectBitrateController {
         let previous = kbps
         lastSilenceCut = now
         calmSince = nil
-        set(rate * Self.silenceCut)
+        growing = false
+        set(rate * Self.silenceCut, at: now)
+        abandonProbe(at: now)
         return kbps == previous ? nil : kbps
+    }
+
+    private mutating func record(_ fresh: Sample, at now: UInt64) {
+        latest = fresh
+        samples.append((now, fresh))
+        samples.removeAll { now &- $0.time >= Self.holdEvidence }
+        steady = LossTally()
+        recent = LossTally()
+        for (time, sample) in samples {
+            steady.add(sample)
+            if now &- time < Self.lossWindow { recent.add(sample) }
+        }
+        if var probe, now >= probe.measureFrom {
+            probe.tally.add(fresh)
+            self.probe = probe
+        }
+    }
+
+    /// Lower the rate below what the path delivered when clear loss has
+    /// persisted at a steady rate without a queue.
+    private mutating func startProbe(queue: Int, at now: UInt64) {
+        guard now >= nextProbe, now >= steadySince &+ Self.holdEvidence, queue < Self.congestionQueue,
+              steady.lowerBound >= Self.someLoss, let latest, let delivered = latest.deliveredKbps,
+              max(Double(floorKbps), Self.drain * delivered) < rate else { return }
+        probe = Probe(restore: rate, restoreCapacity: capacityKbps, lossBefore: steady.loss ?? 0,
+                      measureFrom: now &+ Self.settle)
+        set(Self.drain * delivered, at: now)
+        lastDecrease = now
+        // Pace at what the path delivered, as after an overload.
+        if latest.wireKbps > 0 { capacityKbps = latest.wireKbps }
+    }
+
+    /// Keep the lower rate if the loss cleared there. Otherwise the loss
+    /// was not the rate's own: restore the rate and wait longer next time.
+    private mutating func concludeProbe(at now: UInt64) {
+        guard let probe, now >= probe.measureFrom &+ Self.probeMeasure else { return }
+        self.probe = nil
+        if let after = probe.tally.loss, after < Self.someLoss, after <= Self.probeCleared * probe.lossBefore {
+            probeInterval = Self.firstProbeInterval
+            nextProbe = now &+ probeInterval
+        } else {
+            set(probe.restore, at: now)
+            capacityKbps = probe.restoreCapacity
+            nextProbe = now &+ probeInterval
+            probeInterval = min(2 * probeInterval, Self.longestProbeInterval)
+        }
+    }
+
+    /// Another signal lowered the rate, which ends the probe's question.
+    private mutating func abandonProbe(at now: UInt64) {
+        guard probe != nil else { return }
+        probe = nil
+        nextProbe = now &+ probeInterval
     }
 
     /// Close a sample once enough datagrams were expected since it opened.
@@ -279,7 +442,9 @@ struct DirectBitrateController {
             // left at least a report interval ago: the path lost them all.
             // The highest sequence has not moved, so neither has its total.
             self.opening = Opening(report: report, through: opening.through, sent: sent, time: now)
-            return releasedBefore > opening.sent.released ? Sample(loss: 1, wireKbps: 0, deliveredKbps: 0) : nil
+            guard releasedBefore > opening.sent.released else { return nil }
+            return Sample(loss: 1, wireKbps: 0, deliveredKbps: 0,
+                          sentBytes: Double(releasedBefore - opening.sent.released))
         }
         guard let through = sent.throughHighest else {
             // The range left the log before it could be measured. Start again.
@@ -294,7 +459,7 @@ struct DirectBitrateController {
         let wire = received * 8 / Double(opening.milliseconds)
         // Wire bytes also carry audio, parity and headers.
         return Sample(loss: max(0, sentBytes - received) / sentBytes, wireKbps: wire,
-                      deliveredKbps: videoShare.map { wire * $0 })
+                      deliveredKbps: videoShare.map { wire * $0 }, sentBytes: sentBytes)
     }
 
     private mutating func measureUsage(_ sent: DirectSentTotals, at now: UInt64) {
@@ -311,8 +476,18 @@ struct DirectBitrateController {
         }
     }
 
-    private mutating func set(_ value: Double) {
+    /// A new rate takes a while to reach the reports, so steady loss is
+    /// measured from then. A lower rate also forgets the loss that caused
+    /// it, which would otherwise cut again on the same evidence.
+    private mutating func set(_ value: Double, at now: UInt64) {
+        let before = rate
         rate = min(Double(maximumKbps), max(Double(floorKbps), value))
+        if rate != before { steadySince = now &+ Self.settle }
+        if rate < before {
+            samples.removeAll()
+            steady = LossTally()
+            recent = LossTally()
+        }
     }
 }
 
