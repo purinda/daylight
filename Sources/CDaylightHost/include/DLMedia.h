@@ -47,6 +47,12 @@ int32_t dl_audio_recovery_push(DLAudioRecovery *recovery, const uint8_t *packet,
                                uint8_t *output, size_t capacity);
 void dl_audio_recovery_destroy(DLAudioRecovery *recovery);
 bool dl_audio_fec_encode(uint8_t *shards, size_t length);
+// Rebuild in place the lost data shards of one block laid out as for
+// dl_audio_fec_encode. `missing` holds 1 for each lost shard of the six and
+// 0 for each received one. Parity shards are left as they are. More than
+// two lost shards, or an invalid block or map, is refused unchanged.
+bool dl_audio_fec_reconstruct(uint8_t *shards, size_t length,
+                              const uint8_t *missing, size_t missing_length);
 
 // One encoder per stream. Each call consumes 480 or 960 interleaved
 // Float32 values (5 or 10 ms of 48 kHz stereo) and returns a byte count.

@@ -51,4 +51,51 @@ final class DirectRecoveryTests: XCTestCase {
         }
         XCTAssertTrue(block.allSatisfy { $0 == 0x55 })
     }
+
+    func testEveryAudioLossPatternOfUpToTwoOfSixShardsIsRebuilt() {
+        for stride in [128, 256] {
+            let length = 6 * stride
+            var encoded = (0..<length).map { UInt8(truncatingIfNeeded: $0 * 29 + $0 / 7) }
+            XCTAssertTrue(dl_audio_fec_encode(&encoded, length))
+            for mask in 0..<64 {
+                let missing = (0..<6).map { UInt8((mask >> $0) & 1) }
+                var received = encoded
+                for i in missing.indices where missing[i] == 1 {
+                    received.replaceSubrange(i * stride..<(i + 1) * stride,
+                                             with: repeatElement(UInt8(0xbc), count: stride))
+                }
+                let recoverable = mask.nonzeroBitCount <= 2
+                var expected = received
+                if recoverable {
+                    // The four data shards, byte for byte. Parity stays as received.
+                    expected[0..<(4 * stride)] = encoded[0..<(4 * stride)]
+                }
+                let recovered = dl_audio_fec_reconstruct(&received, length, missing, 6)
+                XCTAssertEqual(recovered, recoverable, "stride \(stride) loss mask \(mask)")
+                XCTAssertTrue(received == expected, "stride \(stride) loss mask \(mask)")
+                XCTAssertEqual(missing, (0..<6).map { UInt8((mask >> $0) & 1) })
+            }
+        }
+    }
+
+    func testInvalidAudioBlockOrLossMapLeavesShardsUntouched() {
+        let missing: [UInt8] = [1, 0, 0, 0, 0, 0]
+        var block = [UInt8](repeating: 0x55, count: 6 * 256 + 8)
+        block.withUnsafeMutableBufferPointer { buffer in
+            let p = buffer.baseAddress!
+            XCTAssertFalse(dl_audio_fec_reconstruct(nil, 768, missing, 6))
+            XCTAssertFalse(dl_audio_fec_reconstruct(p, 768, nil, 6))
+            for length in [0, 6 * 128 - 1, 6 * 128 + 1, 6 * 192, 6 * 256 - 1, 6 * 256 + 1, 6 * 512] {
+                XCTAssertFalse(dl_audio_fec_reconstruct(p, length, missing, 6), "length \(length)")
+            }
+            XCTAssertFalse(dl_audio_fec_reconstruct(p, 768, missing, 5))
+            XCTAssertFalse(dl_audio_fec_reconstruct(p, 768, missing + [0], 7))
+            XCTAssertFalse(dl_audio_fec_reconstruct(p, 768, [2, 0, 0, 0, 0, 0], 6))
+            // A map inside the block it describes, at either end.
+            XCTAssertFalse(dl_audio_fec_reconstruct(p, 768, p, 6))
+            XCTAssertFalse(dl_audio_fec_reconstruct(p + 6, 768, p, 6))
+            XCTAssertFalse(dl_audio_fec_reconstruct(p, 768, p + 762, 6))
+        }
+        XCTAssertTrue(block.allSatisfy { $0 == 0x55 })
+    }
 }

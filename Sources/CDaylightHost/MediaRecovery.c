@@ -71,22 +71,54 @@ bool dl_fec_reconstruct(uint8_t *shards, size_t length, uint32_t data_count,
 
 // GameStream audio uses a fixed 4+2 matrix distinct from the video
 // coefficients. The pinned Moonlight RTP audio queue expects these rows.
-bool dl_audio_fec_encode(uint8_t *shards, size_t length) {
-    enum { data = 4, parity = 2, total = data + parity };
-    static const uint8_t coefficients[parity * data] = {
-        0x77, 0x40, 0x38, 0x0e,
-        0xc7, 0xa7, 0x0d, 0x6c
-    };
-    if (!shards || (length != total * 128 && length != total * 256)) return false;
-    const size_t stride = length / total;
-    uint8_t *rows[total];
-    for (size_t i = 0; i < total; ++i) rows[i] = shards + i * stride;
+enum { audio_data = 4, audio_parity = 2, audio_total = audio_data + audio_parity };
+static const uint8_t audio_coefficients[audio_parity * audio_data] = {
+    0x77, 0x40, 0x38, 0x0e,
+    0xc7, 0xa7, 0x0d, 0x6c
+};
+
+// Encoding and recovery use the same layout: four data shards, then two
+// parity shards, of 128 or 256 bytes each. Only the encoder calls this
+// helper without a missing-shard map.
+static bool dl_audio_fec(uint8_t *shards, size_t length,
+                         const uint8_t *missing, size_t missing_length) {
+    if (!shards || (length != audio_total * 128 && length != audio_total * 256)) return false;
+    uint8_t marks[audio_total];
+    if (missing) {
+        if (missing_length != audio_total) return false;
+        // Keep the caller's map immutable, including when buffers overlap.
+        if ((uintptr_t)missing - (uintptr_t)shards < length ||
+            (uintptr_t)shards - (uintptr_t)missing < missing_length) return false;
+        uint32_t lost = 0;
+        for (uint32_t i = 0; i < audio_total; ++i) {
+            if (missing[i] > 1) return false;
+            marks[i] = missing[i];
+            lost += marks[i];
+        }
+        if (lost > audio_parity) return false;
+        if (!lost) return true;
+    }
+    const size_t stride = length / audio_total;
+    uint8_t *rows[audio_total];
+    for (size_t i = 0; i < audio_total; ++i) rows[i] = shards + i * stride;
 
     // Small per-block storage keeps mutable codec state local without
     // introducing heap allocations on the real-time audio path.
-    _Alignas(reed_solomon) uint8_t storage[reed_solomon_bufsize(data, parity)];
-    reed_solomon *codec = reed_solomon_new_static(storage, sizeof(storage), data, parity);
+    _Alignas(reed_solomon) uint8_t storage[reed_solomon_bufsize(audio_data, audio_parity)];
+    reed_solomon *codec = reed_solomon_new_static(storage, sizeof(storage), audio_data, audio_parity);
     if (!codec) return false;
-    memcpy(codec->p, coefficients, sizeof(coefficients));
-    return reed_solomon_encode(codec, rows, total, (int)stride) == 0;
+    memcpy(codec->p, audio_coefficients, sizeof(audio_coefficients));
+    int result = missing
+        ? reed_solomon_reconstruct(codec, rows, marks, audio_total, (int)stride)
+        : reed_solomon_encode(codec, rows, audio_total, (int)stride);
+    return result == 0;
+}
+
+bool dl_audio_fec_encode(uint8_t *shards, size_t length) {
+    return dl_audio_fec(shards, length, NULL, 0);
+}
+
+bool dl_audio_fec_reconstruct(uint8_t *shards, size_t length,
+                              const uint8_t *missing, size_t missing_length) {
+    return missing && dl_audio_fec(shards, length, missing, missing_length);
 }
