@@ -224,7 +224,12 @@ final class SessionModel: ObservableObject {
                 try await start(stream, surface: view, id: id)
                 invite = stream.invite
             } catch {
-                report("Couldn’t connect to Sunshine", error)
+                if !Task.isCancelled, let failure = error as? StartupFailure,
+                   let hint = failure.daylightRecovery(on: computer.name, pairing: pairing[computer.id]) {
+                    self.failure = Failure(title: "Couldn’t connect to \(computer.name)", message: hint)
+                } else {
+                    report("Couldn’t connect to Sunshine", error)
+                }
                 finish()
                 return
             }

@@ -11,6 +11,7 @@ final class DiscoveredHostTests: XCTestCase {
         var marker = true
         var busy = false
         var input: String?
+        var launchStatus = 200
         var connectedIP = "192.168.5.7"
         var declaredIP = "192.168.5.7"
         var streamURL = "rtspenc://192.168.5.7:48010"
@@ -57,7 +58,8 @@ final class DiscoveredHostTests: XCTestCase {
                     throw SessionError.invalidResponse
                 }
                 let ip = path == "/daylight-share" ? ticketIP : connectedIP
-                return SunshineHTTP.Reply(body: Data("<root status_code=\"200\">\(fields)</root>".utf8),
+                let status = path == "/launch" || path == "/resume" ? launchStatus : 200
+                return SunshineHTTP.Reply(body: Data("<root status_code=\"\(status)\">\(fields)</root>".utf8),
                                           authenticatedPeer: secure ? DaylightIPv4(ip) : nil)
             }
         }
@@ -73,7 +75,11 @@ final class DiscoveredHostTests: XCTestCase {
         for resume in [false, true] {
             let fixture = Fixture(busy: resume)
             let client = try fixture.client()
+            let original = await client.pairingStatus(id: fixture.id)
+            XCTAssertEqual(original, .paired)
             let launch = try await fixture.launch(client)
+            let observed = await client.pairingStatus(id: fixture.id)
+            XCTAssertEqual(observed, .daylight)
             let request = try XCTUnwrap(launch.sharingRequest)
             let peer = request.endpoint
             XCTAssertEqual(peer.host, fixture.connectedIP)
@@ -114,6 +120,34 @@ final class DiscoveredHostTests: XCTestCase {
         } catch let error as StartupFailure {
             XCTAssertEqual(error.cause, .invalidResponse)
         }
+    }
+
+    func testDeviceAccessGuidanceRequiresAuthenticatedDaylightRejection() async throws {
+        for (resume, status, advice) in [
+            (false, 403, "Check Paired Devices and the allowed IP address on Studio."),
+            (true, 403, "Check Paired Devices and the allowed IP address on Studio."),
+            (false, 409, "Another device is connected. Wait for it to disconnect and try again."),
+            (true, 409, "The session changed or another device is connected. Try connecting again when the desktop is available.")
+        ] {
+            for marker in [false, true] {
+                let fixture = Fixture(marker: marker, busy: resume, launchStatus: status)
+                do {
+                    _ = try await fixture.launch(fixture.client())
+                    XCTFail("Rejected launch unexpectedly succeeded")
+                } catch let failure as StartupFailure {
+                    XCTAssertEqual(failure.step, resume ? .resume : .launch)
+                    XCTAssertEqual(failure.cause, .rejected(status))
+                    // An obsolete local label and the anonymous lookup must
+                    // never make an ordinary Sunshine 403 look like Daylight.
+                    let hint = failure.daylightRecovery(on: "Studio", pairing: marker ? .paired : .daylight)
+                    XCTAssertEqual(hint, marker ? advice : nil)
+                }
+            }
+        }
+        let offline = StartupFailure(step: .lookup, cause: .network(.ECONNREFUSED))
+        XCTAssertNil(offline.daylightRecovery(on: "Studio", pairing: .paired))
+        XCTAssertEqual(offline.daylightRecovery(on: "Studio", pairing: .daylight),
+                       "Start hosting in Daylight on Studio and try again.")
     }
 
     func testMismatchedMissingAndNonLANAddressesCannotLaunch() async throws {

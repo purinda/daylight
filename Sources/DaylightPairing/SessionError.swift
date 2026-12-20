@@ -60,7 +60,7 @@ enum SessionError: LocalizedError, Equatable {
 }
 
 /// Only locally defined stages and errors can appear in a connection alert.
-struct StartupFailure: LocalizedError {
+package struct StartupFailure: LocalizedError {
     enum Step: String {
         case lookup = "Checking Sunshine"
         case verify = "Verifying the saved pairing"
@@ -91,6 +91,31 @@ struct StartupFailure: LocalizedError {
     let step: Step
     let cause: SessionError
     var attempt = 1
+    var verifiedDaylight = false
+
+    /// An offline picker label can suggest starting the host. Only a
+    /// previously verified launch endpoint can report a policy rejection.
+    package func daylightRecovery(on name: String, pairing: PairingStatus?) -> String? {
+        if step == .lookup, pairing == .daylight {
+            switch cause {
+            case .network(.ECONNREFUSED):
+                return "Start hosting in Daylight on \(name) and try again."
+            case .connectionLost, .timedOut, .unavailable:
+                return "Check that Daylight is hosting on \(name), then check the network and allowed IP address."
+            default: return nil
+            }
+        }
+        guard verifiedDaylight else { return nil }
+        switch (step, cause) {
+        case (.launch, .rejected(403)), (.resume, .rejected(403)):
+            return "Check Paired Devices and the allowed IP address on \(name)."
+        case (.launch, .rejected(409)):
+            return "Another device is connected. Wait for it to disconnect and try again."
+        case (.resume, .rejected(409)):
+            return "The session changed or another device is connected. Try connecting again when the desktop is available."
+        default: return nil
+        }
+    }
 
     // Allowlisted codes stay useful in a screenshot without exposing request
     // URLs, addresses, credentials, or server-provided messages.
@@ -111,7 +136,7 @@ struct StartupFailure: LocalizedError {
         return "\(step.code)-\(reason)"
     }
 
-    var errorDescription: String? {
+    package var errorDescription: String? {
         let detail: String
         switch (step, cause) {
         case (.resume, .rejected(503)):

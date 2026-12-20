@@ -1,9 +1,9 @@
 import AppKit
 import CoreMedia
 import DaylightHosts
-import DaylightPairing
 import XCTest
 @testable import Daylight
+@testable import DaylightPairing
 
 private struct FixtureError: LocalizedError {
     var errorDescription: String? { "Check the fixture host." }
@@ -142,17 +142,20 @@ private actor TestHosts: HostSessions {
     let requests: [PreparedStream]
     let failForget: Bool
     let delayLaunch: Bool
+    let launchFailure: any Error
     private(set) var modes: [DesktopMode] = []
     private(set) var codecPreferences: [Bool] = []
     private var pendingPIN: (@Sendable (String) -> Void)?
     private var pairing: CheckedContinuation<Void, Error>?
     private var launch: CheckedContinuation<Void, Never>?
 
-    init(paired: Bool = true, requests: [PreparedStream] = [], failForget: Bool = false, delayLaunch: Bool = false) {
+    init(paired: Bool = true, requests: [PreparedStream] = [], failForget: Bool = false,
+         delayLaunch: Bool = false, launchFailure: any Error = FixtureError()) {
         self.paired = paired
         self.requests = requests
         self.failForget = failForget
         self.delayLaunch = delayLaunch
+        self.launchFailure = launchFailure
     }
 
     func pairingStatus(id: UUID) -> PairingStatus { paired ? .paired : .unpaired }
@@ -179,7 +182,7 @@ private actor TestHosts: HostSessions {
     func prepare(_ computer: SavedComputer, mode: DesktopMode, preferHEVC: Bool) async throws -> PreparedStream {
         modes.append(mode)
         codecPreferences.append(preferHEVC)
-        guard modes.count <= requests.count else { throw FixtureError() }
+        guard modes.count <= requests.count else { throw launchFailure }
         if delayLaunch { await withCheckedContinuation { launch = $0 } }
         return requests[modes.count - 1]
     }
@@ -318,6 +321,20 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(model.surface?.inputEnabled, true)
         model.disconnect()
         await model.operation?.value
+    }
+
+    func testBlockedDaylightAccessKeepsPairingAndIdentifiesTheHost() async throws {
+        let host = try studio()
+        let rejection = StartupFailure(step: .launch, cause: .rejected(403), verifiedDaylight: true)
+        let model = SessionModel(client: TestHosts(launchFailure: rejection))
+        await model.refreshPairing(for: host)
+        model.connect(host)
+        await model.operation?.value
+        XCTAssertEqual(model.failure?.title, "Couldn’t connect to Studio")
+        XCTAssertEqual(model.failure?.message, "Check Paired Devices and the allowed IP address on Studio.")
+        XCTAssertEqual(model.pairing[host.id], .paired)
+        XCTAssertEqual(model.phase, .idle)
+        XCTAssertNil(model.surface)
     }
 
     func testLaunchFailureDoesNotAllocateADesktop() async throws {

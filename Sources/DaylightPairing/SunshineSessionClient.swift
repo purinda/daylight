@@ -14,6 +14,9 @@ public actor SunshineSessionClient {
     private let send: SendRequest
     private let store: any PairingStore
     private var busy = false
+    // Older pairings have no picker label. Remember a verified Daylight
+    // client ID for this run without rewriting any credentials on Connect.
+    private var legacyDaylightClients = [UUID: UUID]()
 
     public init() { self.init(store: KeychainStore()) }
     init(store: any PairingStore, send: @escaping SendRequest = { http, path, query, timeout in
@@ -31,13 +34,15 @@ public actor SunshineSessionClient {
     package func pairingStatus(id: UUID) async -> PairingStatus {
         guard let pairing = try? store.load(id),
               (try? pairing.client.identity()) != nil else { return .unpaired }
-        return pairing.daylight == true ? .daylight : .paired
+        let daylight = pairing.daylight ?? (legacyDaylightClients[id] == pairing.client.id)
+        return daylight ? .daylight : .paired
     }
 
     public func forget(id: UUID) async throws {
         try Task.checkCancellation()
         guard !busy else { throw SessionError.busy }
         try store.remove(id)
+        legacyDaylightClients[id] = nil
     }
 
     public func pair(id: UUID, endpoint: HostEndpoint,
@@ -58,6 +63,7 @@ public actor SunshineSessionClient {
         pairing.daylight = verified.daylightEndpoint != nil
         try Task.checkCancellation()
         try store.save(pairing, for: id)
+        legacyDaylightClients[id] = nil
     }
 
     public func launchDesktop(id: UUID, endpoint: HostEndpoint, width: Int, height: Int,
@@ -76,6 +82,9 @@ public actor SunshineSessionClient {
         let (port, _) = try await publicInfo(id, at: endpoint, recover: true)
         let (http, initial) = try await authenticate(id, at: endpoint, port: port, pairing: pairing)
         let client = pairing.client
+        if pairing.daylight == nil {
+            legacyDaylightClients[id] = initial.daylightEndpoint == nil ? nil : client.id
+        }
         var server = try DesktopStatus(initial.response)
         let desktop = try await request(.applications, http, query: client.query()) { reply, _ in try reply.desktopID() }
         if server.current != 0 {
@@ -102,7 +111,8 @@ public actor SunshineSessionClient {
             + "&localAudioPlayMode=0&surroundAudioInfo=196610&hdrMode=0"
             + "&remoteControllersBitmap=0&gcmap=0&gcpersist=0"
             + String(cString: LiGetLaunchUrlQueryParameters())
-        let (url, inputAllowed) = try await request(operation, http, query: query) { reply, peer in
+        let (url, inputAllowed) = try await request(operation, http, query: query,
+                                                    verifiedDaylight: initial.daylightEndpoint != nil) { reply, peer in
             let url = try reply.sessionURL(resumed: operation == .resume)
             if let bound = initial.daylightEndpoint {
                 guard peer?.literal == bound.host, let streamURL = url, let parts = URLComponents(string: streamURL),
@@ -164,7 +174,8 @@ public actor SunshineSessionClient {
     }
 
     private func request<T>(_ step: StartupFailure.Step, _ http: SunshineHTTP, query: String,
-                            recover: Bool = false, decode: (SunshineResponse, DaylightIPv4?) throws -> T) async throws -> T {
+                            recover: Bool = false, verifiedDaylight: Bool = false,
+                            decode: (SunshineResponse, DaylightIPv4?) throws -> T) async throws -> T {
         let timeout: TimeInterval = step == .resume || step == .launch ? 30 : 5
         // Only Connect's initial, anonymous status check is replayable. Each
         // call to send creates a fresh Exchange and NWConnection for the same host.
@@ -183,13 +194,15 @@ public actor SunshineSessionClient {
                     try await Task.sleep(for: .milliseconds(250))
                     continue
                 }
+                let cause: SessionError
                 switch error {
                 case .changedCertificate, .changedHost, .unauthorized, .noDesktop: throw error
                 // The PIN meanings of these XML statuses only apply to /pair.
-                case .pinExpired: throw StartupFailure(step: step, cause: .rejected(408), attempt: attempt)
-                case .pairingBusy: throw StartupFailure(step: step, cause: .rejected(409), attempt: attempt)
-                default: throw StartupFailure(step: step, cause: error, attempt: attempt)
+                case .pinExpired: cause = .rejected(408)
+                case .pairingBusy: cause = .rejected(409)
+                default: cause = error
                 }
+                throw StartupFailure(step: step, cause: cause, attempt: attempt, verifiedDaylight: verifiedDaylight)
             }
         }
     }
