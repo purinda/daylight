@@ -1,0 +1,102 @@
+import XCTest
+@testable import DaylightHosting
+@testable import DaylightPairing
+
+final class DirectWakeTests: XCTestCase {
+    private struct Pair {
+        let hostDER: Data
+        let clientDER: Data
+        let host: DirectPeerIdentity
+        let client: DirectPeerIdentity
+
+        init() throws {
+            let server = try ClientCredentials.generate()
+            let device = try ClientCredentials.generate()
+            hostDER = try ClientCredentials.certificateDER(server.certificate)
+            clientDER = try ClientCredentials.certificateDER(device.certificate)
+            host = try DirectPeerIdentity(local: server, peerDER: clientDER, role: .host)
+            client = try DirectPeerIdentity(local: device, peerDER: hostDER, role: .client)
+        }
+    }
+
+    private let hostID = UUID()
+    private let now = Date(timeIntervalSince1970: 1_800_000_000.123)
+
+    func testOnlyAFreshRequestSignedByThePairedClientIdentifiesIt() throws {
+        let pair = try Pair()
+        let other = try Pair()
+        let identities = [(peer: other.clientDER, identity: other.host), (peer: pair.clientDER, identity: pair.host)]
+        let wire = try DirectWakeRequest.make(by: pair.client, for: hostID, at: now)
+        XCTAssertEqual(wire.count, DirectWakeRequest.size)
+        let request = try DirectWakeRequest(wire: wire)
+        XCTAssertEqual(request.issuedMilliseconds, 1_800_000_000_123)
+        XCTAssertEqual(try request.verify(host: hostID, now: now.addingTimeInterval(59), identities: identities),
+                       pair.clientDER)
+
+        XCTAssertThrowsError(try request.verify(host: UUID(), now: now, identities: identities)) {
+            XCTAssertEqual($0 as? DirectWakeRequest.Failure, .otherHost)
+        }
+        for skew in [-61.0, 61.0] {
+            XCTAssertThrowsError(try request.verify(host: hostID, now: now.addingTimeInterval(skew),
+                                                    identities: identities)) {
+                XCTAssertEqual($0 as? DirectWakeRequest.Failure, .expired)
+            }
+        }
+        XCTAssertThrowsError(try request.verify(host: hostID, now: now, identities: [identities[0]])) {
+            XCTAssertEqual($0 as? DirectWakeRequest.Failure, .unknownPeer)
+        }
+        // Every signed field is bound. Reserved bytes are refused when parsed.
+        for index in [36, 52, 75] {
+            var modified = wire
+            modified[index] ^= 1
+            let tampered = try DirectWakeRequest(wire: modified)
+            XCTAssertThrowsError(try tampered.verify(host: tampered.host, now: tampered.issued,
+                                                     identities: identities)) {
+                XCTAssertEqual($0 as? DirectWakeRequest.Failure, .untrusted)
+            }
+        }
+        // The host's own key cannot request a rendezvous with itself.
+        XCTAssertThrowsError(try DirectWakeRequest.make(by: pair.host, for: hostID, at: now))
+    }
+
+    func testMalformedRequestsAreRejectedBeforeAnySignatureCheck() throws {
+        let wire = try DirectWakeRequest.make(by: Pair().client, for: hostID, at: now)
+        for bad in [wire.dropLast(), wire + Data([0]), Data("DLW2".utf8) + wire.dropFirst(4)] {
+            XCTAssertThrowsError(try DirectWakeRequest(wire: Data(bad))) {
+                XCTAssertEqual($0 as? DirectWakeRequest.Failure, .malformed)
+            }
+        }
+        var reserved = wire
+        reserved[99] = 1
+        XCTAssertThrowsError(try DirectWakeRequest(wire: reserved))
+        // Slices keep their original indices.
+        XCTAssertNoThrow(try DirectWakeRequest(wire: (Data([9]) + wire).dropFirst()))
+    }
+
+    func testEachAuthenticatedNonceIsAcceptedOnceUntilItsWindowCloses() throws {
+        let pair = try Pair()
+        var replay = DirectWakeReplay()
+        let first = try DirectWakeRequest(wire: DirectWakeRequest.make(by: pair.client, for: hostID, at: now))
+        try replay.admit(first, now: now)
+        XCTAssertThrowsError(try replay.admit(first, now: now.addingTimeInterval(59))) {
+            XCTAssertEqual($0 as? DirectWakeRequest.Failure, .replayed)
+        }
+        // After its window the time check rejects it, so it can be forgotten.
+        XCTAssertNoThrow(try replay.admit(first, now: now.addingTimeInterval(61)))
+
+        // The cache reads only the nonce and time, so vary the nonce in place.
+        let template = try DirectWakeRequest.make(by: pair.client, for: hostID, at: now)
+        func request(_ number: Int) throws -> DirectWakeRequest {
+            var wire = template
+            wire.replaceSubrange(52..<60, with: withUnsafeBytes(of: UInt64(number).bigEndian) { Data($0) })
+            return try DirectWakeRequest(wire: wire)
+        }
+        var full = DirectWakeReplay()
+        for number in 0..<DirectWakeReplay.capacity { try full.admit(request(number), now: now) }
+        let extra = try request(DirectWakeReplay.capacity)
+        XCTAssertThrowsError(try full.admit(extra, now: now)) {
+            XCTAssertEqual($0 as? DirectWakeRequest.Failure, .overloaded)
+        }
+        XCTAssertNoThrow(try full.admit(extra, now: now.addingTimeInterval(61)))
+    }
+}

@@ -40,6 +40,9 @@ struct HostRun: Sendable {
     let securePort: UInt16
     let streamPort: UInt16?
     let directPeer: @Sendable (Data) throws -> (DirectPeerLease, HostRoute.Binding)
+    /// Authenticate a relayed wake request and return the paired, allowed
+    /// peer that signed it. Each request is accepted once.
+    let acceptWake: @Sendable (Data) throws -> Data
     let approve: @Sendable (String) throws -> Void
     let pendingPairing: @Sendable () -> HostPairingRequest?
     let pairWithAccess: @Sendable (UUID, String?, HostAccess) throws -> Void
@@ -90,6 +93,8 @@ final class HostRuntime: @unchecked Sendable {
     private let probeHEVC: @Sendable () async -> HEVCOffer?
     private let store: HostIdentityStore?
     private var pendingRevocation: Data?
+    /// Outlives runs, so restarting hosting cannot make a request acceptable again.
+    private var wakes = DirectWakeReplay()
     enum Failure: Error { case unavailable, invalidConfiguration }
     private let queue = DispatchQueue(label: "app.daylight.host.control", qos: .userInitiated)
     private let queueKey = DispatchSpecificKey<Bool>()
@@ -116,6 +121,10 @@ final class HostRuntime: @unchecked Sendable {
         var hevc: HEVCOffer?
         var authorization: Authorization?
         var savedHosting: SavedHosting?
+        /// One rendezvous at a time per peer. A newer request replaces it.
+        var pendingDirectPeers = [Data: DirectPeerLease]()
+        /// The served link per peer. Only a successful new link replaces it,
+        /// so a stale or repeated request cannot interrupt a working desktop.
         var directPeers = [Data: DirectPeerLease]()
         /// Every served direct link, launched or not, until it ends.
         var directSessions = [ObjectIdentifier: DirectHostSession]()
@@ -152,6 +161,20 @@ final class HostRuntime: @unchecked Sendable {
             monitor = network.watch(on: queue)
         }
 
+        /// Revoke the matching links and rendezvous attempts, or all of them.
+        func retireDirectPeers(_ peer: Data? = nil) {
+            for leases in [pendingDirectPeers, directPeers] {
+                for (key, lease) in leases where peer == nil || key == peer { lease.revoke() }
+            }
+            if let peer {
+                pendingDirectPeers[peer] = nil
+                directPeers[peer] = nil
+            } else {
+                pendingDirectPeers.removeAll()
+                directPeers.removeAll()
+            }
+        }
+
         func endStream(_ reason: DirectEndReason = .endedByHost) {
             authorization = nil
             current = nil
@@ -170,8 +193,7 @@ final class HostRuntime: @unchecked Sendable {
             direct = nil
             directSessions.values.forEach { $0.end(.hostStopped) }
             directSessions.removeAll()
-            directPeers.values.forEach { $0.revoke() }
-            directPeers.removeAll()
+            retireDirectPeers()
             publication?.stop()
             monitor.cancel()
             authorization = nil
@@ -320,9 +342,12 @@ final class HostRuntime: @unchecked Sendable {
                         guard let service = self.service, service.generation == generation,
                               service.savedHosting != nil, service.route.available else { throw CancellationError() }
                         let lease = try DirectPeerLease(service.pairing.directIdentity(for: peer))
-                        service.directPeers.updateValue(lease, forKey: peer)?.revoke()
+                        service.pendingDirectPeers.updateValue(lease, forKey: peer)?.revoke()
                         return (lease, service.route.binding)
                     }
+                }, acceptWake: { [weak self] wire in
+                    guard let self else { throw CancellationError() }
+                    return try self.acceptWake(wire, generation: generation)
                 }, approve: { [weak self] pin in
                     guard let self else { throw CancellationError() }
                     try self.queue.sync {
@@ -434,7 +459,7 @@ final class HostRuntime: @unchecked Sendable {
                 _ = daylight_host_revoke(handle, Array(SHA256.hash(data: peer)))
             }
             for peer in expected.certificates where expected.permissions[peer] != permissions[peer] {
-                service.directPeers.removeValue(forKey: peer)?.revoke()
+                service.retireDirectPeers(peer)
             }
             do {
                 let saved = try service.pairing.updateAccess(permissions, expected: expected)
@@ -466,7 +491,7 @@ final class HostRuntime: @unchecked Sendable {
             guard let service, service.generation == generation else { throw CancellationError() }
             if service.authorization?.peer == der { service.authorization = nil }
             if daylight_host_revoke(handle, Array(SHA256.hash(data: der))) { service.endStream(.revoked) }
-            service.directPeers.removeValue(forKey: der)?.revoke()
+            service.retireDirectPeers(der)
             do { try service.pairing.revoke(der) }
             catch {
                 // Stop immediately and retry before opening any new listener.
@@ -482,10 +507,13 @@ final class HostRuntime: @unchecked Sendable {
         let session = DirectHostSession(link: link, peer: peer)
         do {
             try queue.sync {
-                // Only the live lease this run issued for this peer can serve it.
+                // Only the live lease this run issued for this peer's latest
+                // rendezvous can serve it. The new link replaces the previous one.
                 guard let service, service.generation == generation, service.savedHosting != nil,
-                      let lease = service.directPeers[peer], lease === link.lease, !lease.isRevoked
+                      let lease = service.pendingDirectPeers[peer], lease === link.lease, !lease.isRevoked
                 else { throw CancellationError() }
+                service.pendingDirectPeers[peer] = nil
+                service.directPeers.updateValue(lease, forKey: peer)?.revoke()
                 service.directSessions[ObjectIdentifier(session)] = session
             }
         } catch {
@@ -501,6 +529,24 @@ final class HostRuntime: @unchecked Sendable {
         }, ended: { [weak self] session, _ in
             self?.queue.async { self?.directEnded(session, generation: generation) }
         })
+    }
+
+    private func acceptWake(_ wire: Data, generation: UUID) throws -> Data {
+        let request = try DirectWakeRequest(wire: wire)
+        return try queue.sync {
+            guard let service, service.generation == generation, service.savedHosting != nil,
+                  service.route.available else { throw CancellationError() }
+            let list = service.pairing.accessList
+            // Directory membership never authenticates: only a saved pairing
+            // with connection access can sign an acceptable request.
+            let identities = list.certificates.compactMap { peer in
+                (try? service.pairing.directIdentity(for: peer)).map { (peer: peer, identity: $0) }
+            }
+            let now = Date()
+            let peer = try request.verify(host: service.pairing.id, now: now, identities: identities)
+            try wakes.admit(request, now: now)
+            return peer
+        }
     }
 
     /// The same saved access, controller rule and Rust session state as a LAN

@@ -57,7 +57,7 @@ struct DirectClaim: Equatable, Sendable {
         withUnsafeBytes(of: seconds.bigEndian) { payload.append(contentsOf: $0) }
         payload.append(session)
         payload.append(fingerprint)
-        return payload + (try identity.sign(payload))
+        return payload + (try identity.sign(payload, for: .claim))
     }
 
     static func verified(_ bytes: Data, by identity: DirectPeerIdentity, coordinator: DirectEndpoint,
@@ -68,7 +68,7 @@ struct DirectClaim: Equatable, Sendable {
         guard max(issued, seconds) - min(issued, seconds) <= 30,
               data[16..<32].contains(where: { $0 != 0 }), data[32..<64].contains(where: { $0 != 0 })
         else { throw DirectError.invalidResponse }
-        do { try identity.verify(data.prefix(64), signature: Data(data.suffix(256))) }
+        do { try identity.verify(data.prefix(64), signature: Data(data.suffix(256)), for: .claim) }
         catch { throw DirectError.untrustedPeer }
         return try Self(endpoint: DirectEndpoint(bytes: data.prefix(6), coordinator: coordinator),
                         session: Data(data[16..<32]), fingerprint: Data(data[32..<64]))

@@ -20,10 +20,10 @@ final class DirectPeerIdentityTests: XCTestCase {
         XCTAssertEqual(host.role.rawValue, 1)
         XCTAssertEqual(client.role.rawValue, 2)
 
-        let signature = try host.sign(payload)
+        let signature = try host.sign(payload, for: .claim)
         XCTAssertEqual(signature.count, 256)
-        try client.verify(payload, signature: signature)
-        try host.verify(payload, signature: client.sign(payload))
+        try client.verify(payload, signature: signature, for: .claim)
+        try host.verify(payload, signature: client.sign(payload, for: .claim), for: .claim)
 
         // Check the exact signed bytes independently, including direction.
         let cert = try XCTUnwrap(SecCertificateCreateWithData(nil, serverDER as CFData))
@@ -46,24 +46,28 @@ final class DirectPeerIdentityTests: XCTestCase {
         let client = try DirectPeerIdentity(local: device, peerDER: serverDER, role: .client)
         let otherClient = try DirectPeerIdentity(local: other, peerDER: serverDER, role: .client)
         let otherHost = try DirectPeerIdentity(local: other, peerDER: deviceDER, role: .host)
-        let signature = try host.sign(payload)
+        let signature = try host.sign(payload, for: .claim)
         XCTAssertNotEqual(client.pairID, otherClient.pairID)
-        XCTAssertThrowsError(try host.verify(payload, signature: signature))
-        XCTAssertThrowsError(try otherClient.verify(payload, signature: signature))
-        XCTAssertThrowsError(try client.verify(payload, signature: otherHost.sign(payload)))
+        XCTAssertThrowsError(try host.verify(payload, signature: signature, for: .claim))
+        XCTAssertThrowsError(try otherClient.verify(payload, signature: signature, for: .claim))
+        XCTAssertThrowsError(try client.verify(payload, signature: otherHost.sign(payload, for: .claim), for: .claim))
+        // A rendezvous claim can never be presented as a wake request, or the reverse.
+        XCTAssertThrowsError(try client.verify(payload, signature: signature, for: .wake))
+        try client.verify(payload, signature: host.sign(payload, for: .wake), for: .wake)
+        XCTAssertThrowsError(try client.verify(payload, signature: host.sign(payload, for: .wake), for: .claim))
 
         var modified = payload
         modified[0] ^= 1
-        XCTAssertThrowsError(try client.verify(modified, signature: signature))
+        XCTAssertThrowsError(try client.verify(modified, signature: signature, for: .claim))
         var invalid = signature
         invalid[255] ^= 1
-        XCTAssertThrowsError(try client.verify(payload, signature: invalid))
+        XCTAssertThrowsError(try client.verify(payload, signature: invalid, for: .claim))
         for length in [0, 63, 65] {
-            XCTAssertThrowsError(try host.sign(Data(count: length)))
-            XCTAssertThrowsError(try client.verify(Data(count: length), signature: signature))
+            XCTAssertThrowsError(try host.sign(Data(count: length), for: .claim))
+            XCTAssertThrowsError(try client.verify(Data(count: length), signature: signature, for: .claim))
         }
         for length in [0, 255, 257] {
-            XCTAssertThrowsError(try client.verify(payload, signature: Data(count: length)))
+            XCTAssertThrowsError(try client.verify(payload, signature: Data(count: length), for: .claim))
         }
     }
 
@@ -96,7 +100,7 @@ final class DirectPeerIdentityTests: XCTestCase {
         store.save(Pairing(client: device, serverDER: serverDER, daylight: true), for: server.id)
         let identity = try await client.directPeerIdentity(for: server.id)
         let host = try DirectPeerIdentity(local: server, peerDER: deviceDER, role: .host)
-        try host.verify(payload, signature: identity.sign(payload))
+        try host.verify(payload, signature: identity.sign(payload, for: .claim), for: .claim)
         try await client.forget(id: server.id)
         do {
             _ = try await client.directPeerIdentity(for: server.id)

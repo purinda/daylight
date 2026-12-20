@@ -24,9 +24,16 @@ final class DirectSession: Sendable {
                               coordinator: coordinator, timeout: timeout)
     }
 
+    /// - Parameter wake: asks the host to meet this client, for example by a
+    ///   signed request relayed through the account directory.
     static func connect(to id: UUID, using client: SunshineSessionClient, coordinator: DirectEndpoint,
-                        timeout: Duration = .seconds(12)) async throws -> DirectSession {
+                        timeout: Duration = .seconds(12),
+                        wake: @Sendable (DirectPeerIdentity) async throws -> Void = { _ in }) async throws -> DirectSession {
         let lease = try await client.beginDirectConnection(to: id)
+        do { try await wake(lease.identity) } catch {
+            lease.revoke()
+            throw error
+        }
         return try await open(lease, local: coordinator.address == .loopback ? .loopback : .any,
                               allowed: nil, coordinator: coordinator, timeout: timeout)
     }

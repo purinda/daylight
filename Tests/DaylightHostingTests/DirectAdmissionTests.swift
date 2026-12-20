@@ -221,7 +221,11 @@ final class DirectAdmissionTests: LoopbackTestCase {
         let initialActivity = await session(hosting.run)
         let initial = try XCTUnwrap(initialActivity)
 
-        // A new rendezvous for the same peer retires the previous link at once.
+        // A rendezvous attempt alone, such as one a repeated request started,
+        // never interrupts the working link.
+        let (attempt, _) = try hosting.run.directPeer(peer)
+        XCTAssertFalse(first.isRevoked)
+        // A newer attempt replaces it, and a served new link replaces the old one.
         var resume = request
         resume.resume = true
         resume.width = 3840
@@ -231,6 +235,7 @@ final class DirectAdmissionTests: LoopbackTestCase {
         resume.maximumBitrateKbps = 900_000
         let (second, reconnected) = try await connect(hosting.run, peer)
         defer { reconnected.close() }
+        XCTAssertTrue(attempt.isRevoked)
         XCTAssertTrue(first.isRevoked)
         reconnected.channel.send(.launch(resume))
         guard case .launched(let reply) = try await reconnected.message() else { return XCTFail("Not resumed") }
@@ -297,6 +302,44 @@ final class DirectAdmissionTests: LoopbackTestCase {
         let (replacedHost, replacedClient) = try await DirectLoopbackPeers().connect()
         defer { replacedClient.stop() }
         XCTAssertThrowsError(try DirectSession.attach(stale, replacedHost))
+    }
+
+    func testRelayedWakeIdentifiesOnlyAnAllowedPairedClientOnce() async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        let (client, peer) = try await pair(hosting.run)
+        let (other, _) = try await pair(hosting.run)
+        let lease = try await client.beginDirectConnection(to: hosting.run.id)
+        let wire = try DirectWakeRequest.make(by: lease.identity, for: hosting.run.id)
+        XCTAssertEqual(try hosting.run.acceptWake(wire), peer)
+        XCTAssertThrowsError(try hosting.run.acceptWake(wire)) {
+            XCTAssertEqual($0 as? DirectWakeRequest.Failure, .replayed)
+        }
+        XCTAssertThrowsError(try hosting.run.acceptWake(DirectWakeRequest.make(by: lease.identity, for: UUID()))) {
+            XCTAssertEqual($0 as? DirectWakeRequest.Failure, .otherHost)
+        }
+        // A request signed for another host's pairing is unknown here.
+        let elsewhere = try await startHosting()
+        defer { elsewhere.host.stop() }
+        _ = try await other.pair(id: elsewhere.run.id,
+                                 endpoint: HostEndpoint(host: "127.0.0.1", port: Int(elsewhere.run.port))) { pin in
+            try? elsewhere.run.approve(pin)
+        }
+        let foreign = try await other.beginDirectConnection(to: elsewhere.run.id)
+        XCTAssertThrowsError(try hosting.run.acceptWake(DirectWakeRequest.make(by: foreign.identity,
+                                                                               for: hosting.run.id))) {
+            XCTAssertEqual($0 as? DirectWakeRequest.Failure, .unknownPeer)
+        }
+        // Withdrawing connection access makes the same client unknown at once.
+        let activity = await hosting.run.activity()
+        let devices = try XCTUnwrap(activity).devices
+        var permissions = devices.permissions
+        permissions[peer] = .review
+        _ = try hosting.run.updateAccess(permissions, devices)
+        XCTAssertThrowsError(try hosting.run.acceptWake(DirectWakeRequest.make(by: lease.identity,
+                                                                               for: hosting.run.id))) {
+            XCTAssertEqual($0 as? DirectWakeRequest.Failure, .unknownPeer)
+        }
     }
 
     func testAccessChangeRevocationEndsTheDesktopBeforeTheSettingIsSaved() async throws {

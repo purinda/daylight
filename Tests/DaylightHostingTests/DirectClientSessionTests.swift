@@ -1,0 +1,243 @@
+import CoreMedia
+import DaylightHosts
+import XCTest
+import os
+@testable import DaylightDiscovery
+@testable import DaylightHosting
+@testable import DaylightPairing
+
+/// Records the client media pipeline's calls without decoding.
+final class FakeClientMedia: DirectClientMedia, @unchecked Sendable {
+    struct Calls: Equatable {
+        var started = 0
+        var stopped = 0
+        var controls: [Data] = []
+    }
+    let configuration: DirectMediaConfiguration
+    let sendControl: @Sendable (Data) -> Void
+    let failed: @Sendable (Error) -> Void
+    private let state = OSAllocatedUnfairLock(initialState: Calls())
+    var calls: Calls { state.withLock { $0 } }
+    var bitrateAdjustmentPercent: Int { -20 }
+
+    init(_ configuration: DirectMediaConfiguration, sendControl: @escaping @Sendable (Data) -> Void,
+         failed: @escaping @Sendable (Error) -> Void) {
+        self.configuration = configuration
+        self.sendControl = sendControl
+        self.failed = failed
+    }
+
+    func start() { state.withLock { $0.started += 1 } }
+    func receiveControl(_ message: Data) { state.withLock { $0.controls.append(message) } }
+    func stop() { state.withLock { $0.stopped += 1 } }
+}
+
+final class FakeClientMediaFactory: Sendable {
+    private let made = OSAllocatedUnfairLock(initialState: [FakeClientMedia]())
+    var media: [FakeClientMedia] { made.withLock { $0 } }
+
+    var factory: DirectClientMediaFactory {
+        { [made] configuration, _, _, sendControl, failed in
+            let media = FakeClientMedia(configuration, sendControl: sendControl, failed: failed)
+            made.withLock { $0.append(media) }
+            return media
+        }
+    }
+}
+
+@MainActor
+final class DirectClientSessionTests: LoopbackTestCase {
+    private let request = DirectLaunchRequest(resume: false, width: 3840, height: 2160, fps: 60, hevc: true,
+                                              audio: false, startBitrateKbps: 60_000, maximumBitrateKbps: 80_000,
+                                              sharing: [])
+    private let keyA = Data([0, 0, 0, 10, 3, 0, 0, 0, 0, 0x41, 0x80, 0, 0, 0])
+
+    private struct Hosting {
+        let host: EmbeddedHost
+        let run: HostRun
+        let media: FakeDirectMediaFactory
+        let input: RecordingInput
+    }
+
+    private func startHosting(input allowed: Bool = true) async throws -> Hosting {
+        let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter(),
+                                              store: HostIdentityStore(storage: MemoryHostIdentityStorage())))
+        let media = FakeDirectMediaFactory()
+        let input = RecordingInput()
+        let desktop: @Sendable (HostAccess) -> HostDesktop = { access in
+            let factory: HostInputFactory?
+            if access.input { factory = { _, _ in input } } else { factory = nil }
+            return HostDesktop(input: factory, open: HostDesktop.synthetic.open)
+        }
+        let settings = HostRuntime.SavedHosting(inputReady: true, directMedia: media.factory, desktop: desktop)
+        let run = try await host.start(name: "Studio", on: .loopback, streaming: true, sharing: true,
+                                       savedHosting: settings)
+        return Hosting(host: host, run: run, media: media, input: input)
+    }
+
+    private func pair(_ run: HostRun, access: HostAccess = .all) async throws -> (SunshineSessionClient, Data) {
+        let store = IsolatedPairings()
+        let client = SunshineSessionClient(store: store)
+        let endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))
+        try await client.pair(id: run.id, endpoint: endpoint) { pin in
+            do { try run.approve(pin) } catch { XCTFail("Local approval failed") }
+        }
+        let der = try ClientCredentials.certificateDER(XCTUnwrap(store.load(run.id)).client.certificate)
+        if access != .all {
+            let activity = await run.activity()
+            let devices = try XCTUnwrap(activity).devices
+            var permissions = devices.permissions
+            permissions[der] = access
+            _ = try run.updateAccess(permissions, devices)
+        }
+        return (client, der)
+    }
+
+    /// Both ends of an authenticated loopback link, each bound to its own pairing lease.
+    private func link(_ run: HostRun, _ client: SunshineSessionClient, _ peer: Data) async throws -> DirectSession {
+        let (lease, _) = try run.directPeer(peer)
+        let (host, device) = try await DirectLoopbackPeers().connect()
+        try run.serveDirect(DirectSession.attach(lease, host), peer)
+        return try await DirectSession.attach(client.beginDirectConnection(to: run.id), device)
+    }
+
+    private func wait(_ condition: @escaping () async -> Bool, file: StaticString = #filePath,
+                      line: UInt = #line) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if await condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("Condition not reached", file: file, line: line)
+        throw CancellationError()
+    }
+
+    func testClientPlaysSendsInputExchangesMediaControlAndHearsTheHostEnding() async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        let (client, peer) = try await pair(hosting.run)
+        let receivers = FakeClientMediaFactory()
+        let session = try await DirectClientSession.launch(request, over: link(hosting.run, client, peer),
+                                                           media: receivers.factory)
+        XCTAssertEqual(session.reply.media.width, 3840)
+        XCTAssertTrue(session.reply.inputAllowed)
+        XCTAssertFalse(session.send(input: keyA), "Input waits for play")
+        let host = try XCTUnwrap(hosting.media.media.first)
+        XCTAssertEqual(host.calls.started, 0)
+
+        let ended = OSAllocatedUnfairLock<[DirectEndReason]>(initialState: [])
+        try session.play(video: { _, _ in true }, ended: { reason in ended.withLock { $0.append(reason) } })
+        let receiver = try XCTUnwrap(receivers.media.first)
+        XCTAssertEqual(receiver.calls.started, 1)
+        XCTAssertEqual(receiver.configuration, session.reply.media)
+        try await wait { host.calls.started == 1 }
+        XCTAssertTrue(session.send(input: keyA))
+        try await wait { hosting.input.count == 1 }
+        XCTAssertFalse(session.send(input: Data(count: DirectControlFrame.maximumInput + 1)))
+        host.sendControl(Data([7]))
+        try await wait { receiver.calls.controls == [Data([7])] }
+        receiver.sendControl(Data([8]))
+        try await wait { host.calls.controls == [Data([8])] }
+        XCTAssertEqual(session.bitrateAdjustmentPercent, -20)
+        try await wait { session.estimatedRTT != nil }
+
+        let activity = await hosting.run.activity()
+        hosting.run.endSession(try XCTUnwrap(activity?.session?.id))
+        try await wait { ended.withLock { $0 } == [.endedByHost] }
+        XCTAssertEqual(receiver.calls.stopped, 1)
+        XCTAssertFalse(session.send(input: keyA))
+        XCTAssertThrowsError(try session.play(video: { _, _ in true }, ended: { _ in })) {
+            XCTAssertEqual($0 as? DirectClientSession.Failure, .ended(.endedByHost))
+        }
+    }
+
+    func testClientStopReleasesTheHostAndRefusalsOrSilenceCloseTheLink() async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        let (client, peer) = try await pair(hosting.run)
+        let session = try await DirectClientSession.launch(request, over: link(hosting.run, client, peer),
+                                                           media: FakeClientMediaFactory().factory)
+        try session.play(video: { _, _ in true }, ended: { _ in })
+        try await wait { hosting.media.media.first?.calls.started == 1 }
+        session.stop()
+        try await wait { await hosting.run.activity()?.session == nil }
+        XCTAssertEqual(hosting.media.media.first?.calls.stopped, 1)
+
+        var odd = request
+        odd.height = 2161
+        let refused = try await link(hosting.run, client, peer)
+        do {
+            _ = try await DirectClientSession.launch(odd, over: refused, media: FakeClientMediaFactory().factory)
+            XCTFail("An invalid launch was accepted")
+        } catch {
+            XCTAssertEqual(error as? DirectClientSession.Failure, .refused(.invalidRequest))
+        }
+        XCTAssertTrue(refused.isRevoked)
+
+        // A peer that never answers cannot hold the client.
+        let (hostSide, device) = try await DirectLoopbackPeers().connect()
+        defer { hostSide.stop() }
+        let silent = try await DirectSession.attach(client.beginDirectConnection(to: hosting.run.id), device)
+        do {
+            _ = try await DirectClientSession.launch(request, over: silent, media: FakeClientMediaFactory().factory,
+                                                     timeout: .milliseconds(200))
+            XCTFail("A silent host launched")
+        } catch {
+            XCTAssertEqual(error as? DirectClientSession.Failure, .timedOut)
+        }
+        XCTAssertTrue(silent.isRevoked)
+    }
+
+    func testClientWithoutControlAccessSendsNoInput() async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        var viewOnly = HostAccess.all
+        viewOnly.input = false
+        let (client, peer) = try await pair(hosting.run, access: viewOnly)
+        let session = try await DirectClientSession.launch(request, over: link(hosting.run, client, peer),
+                                                           media: FakeClientMediaFactory().factory)
+        XCTAssertFalse(session.reply.inputAllowed)
+        try session.play(video: { _, _ in true }, ended: { _ in })
+        try await wait { hosting.media.media.first?.calls.started == 1 }
+        XCTAssertFalse(session.send(input: keyA))
+        session.stop()
+    }
+
+    func testWakeServiceServesOnlyVerifiedRequestsOnceAndStopsCleanly() async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        let (client, peer) = try await pair(hosting.run)
+        let (requests, deliver) = AsyncStream<ConnectionRequest>.makeStream()
+        let devices = OSAllocatedUnfairLock(initialState: [DirectTransport]())
+        let connected = OSAllocatedUnfairLock(initialState: [Data]())
+        let service = DirectWakeService(run: hosting.run, requests: requests) { run, peer in
+            connected.withLock { $0.append(peer) }
+            let (lease, _) = try run.directPeer(peer)
+            let (host, device) = try await DirectLoopbackPeers().connect()
+            devices.withLock { $0.append(device) }
+            return try DirectSession.attach(lease, host)
+        }
+        defer { service.stop() }
+        let lease = try await client.beginDirectConnection(to: hosting.run.id)
+        let wake = try DirectWakeRequest.make(by: lease.identity, for: hosting.run.id)
+        deliver.yield(ConnectionRequest(id: UUID(), payload: Data(repeating: 1, count: 64)))
+        deliver.yield(ConnectionRequest(id: UUID(), payload: wake))
+        deliver.yield(ConnectionRequest(id: UUID(), payload: wake))
+        try await wait { devices.withLock { $0.count } == 1 }
+        XCTAssertEqual(connected.withLock { $0 }, [peer])
+
+        // The served link carries a normal launch through saved access.
+        let device = try XCTUnwrap(devices.withLock { $0.first })
+        let session = try await DirectClientSession.launch(request, over: DirectSession.attach(lease, device),
+                                                           media: FakeClientMediaFactory().factory)
+        XCTAssertEqual(session.reply.media.height, 2160)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(connected.withLock { $0 }.count, 1, "A replayed request started another rendezvous")
+        service.stop()
+        deliver.yield(ConnectionRequest(id: UUID(), payload: try DirectWakeRequest.make(by: lease.identity,
+                                                                                         for: hosting.run.id)))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(connected.withLock { $0 }.count, 1)
+        session.stop()
+    }
+}
