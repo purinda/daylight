@@ -3,6 +3,7 @@ import Darwin
 import DaylightPairing
 import Network
 import XCTest
+import os
 @testable import DaylightHosting
 
 final class DirectTransportTests: XCTestCase {
@@ -100,6 +101,70 @@ final class DirectTransportTests: XCTestCase {
         host.stop()
     }
 
+    func testAnAcceptCancelledBeforeItWaitsEndsAtOnceAndTakesNoStream() async throws {
+        let (host, client) = try await DirectLoopbackPeers().connect()
+        defer { host.stop(); client.stop() }
+        let queue = DispatchQueue(label: "test.daylight.direct.stream")
+        // Without a timeout, only its cancellation can end this accept.
+        let cancelled = Accepting(cancelledFirst: true) { try await host.acceptStream(on: queue) }
+        try await until(.seconds(1), "The cancelled accept kept waiting") { cancelled.ending != nil }
+        assertCancelled(cancelled)
+        try await assertTheNextAcceptTakesTheClientsStream(host, client, on: queue)
+    }
+
+    func testCancellingAWaitingAcceptEndsItAndLeavesTheStreamToTheNext() async throws {
+        let (host, client) = try await DirectLoopbackPeers().connect()
+        defer { host.stop(); client.stop() }
+        let queue = DispatchQueue(label: "test.daylight.direct.stream")
+        let waiting = Accepting { try await host.acceptStream(on: queue) }
+        // The accept asks for the stream as soon as it starts. Whether or not
+        // it already waits when the cancellation lands, it ends at once.
+        try await until { waiting.started }
+        waiting.cancel()
+        try await until(.seconds(1), "The cancelled accept kept waiting") { waiting.ending != nil }
+        assertCancelled(waiting)
+        try await assertTheNextAcceptTakesTheClientsStream(host, client, on: queue)
+    }
+
+    func testCancellingOneAcceptNeverEndsAnotherOrTakesItsStream() async throws {
+        let (host, client) = try await DirectLoopbackPeers().connect()
+        defer { host.stop(); client.stop() }
+        let queue = DispatchQueue(label: "test.daylight.direct.stream")
+        // A cancelled accept ends alone, whether the other already waits or not.
+        let waiting = Accepting { try await host.acceptStream(on: queue) }
+        let cancelled = Accepting(cancelledFirst: true) { try await host.acceptStream(on: queue) }
+        try await until(.seconds(1), "The cancelled accept kept waiting") { cancelled.ending != nil }
+        assertCancelled(cancelled)
+        // The other accept takes the client's stream, with its data.
+        let opened = try await client.openStream(on: queue)
+        try await write(Data("hello".utf8), to: opened)
+        try await until(.seconds(2), "The other accept never took the client's stream") { waiting.ending != nil }
+        guard case .success(let accepted) = waiting.ending else {
+            return XCTFail("The other accept ended with \(String(describing: waiting.ending))")
+        }
+        let greeting = try await read(5, from: accepted)
+        XCTAssertEqual(greeting, Data("hello".utf8))
+    }
+
+    private func assertCancelled(_ accepting: Accepting, file: StaticString = #filePath, line: UInt = #line) {
+        guard case .failure(let error) = accepting.ending, error is CancellationError else {
+            return XCTFail("The cancelled accept ended with \(String(describing: accepting.ending))",
+                           file: file, line: line)
+        }
+    }
+
+    /// The client opens its one additional stream, and the host's next accept
+    /// takes it with its data.
+    private func assertTheNextAcceptTakesTheClientsStream(_ host: DirectTransport, _ client: DirectTransport,
+                                                          on queue: DispatchQueue, file: StaticString = #filePath,
+                                                          line: UInt = #line) async throws {
+        let opened = try await client.openStream(on: queue)
+        try await write(Data("hello".utf8), to: opened)
+        let accepted = try await host.acceptStream(on: queue, within: .seconds(2))
+        let greeting = try await read(5, from: accepted)
+        XCTAssertEqual(greeting, Data("hello".utf8), file: file, line: line)
+    }
+
     func testControlAndDatagramsShareOneAuthenticatedPathInBothDirections() async throws {
         let peers = try DirectLoopbackPeers()
         async let incoming = peers.open(hosting: true)
@@ -194,4 +259,33 @@ final class DirectTransportTests: XCTestCase {
             XCTFail("Expired attempt opened")
         } catch DirectTransport.Failure.timeout {}
     }
+}
+
+/// An accept running in its own task. It keeps how the accept ended, so a
+/// test can wait for that without awaiting a task that may never end.
+private struct Accepting {
+    private struct State {
+        var started = false
+        var ending: Result<NWConnection, Error>?
+    }
+    private let state: OSAllocatedUnfairLock<State>
+    private let task: Task<Void, Never>
+
+    /// - Parameter cancelledFirst: cancel the task before the accept starts.
+    init(cancelledFirst: Bool = false, _ accept: @escaping @Sendable () async throws -> NWConnection) {
+        let state = OSAllocatedUnfairLock(initialState: State())
+        self.state = state
+        task = Task {
+            if cancelledFirst { withUnsafeCurrentTask { $0?.cancel() } }
+            state.withLock { $0.started = true }
+            let ending: Result<NWConnection, Error>
+            do { ending = .success(try await accept()) } catch { ending = .failure(error) }
+            state.withLock { $0.ending = ending }
+        }
+    }
+
+    var started: Bool { state.withLock { $0.started } }
+    var ending: Result<NWConnection, Error>? { state.withLock { $0.ending } }
+
+    func cancel() { task.cancel() }
 }

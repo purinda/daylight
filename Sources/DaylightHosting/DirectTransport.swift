@@ -99,19 +99,23 @@ final class DirectTransport: @unchecked Sendable {
 
     /// Host only: the one additional stream the peer opened, started on
     /// `queue`. A stream that arrives before this call waits for it. Without
-    /// a timeout, waiting ends only when the transport stops.
+    /// a timeout, waiting ends only when the transport stops or the caller is
+    /// cancelled.
     func acceptStream(on queue: DispatchQueue, within timeout: Duration? = nil) async throws -> NWConnection {
         guard host, !stopped.withLock({ $0 }) else { throw Failure.closed }
         let deadline = timeout.map { ContinuousClock.now + $0 }
         while true {
             let remaining = deadline.map { ContinuousClock.now.duration(to: $0) }
             if let remaining, remaining <= .zero { throw Failure.timeout }
+            // The waiter exists before its cancellation handler, so even a
+            // cancellation that lands before it asks ends it, and only it.
+            let waiter = streams.waiter()
             let stream = try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
-                    streams.next(timeout: remaining) { continuation.resume(with: $0) }
+                    streams.next(waiter, timeout: remaining) { continuation.resume(with: $0) }
                 }
             } onCancel: { [streams] in
-                streams.stopWaiting()
+                streams.cancel(waiter)
             }
             let opening = Duration.seconds(5)
             let accepted = try await Self.start(stream, on: queue, timeout: remaining.map { min($0, opening) } ?? opening)
@@ -199,6 +203,9 @@ final class DirectTransport: @unchecked Sendable {
             var opened = false
             var arrivals = 0
             var arrived: [NWConnection] = []
+            /// Waiters that have not asked yet, each with whether it was
+            /// cancelled meanwhile.
+            var unasked: [UInt64: Bool] = [:]
             var waiting: (id: UInt64, completion: Completion)?
             var waits: UInt64 = 0
             var retained: [NWConnection]
@@ -252,24 +259,43 @@ final class DirectTransport: @unchecked Sendable {
             }
         }
 
-        func next(timeout: Duration?, _ completion: @escaping Completion) {
-            let (stream, id): (NWConnection?, UInt64?) = state.withLock { state in
-                guard !state.closed, !state.spent, state.waiting == nil else { return (nil, nil) }
-                if !state.arrived.isEmpty { return (state.arrived.removeFirst(), nil) }
+        /// Name a waiter before anything can cancel it.
+        func waiter() -> UInt64 {
+            state.withLock { state in
                 state.waits += 1
-                state.waiting = (state.waits, completion)
-                return (nil, state.waits)
-            }
-            if let stream { return completion(.success(stream)) }
-            guard let id else { return completion(.failure(Failure.closed)) }
-            guard let timeout else { return }
-            let (seconds, fraction) = timeout.components
-            DispatchQueue.global().asyncAfter(deadline: .now() + Double(seconds) + Double(fraction) / 1e18) {
-                [weak self] in self?.resolve(id, Failure.timeout)
+                state.unasked[state.waits] = false
+                return state.waits
             }
         }
 
-        func stopWaiting() { resolve(nil, CancellationError()) }
+        /// One waiter at a time takes the next stream. A waiter cancelled
+        /// before it asks takes none.
+        func next(_ waiter: UInt64, timeout: Duration?, _ completion: @escaping Completion) {
+            let (stream, failure): (NWConnection?, Error?) = state.withLock { state in
+                if state.unasked.removeValue(forKey: waiter) == true { return (nil, CancellationError()) }
+                guard !state.closed, !state.spent, state.waiting == nil else { return (nil, Failure.closed) }
+                if !state.arrived.isEmpty { return (state.arrived.removeFirst(), nil) }
+                state.waiting = (waiter, completion)
+                return (nil, nil)
+            }
+            if let stream { return completion(.success(stream)) }
+            if let failure { return completion(.failure(failure)) }
+            guard let timeout else { return }
+            let (seconds, fraction) = timeout.components
+            DispatchQueue.global().asyncAfter(deadline: .now() + Double(seconds) + Double(fraction) / 1e18) {
+                [weak self] in self?.resolve(waiter, Failure.timeout)
+            }
+        }
+
+        /// End this waiter alone, whether it waits already or has yet to ask.
+        func cancel(_ waiter: UInt64) {
+            let asked = state.withLock { state in
+                guard state.unasked[waiter] != nil else { return true }
+                state.unasked[waiter] = true
+                return false
+            }
+            if asked { resolve(waiter, CancellationError()) }
+        }
 
         func retain(_ stream: NWConnection) {
             let closed = state.withLock { state in
@@ -294,9 +320,9 @@ final class DirectTransport: @unchecked Sendable {
             waiting?(.failure(Failure.closed))
         }
 
-        private func resolve(_ id: UInt64?, _ error: Error) {
+        private func resolve(_ id: UInt64, _ error: Error) {
             let waiting: Completion? = state.withLock { state in
-                guard let waiting = state.waiting, id == nil || waiting.id == id else { return nil }
+                guard let waiting = state.waiting, waiting.id == id else { return nil }
                 state.waiting = nil
                 return waiting.completion
             }
