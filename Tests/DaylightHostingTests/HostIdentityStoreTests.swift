@@ -188,6 +188,12 @@ final class HostIdentityStoreTests: XCTestCase {
         }
         let one = try peer(), two = try peer()
         let old = Original(credentials: try .generate(), trusted: [one, two])
+        for bad in [[one, one], [Data([0xff])], Array(repeating: one, count: 33)] {
+            let bytes = try PropertyListEncoder().encode(Original(credentials: old.credentials, trusted: bad))
+            let invalid = MemoryHostIdentityStorage(item: bytes)
+            XCTAssertThrowsError(try HostIdentityStore(storage: invalid).accessList())
+            XCTAssertEqual(try invalid.read(), bytes)
+        }
         let data = try PropertyListEncoder().encode(old)
         let storage = MemoryHostIdentityStorage(item: data)
         let manager = HostIdentityStore(storage: storage)

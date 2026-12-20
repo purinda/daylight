@@ -25,6 +25,29 @@ final class PersistentPairingTests: LoopbackTestCase {
                                            height: 720, fps: 60, bitrateKbps: 15_000)
     }
 
+    func testRePairingTheSameCertificateCannotResetItsSavedRestrictions() async throws {
+        let storage = MemoryHostIdentityStorage()
+        let manager = HostIdentityStore(storage: storage)
+        var initial = try manager.loadOrCreate()
+        let client = try ClientCredentials.generate()
+        let der = try ClientCredentials.certificateDER(client.certificate)
+        initial.trusted = [der]
+        initial.permissions = [der: HostAccess(input: true, sharing: [.receiveText])]
+        try manager.save(initial)
+
+        let host = try makeHost(storage)
+        defer { host.stop() }
+        let run = try await host.startLoopback(name: "Studio", streaming: true)
+        // Exercise a controller that reuses its original key and certificate.
+        // The high-level Daylight client normally generates a new pair.
+        let handshake = try PairingHandshake(client: client, appVersion: "7.1.431.-1")
+        _ = try await handshake.run(at: endpoint(run), port: Int(run.securePort)) { pin in
+            do { try run.approve(pin) } catch { XCTFail("Local approval failed") }
+        }
+        XCTAssertEqual(try manager.accessList(), initial.accessList)
+        XCTAssertEqual(run.pairedCertificates(), [der])
+    }
+
     func testSameComputerWithANewCertificateRequiresExplicitPairing() async throws {
         let peers = IsolatedPairings()
         let client = SunshineSessionClient(store: peers)

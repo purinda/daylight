@@ -21,6 +21,51 @@ final class HostPairingTests: XCTestCase {
         }
     }
 
+    func testPendingDecisionAndInvalidProofCannotPublishSavedPermissions() throws {
+        let storage = MemoryHostIdentityStorage()
+        let host = try HostPairing(store: HostIdentityStore(storage: storage))
+        let request = request(try .generate())
+        let held = try XCTUnwrap(host.waitForPIN(request, queue: .main))
+        held.start { XCTAssertTrue($0.contains("<plaincert>")) }
+        let id = try XCTUnwrap(host.pending).id
+        let invalid = HostAccess(connections: true, sharing: SharingPermissions(rawValue: 0x80))
+        assertFailure(.invalid, try host.decide(id, pin: "1234", access: invalid))
+        XCTAssertEqual(host.pending?.id, id)
+        try host.decide(id, pin: "1234", access: .review)
+        XCTAssertTrue(host.accessList.permissions.isEmpty)
+        XCTAssertTrue(try HostIdentityStore(storage: storage).accessList().permissions.isEmpty)
+        let malformed = ["uniqueid": clientID, "clientchallenge": "invalid"]
+        assertFailure(.invalid, try host.handle(malformed, peerDER: nil))
+        XCTAssertNil(host.verifying)
+        XCTAssertNil(host.lastPairedRequest)
+        XCTAssertTrue(host.pairedCertificates.isEmpty)
+        XCTAssertEqual(try HostIdentityStore(storage: storage).accessList(), host.accessList)
+    }
+
+    func testFailedSaveLeavesBlockedDeviceBlockedAndRevokeRemovesItsAccess() throws {
+        let storage = MemoryHostIdentityStorage()
+        let manager = HostIdentityStore(storage: storage)
+        var initial = try manager.loadOrCreate()
+        let certificate = try ClientCredentials.certificateDER(ClientCredentials.generate().certificate)
+        initial.trusted = [certificate]
+        initial.permissions = [certificate: .review]
+        try manager.save(initial)
+        let host = try HostPairing(store: HostIdentityStore(storage: storage))
+        storage.fail(.replace)
+        XCTAssertThrowsError(try host.updateAccess([certificate: .all], expected: initial.accessList))
+        XCTAssertEqual(host.accessList, initial.accessList)
+        XCTAssertEqual(try manager.accessList(), initial.accessList)
+        storage.fail(nil)
+        let updated = try host.updateAccess([certificate: .all], expected: initial.accessList)
+        XCTAssertEqual(updated.permissions, [certificate: .all])
+        XCTAssertThrowsError(try host.updateAccess(initial.permissions, expected: initial.accessList))
+        XCTAssertEqual(try manager.accessList(), updated)
+        try host.revoke(certificate)
+        XCTAssertTrue(host.accessList.permissions.isEmpty)
+        XCTAssertTrue(host.accessList.certificates.isEmpty)
+        XCTAssertEqual(try manager.accessList(), host.accessList)
+    }
+
     func testOnlyCompleteInitialMessagesCanWaitForAnOperator() throws {
         let host = try HostPairing()
         let query = request(try ClientCredentials.generate())
