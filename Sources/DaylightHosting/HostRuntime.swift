@@ -163,8 +163,12 @@ final class HostRuntime: @unchecked Sendable {
             monitor = network.watch(on: queue)
         }
 
-        /// Revoke the matching links and rendezvous attempts, or all of them.
-        func retireDirectPeers(_ peer: Data? = nil) {
+        /// End the matching direct desktops with `reason`, then revoke the
+        /// remaining links and rendezvous attempts, or all of them.
+        func retireDirectPeers(_ peer: Data? = nil, ending reason: DirectEndReason) {
+            for session in directSessions.values where peer == nil || session.peer == peer {
+                end(session, reason)
+            }
             for leases in [pendingDirectPeers, directPeers] {
                 for (key, lease) in leases where peer == nil || key == peer { lease.revoke() }
             }
@@ -185,18 +189,24 @@ final class HostRuntime: @unchecked Sendable {
             rtsp?.reset()
             transport?.stop()
             transport = nil
-            // Input and media have stopped when this returns.
-            direct?.end(reason)
+            if let direct { end(direct, reason) }
             direct = nil
             directSharing = []
         }
 
+        /// Input and media have stopped when this returns. The session then
+        /// closes its link, which revokes the lease, once the reason has had
+        /// a moment to leave. Until then the link carries nothing else, so
+        /// retiring peers leaves that lease to the session.
+        private func end(_ session: DirectHostSession, _ reason: DirectEndReason) {
+            session.end(reason)
+            if let lease = directPeers[session.peer], session.holds(lease) { directPeers[session.peer] = nil }
+        }
+
         func stop() {
-            // Stop desktops before the links so the reason can be sent.
             direct = nil
-            directSessions.values.forEach { $0.end(.hostStopped) }
+            retireDirectPeers(ending: .hostStopped)
             directSessions.removeAll()
-            retireDirectPeers()
             publication?.stop()
             monitor.cancel()
             authorization = nil
@@ -462,7 +472,7 @@ final class HostRuntime: @unchecked Sendable {
                 _ = daylight_host_revoke(handle, Array(SHA256.hash(data: peer)))
             }
             for peer in expected.certificates where expected.permissions[peer] != permissions[peer] {
-                service.retireDirectPeers(peer)
+                service.retireDirectPeers(peer, ending: .revoked)
             }
             do {
                 let saved = try service.pairing.updateAccess(permissions, expected: expected)
@@ -494,7 +504,7 @@ final class HostRuntime: @unchecked Sendable {
             guard let service, service.generation == generation else { throw CancellationError() }
             if service.authorization?.peer == der { service.authorization = nil }
             if daylight_host_revoke(handle, Array(SHA256.hash(data: der))) { service.endStream(.revoked) }
-            service.retireDirectPeers(der)
+            service.retireDirectPeers(der, ending: .revoked)
             do { try service.pairing.revoke(der) }
             catch {
                 // Stop immediately and retry before opening any new listener.

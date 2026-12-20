@@ -35,6 +35,13 @@ final class DirectControlChannel: @unchecked Sendable {
     /// The latest measured round trip on this stream, including the peer's queue.
     var estimatedRTT: Duration? { rtt.withLock { $0 } }
 
+    /// How long since the peer last sent a message. Both ends ping, so a
+    /// working link is never silent for much longer than the interval.
+    var silence: Duration {
+        dispatchPrecondition(condition: .onQueue(queue))
+        return clock.now - lastReceived
+    }
+
     /// Start reading. Pings follow `interval`; silence beyond `timeout` ends delivery.
     func start(keepAlive interval: Duration = .seconds(2), timeout: Duration = .seconds(10),
                _ receive: @escaping Receive) {

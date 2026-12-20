@@ -364,12 +364,13 @@ final class DirectAdmissionTests: LoopbackTestCase {
         // Synchronous: the desktop has stopped once the change returns.
         XCTAssertEqual(media.calls.stopped, 1)
         XCTAssertEqual(hosting.input.releases, 1)
-        XCTAssertTrue(link.isRevoked)
         do { let ended = await session(hosting.run); XCTAssertNil(ended) }
-        controller.channel.send(.input(keyA))
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(hosting.input.count, 1)
         XCTAssertThrowsError(try hosting.run.directPeer(peer))
+        // The link carries only the reason, then closes.
+        controller.channel.send(.input(keyA))
+        do { let reply = try await controller.message(); XCTAssertEqual(reply, .end(.revoked)) }
+        try await wait { link.isRevoked }
+        XCTAssertEqual(hosting.input.count, 1)
     }
 
     func testOperatorEndingAndHostStopEndTheDesktopWithTheirReasons() async throws {
@@ -395,8 +396,8 @@ final class DirectAdmissionTests: LoopbackTestCase {
         try await wait { await self.session(hosting.run)?.phase != .starting }
         hosting.host.stop()
         XCTAssertEqual(hosting.media.media.last?.calls.stopped, 1)
-        // The ending is best effort once the host has stopped every link.
-        if case .success(let message) = try await next.next() { XCTAssertEqual(message, .end(.hostStopped)) }
+        // Each link closes once its reason has left.
+        do { let reply = try await next.message(); XCTAssertEqual(reply, .end(.hostStopped)) }
     }
 
     func testDirectLinksExpireWithoutALaunchOrPlay() async throws {

@@ -37,6 +37,8 @@ final class DirectClientSession: @unchecked Sendable {
 
     /// An ending is best effort. The link closes after this delay regardless.
     static let endingGrace: DispatchTimeInterval = .milliseconds(300)
+    /// Media that fails after the host has been silent this long lost the link.
+    static let silentLink = Duration.seconds(4)
 
     let reply: DirectLaunchReply
     private let link: DirectSession
@@ -110,7 +112,7 @@ final class DirectClientSession: @unchecked Sendable {
                 receiver = try makeMedia(reply.media, link.transport, video, { [weak self] message in
                     self?.channel.send(.media(message))
                 }, { [weak self] _ in
-                    self?.queue.async { self?.finish(.mediaFailed, notify: true) }
+                    self?.queue.async { self?.mediaFailed() }
                 })
             } catch {
                 finish(.mediaFailed, notify: true)
@@ -166,6 +168,18 @@ final class DirectClientSession: @unchecked Sendable {
             finish(reason, notify: reason != .disconnected)
         case .success:
             finish(.protocolError, notify: true)
+        }
+    }
+
+    /// Media stops first when the link itself goes: its datagrams stop or its
+    /// connection closes. The control stream then knows the real reason.
+    private func mediaFailed() {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard case .playing = phase else { return }
+        if channel.silence >= Self.silentLink { return finish(.timedOut, notify: true) }
+        // A host's ending or a closed stream arrives within moments.
+        queue.asyncAfter(deadline: .now() + Self.endingGrace) { [weak self] in
+            self?.finish(.mediaFailed, notify: true)
         }
     }
 

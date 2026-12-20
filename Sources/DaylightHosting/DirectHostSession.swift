@@ -1,3 +1,4 @@
+import DaylightPairing
 import Foundation
 import Network
 
@@ -92,6 +93,9 @@ final class DirectHostSession: @unchecked Sendable {
             }
         }
     }
+
+    /// Whether this session's link holds `lease`.
+    func holds(_ lease: DirectPeerLease) -> Bool { link.lease === lease }
 
     /// End the desktop for a runtime reason. Never call this from a queue the
     /// media pipeline can block on. Media has stopped when this returns.

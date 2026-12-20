@@ -76,24 +76,6 @@ final class DirectClientSessionTests: LoopbackTestCase {
         return Hosting(host: host, run: run, media: media, input: input)
     }
 
-    private func pair(_ run: HostRun, access: HostAccess = .all) async throws -> (SunshineSessionClient, Data) {
-        let store = IsolatedPairings()
-        let client = SunshineSessionClient(store: store)
-        let endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))
-        try await client.pair(id: run.id, endpoint: endpoint) { pin in
-            do { try run.approve(pin) } catch { XCTFail("Local approval failed") }
-        }
-        let der = try ClientCredentials.certificateDER(XCTUnwrap(store.load(run.id)).client.certificate)
-        if access != .all {
-            let activity = await run.activity()
-            let devices = try XCTUnwrap(activity).devices
-            var permissions = devices.permissions
-            permissions[der] = access
-            _ = try run.updateAccess(permissions, devices)
-        }
-        return (client, der)
-    }
-
     /// Both ends of an authenticated loopback link, each bound to its own pairing lease.
     private func link(_ run: HostRun, _ client: SunshineSessionClient, _ peer: Data) async throws -> DirectSession {
         let (lease, _) = try run.directPeer(peer)
@@ -116,7 +98,7 @@ final class DirectClientSessionTests: LoopbackTestCase {
     func testClientPlaysSendsInputExchangesMediaControlAndHearsTheHostEnding() async throws {
         let hosting = try await startHosting()
         defer { hosting.host.stop() }
-        let (client, peer) = try await pair(hosting.run)
+        let (client, peer) = try await pairDirectClient(hosting.run)
         let receivers = FakeClientMediaFactory()
         let session = try await DirectClientSession.launch(request, over: link(hosting.run, client, peer),
                                                            media: receivers.factory)
@@ -152,10 +134,35 @@ final class DirectClientSessionTests: LoopbackTestCase {
         }
     }
 
+    func testAClosingLinkEndsWithTheHostsReasonRatherThanAMediaFailure() async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        let (client, peer) = try await pairDirectClient(hosting.run)
+        let receivers = FakeClientMediaFactory()
+        let ended = OSAllocatedUnfairLock<[DirectEndReason]>(initialState: [])
+        for hostEnds in [true, false] {
+            let session = try await DirectClientSession.launch(request, over: link(hosting.run, client, peer),
+                                                               media: receivers.factory)
+            try session.play(video: { _, _ in true }, ended: { reason in ended.withLock { $0.append(reason) } })
+            try await wait { hosting.media.media.last?.calls.started == 1 }
+            // Media notices a closing link moments before the host's reason arrives.
+            try XCTUnwrap(receivers.media.last).failed(DirectError.network)
+            if hostEnds {
+                let activity = await hosting.run.activity()
+                hosting.run.endSession(try XCTUnwrap(activity?.session?.id))
+                try await wait { ended.withLock { $0 } == [.endedByHost] }
+            } else {
+                // With no other reason, and a link that was not silent, media failed.
+                try await wait { ended.withLock { $0 } == [.endedByHost, .mediaFailed] }
+            }
+            try await wait { await hosting.run.activity()?.session == nil }
+        }
+    }
+
     func testClientStopReleasesTheHostAndRefusalsOrSilenceCloseTheLink() async throws {
         let hosting = try await startHosting()
         defer { hosting.host.stop() }
-        let (client, peer) = try await pair(hosting.run)
+        let (client, peer) = try await pairDirectClient(hosting.run)
         let session = try await DirectClientSession.launch(request, over: link(hosting.run, client, peer),
                                                            media: FakeClientMediaFactory().factory)
         try session.play(video: { _, _ in true }, ended: { _ in })
@@ -192,7 +199,7 @@ final class DirectClientSessionTests: LoopbackTestCase {
     func testDirectInputArrivesExactlyAsItDoesThroughMoonlight() async throws {
         let hosting = try await startHosting()
         defer { hosting.host.stop() }
-        let (client, peer) = try await pair(hosting.run)
+        let (client, peer) = try await pairDirectClient(hosting.run)
         let session = try await DirectClientSession.launch(request, over: link(hosting.run, client, peer),
                                                            media: FakeClientMediaFactory().factory)
         defer { session.stop() }
@@ -205,7 +212,7 @@ final class DirectClientSessionTests: LoopbackTestCase {
     func testDirectDesktopSharesClipboardAndFilesOnItsOwnConnection() async throws {
         let hosting = try await startHosting()
         defer { hosting.host.stop() }
-        let (client, peer) = try await pair(hosting.run)
+        let (client, peer) = try await pairDirectClient(hosting.run)
         var asking = request
         asking.sharing = HostAccess.all.sharing
         let session = try await DirectClientSession.launch(asking, over: link(hosting.run, client, peer),
@@ -235,7 +242,7 @@ final class DirectClientSessionTests: LoopbackTestCase {
         defer { hosting.host.stop() }
         var noSharing = HostAccess.all
         noSharing.sharing = []
-        let (client, peer) = try await pair(hosting.run, access: noSharing)
+        let (client, peer) = try await pairDirectClient(hosting.run, access: noSharing)
         var asking = request
         asking.sharing = HostAccess.all.sharing
         let refused = try await DirectClientSession.launch(asking, over: link(hosting.run, client, peer),
@@ -249,7 +256,7 @@ final class DirectClientSessionTests: LoopbackTestCase {
         refused.stop()
         try await wait { await hosting.run.activity()?.session == nil }
 
-        let (other, otherPeer) = try await pair(hosting.run)
+        let (other, otherPeer) = try await pairDirectClient(hosting.run)
         let unasked = try await DirectClientSession.launch(request, over: link(hosting.run, other, otherPeer),
                                                            media: FakeClientMediaFactory().factory)
         defer { unasked.stop() }
@@ -264,7 +271,7 @@ final class DirectClientSessionTests: LoopbackTestCase {
         defer { hosting.host.stop() }
         var viewOnly = HostAccess.all
         viewOnly.input = false
-        let (client, peer) = try await pair(hosting.run, access: viewOnly)
+        let (client, peer) = try await pairDirectClient(hosting.run, access: viewOnly)
         let session = try await DirectClientSession.launch(request, over: link(hosting.run, client, peer),
                                                            media: FakeClientMediaFactory().factory)
         XCTAssertFalse(session.reply.inputAllowed)
@@ -277,7 +284,7 @@ final class DirectClientSessionTests: LoopbackTestCase {
     func testWakeServiceServesOnlyVerifiedRequestsOnceAndStopsCleanly() async throws {
         let hosting = try await startHosting()
         defer { hosting.host.stop() }
-        let (client, peer) = try await pair(hosting.run)
+        let (client, peer) = try await pairDirectClient(hosting.run)
         let (requests, deliver) = AsyncStream<ConnectionRequest>.makeStream()
         let devices = OSAllocatedUnfairLock(initialState: [DirectTransport]())
         let connected = OSAllocatedUnfairLock(initialState: [Data]())
