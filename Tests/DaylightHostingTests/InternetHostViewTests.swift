@@ -35,6 +35,13 @@ extension LoopbackStreamTests {
         let (client, endpoint) = try await fixture.pair(model)
         try panel("08-internet-ready")
         let host = try XCTUnwrap(model.run?.id)
+        let device = try XCTUnwrap(model.selectedDevice)
+        await model.showDevices()
+        await model.saveDevices([device.id: .review])
+        XCTAssertEqual(model.permissions[device.id]?.connections, false)
+        try panel("08-internet-blocked")
+        await model.showDevices()
+        await model.saveDevices([device.id: .all])
 
         let launch = try await client.launchDesktop(id: host, endpoint: endpoint, width: 1280, height: 720, fps: 60,
                                                    bitrateKbps: 15_000)

@@ -204,7 +204,10 @@ package final class HostPanelModel: ObservableObject {
     var savedAccessHint: String {
         if devices.isEmpty { return "No paired devices. You’ll be asked to enter a PIN when the device requests pairing." }
         let allowed = devices.filter { permissions[$0.id]?.connections == true }
-        if allowed.isEmpty { return "No paired devices currently meet both access requirements." }
+        if allowed.isEmpty {
+            return internetConnections ? "No paired device has permission to connect." :
+                "No paired devices currently meet both access requirements."
+        }
         let who = allowed.count <= 2 ? allowed.map(\.name).joined(separator: " and ") : "\(allowed.count) devices"
         // The pairing identifies a device over the internet, whatever its address.
         if internetConnections { return "\(who) can connect over the internet from any IP address." }

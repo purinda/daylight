@@ -309,7 +309,7 @@ final class InternetHostingTests: LoopbackTestCase {
         XCTAssertEqual(model.savedAccessHint, "\(device.name) can connect over the internet from any IP address.")
         await model.showDevices()
         await model.saveDevices([device.id: .review])
-        XCTAssertEqual(model.savedAccessHint, "No paired devices currently meet both access requirements.")
+        XCTAssertEqual(model.savedAccessHint, "No paired device has permission to connect.")
         await model.showDevices()
         await model.saveDevices([device.id: .all])
 

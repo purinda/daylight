@@ -315,6 +315,8 @@ private struct HostSummary: View {
                 Text(model.internetConnections ?
                      "Paired devices on your account can connect over the internet. Only one device can connect at a time." :
                      "Choose Desktop on an allowed device. Only one device can connect at a time.")
+            } else if model.internetConnections {
+                Text("Turn on Allow Connections in Paired Devices for the Mac you want to use.")
             } else {
                 Text("Check Paired Devices and the allowed IP address before connecting.")
             }
