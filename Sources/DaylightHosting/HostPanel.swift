@@ -141,8 +141,9 @@ package struct HostPanel: View {
                 }
             }
             Divider()
-            field("Allowed Device IP (optional)", "laptopcomputer") {
-                TextField("Allowed Device IP (optional)", text: $model.peer, prompt: Text("Any IP address"))
+            let allowed = "\(model.allowedAddressTitle) (optional)"
+            field(allowed, "laptopcomputer") {
+                TextField(allowed, text: $model.peer, prompt: Text("Any IP address"))
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
                     .multilineTextAlignment(.trailing)
@@ -162,8 +163,12 @@ package struct HostPanel: View {
         }
     }
 
-    private var address: some View {
-        Text(verbatim: model.sessionAddress).monospacedDigit().textSelection(.enabled)
+    @ViewBuilder private var address: some View {
+        if model.connectedOverInternet {
+            Label(model.sessionAddress, systemImage: "globe")
+        } else {
+            Text(verbatim: model.sessionAddress).monospacedDigit().textSelection(.enabled)
+        }
     }
 
     private var waiting: some View {
@@ -172,7 +177,7 @@ package struct HostPanel: View {
             Divider()
             field("Network", "globe") { Text(verbatim: model.network?.title ?? "").textSelection(.enabled) }
             Divider()
-            field("Allowed Device IP", "laptopcomputer") {
+            field(model.allowedAddressTitle, "laptopcomputer") {
                 Text(verbatim: model.allowedAddress).monospacedDigit().textSelection(.enabled)
             }
             Divider()
@@ -180,24 +185,11 @@ package struct HostPanel: View {
             if let issue = model.issue {
                 AccessIssue(model: model, message: issue)
             } else {
-                Text(savedAccessHint)
+                Text(model.savedAccessHint)
                     .foregroundStyle(Color.hostDetail)
                     .padding(.leading, 29)
             }
         }
-    }
-
-    private var savedAccessHint: String {
-        if model.devices.isEmpty { return "No paired devices. You’ll be asked to enter a PIN when the device requests pairing." }
-        let allowed = model.devices.filter { model.permissions[$0.id]?.connections == true }
-        if allowed.isEmpty { return "No paired devices currently meet both access requirements." }
-        // IP filtering applies to each connection. A saved device can move
-        // between addresses, so avoid showing a guessed address by its name.
-        if !model.address.isEmpty {
-            return "Allowed devices can connect from \(model.address) without another approval while hosting is on."
-        }
-        let who = allowed.count <= 2 ? allowed.map(\.name).joined(separator: " and ") : "\(allowed.count) devices"
-        return "\(who) can connect without another approval while hosting is on."
     }
 
     @ViewBuilder private func setupButtons(compact: Bool) -> some View {
@@ -313,13 +305,16 @@ private struct HostSummary: View {
             Text("\(model.access.input ? "Keyboard and mouse enabled" : "View only") · \(model.access.audio ? "Audio on" : "Audio off")")
         case nil:
             if !model.hosting {
-                Text("Connect from a paired device on your local network while Daylight is open.")
+                Text(model.internetConnections ? "Paired devices can connect locally or over the internet while Daylight is open." :
+                     "Connect from a paired device on your local network while Daylight is open.")
             } else if model.devices.isEmpty {
                 Text(model.advertise ? "Choose \(model.name) in Daylight on the other device, then select Pair." :
                      "Add \(model.network?.address ?? "") in Daylight on the other device, then select Pair.")
                     .textSelection(.enabled)
             } else if hasAllowedDevice {
-                Text("Choose Desktop on an allowed device. Only one device can connect at a time.")
+                Text(model.internetConnections ?
+                     "Paired devices on your account can connect over the internet. Only one device can connect at a time." :
+                     "Choose Desktop on an allowed device. Only one device can connect at a time.")
             } else {
                 Text("Check Paired Devices and the allowed IP address before connecting.")
             }

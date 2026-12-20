@@ -253,6 +253,8 @@ final class InternetHostingTests: LoopbackTestCase {
         try session.play(video: { _, _ in true }) { reason in ended.withLock { $0 = $0 ?? reason } }
         try await fixture.wait { model.connected }
         XCTAssertEqual(model.session?.peer, device.id)
+        XCTAssertNil(model.session?.address)
+        XCTAssertEqual(model.sessionAddress, "Direct internet connection", "The panel showed an address")
         XCTAssertEqual(model.selectedDevice, device)
         XCTAssertEqual(model.access, .all, "The desktop uses the device's saved access")
         XCTAssertEqual(standIn.media.media.count, 1, "The run's internet media did not send the desktop")
@@ -272,5 +274,50 @@ final class InternetHostingTests: LoopbackTestCase {
         } catch {}
         XCTAssertEqual(standIn.media.media.count, 1)
         XCTAssertTrue(model.hosting)
+    }
+
+    func testTheAllowedIPIsLocalOnlyOnceDevicesCanConnectOverTheInternet() async throws {
+        let fixture = try HostPanelFixture()
+        let model = await fixture.makeModel(internet: InternetStandIn().source)
+        defer { model.stop() }
+        let local = "Only 192.168.1.42 can request pairing on this network.\n"
+            + "Allowed devices can reconnect without asking while hosting is on."
+        XCTAssertEqual(model.allowedAddressTitle, "Allowed Device IP")
+        XCTAssertEqual(model.setupHint, local)
+        // Listing this Mac on the account connects nothing over the internet.
+        try model.configureDirectory(directory())
+        XCTAssertEqual(model.allowedAddressTitle, "Allowed Device IP")
+        XCTAssertEqual(model.setupHint, local)
+
+        try model.configureDirectory(directory(), coordinator: DirectEndpoint(.loopback, 47_995))
+        let internet = "Allowed devices on your account can connect over the internet from any IP address."
+        XCTAssertEqual(model.allowedAddressTitle, "Allowed Local IP")
+        XCTAssertEqual(model.setupHint, "Only 192.168.1.42 can pair or connect locally. " + internet)
+        model.peer = ""
+        XCTAssertEqual(model.setupHint, "Any IP can pair or connect locally. " + internet)
+        model.peer = "192.168.1.420"
+        XCTAssertEqual(model.setupHint, "Enter one IPv4 address for another device or leave blank for any IP.")
+        model.peer = "192.168.1.42"
+
+        model.start()
+        try await fixture.wait { model.hosting }
+        XCTAssertEqual(model.savedAccessHint,
+                       "No paired devices. You’ll be asked to enter a PIN when the device requests pairing.")
+        _ = try await fixture.pair(model)
+        let device = try XCTUnwrap(model.selectedDevice)
+        XCTAssertEqual(model.allowedAddress, "192.168.1.42")
+        XCTAssertEqual(model.savedAccessHint, "\(device.name) can connect over the internet from any IP address.")
+        await model.showDevices()
+        await model.saveDevices([device.id: .review])
+        XCTAssertEqual(model.savedAccessHint, "No paired devices currently meet both access requirements.")
+        await model.showDevices()
+        await model.saveDevices([device.id: .all])
+
+        // Signing out leaves hosting on the local network as it was.
+        model.configureDirectory(nil)
+        XCTAssertTrue(model.hosting)
+        XCTAssertEqual(model.allowedAddressTitle, "Allowed Device IP")
+        XCTAssertEqual(model.savedAccessHint,
+                       "Allowed devices can connect from 192.168.1.42 without another approval while hosting is on.")
     }
 }

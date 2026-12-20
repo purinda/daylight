@@ -165,8 +165,17 @@ package final class HostPanelModel: ObservableObject {
     var display: HostDisplayChoice? { displays.first { $0.id == displayID } }
     var network: HostNetworkChoice? { networks.first { $0.id == networkID } }
     var address: String { peer.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// Once devices can also connect over the internet, the allowed address
+    /// limits only the local network, and its label says so.
+    var allowedAddressTitle: String { internetConnections ? "Allowed Local IP" : "Allowed Device IP" }
     var allowedAddress: String { address.isEmpty ? "Any IP address" : address }
-    var sessionAddress: String { session?.address ?? allowedAddress }
+    /// The connected device reached this Mac over the internet.
+    var connectedOverInternet: Bool { session?.overInternet == true }
+    /// Where the connected device is: its local address, or a direct internet
+    /// connection, which has no address worth showing.
+    var sessionAddress: String {
+        connectedOverInternet ? "Direct internet connection" : (session?.address ?? allowedAddress)
+    }
     var deviceName: String { selectedDevice?.name ?? "Device" }
     var canStart: Bool {
         !starting && !hosting && !managing && host != nil && display != nil && network?.route(peer: address) != nil
@@ -184,7 +193,27 @@ package final class HostPanelModel: ObservableObject {
             return "Enter one IPv4 address for another device or leave blank for any IP."
         }
         let who = address.isEmpty ? "Any IP" : "Only \(address)"
+        if internetConnections {
+            return "\(who) can pair or connect locally. "
+                + "Allowed devices on your account can connect over the internet from any IP address."
+        }
         return "\(who) can request pairing on this network.\nAllowed devices can reconnect without asking while hosting is on."
+    }
+
+    /// Who can connect while hosting without another approval.
+    var savedAccessHint: String {
+        if devices.isEmpty { return "No paired devices. You’ll be asked to enter a PIN when the device requests pairing." }
+        let allowed = devices.filter { permissions[$0.id]?.connections == true }
+        if allowed.isEmpty { return "No paired devices currently meet both access requirements." }
+        let who = allowed.count <= 2 ? allowed.map(\.name).joined(separator: " and ") : "\(allowed.count) devices"
+        // The pairing identifies a device over the internet, whatever its address.
+        if internetConnections { return "\(who) can connect over the internet from any IP address." }
+        // IP filtering applies to each connection. A saved device can move
+        // between addresses, so avoid showing a guessed address by its name.
+        if !address.isEmpty {
+            return "Allowed devices can connect from \(address) without another approval while hosting is on."
+        }
+        return "\(who) can connect without another approval while hosting is on."
     }
 
     func observeChoices() async {

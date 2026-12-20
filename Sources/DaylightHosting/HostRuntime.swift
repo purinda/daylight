@@ -17,6 +17,8 @@ struct HostActivity: Sendable {
         let peer: Data
         var phase: Phase
         var source: HostSource?
+        /// The device reached this Mac over the internet. It has no LAN source.
+        var overInternet = false
 
         var address: String? { source?.literal }
     }
@@ -640,7 +642,7 @@ final class HostRuntime: @unchecked Sendable {
         // Nothing a previous desktop left behind carries over to this one.
         service.endStream()
         let id = UUID()
-        service.current = HostActivity.Session(id: id, peer: peer, phase: .starting, source: nil)
+        service.current = HostActivity.Session(id: id, peer: peer, phase: .starting, source: nil, overInternet: true)
         service.direct = session
         // As on LAN, the host offers its saved grants and the session binds
         // only the directions both devices allow.
