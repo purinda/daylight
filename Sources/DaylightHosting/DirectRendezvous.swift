@@ -9,9 +9,20 @@ enum DirectError: Error, Equatable {
 
 /// A coordinator can report an observed endpoint, never a hostname to resolve
 /// on the user's network. Local-only coordinators are for isolated tests.
-struct DirectEndpoint: Hashable, Sendable {
+package struct DirectEndpoint: Hashable, Sendable {
     let address: IPv4Address
     let port: UInt16
+
+    /// The development directory can run behind a tunnel. Its HTTP origin
+    /// does not identify the public UDP endpoint the two Macs must share.
+    package static func configured(in environment: [String: String]) -> DirectEndpoint? {
+        guard let value = environment["DAYLIGHT_RENDEZVOUS"] else { return nil }
+        let parts = value.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts[0].utf8.allSatisfy({ $0 == 46 || (48...57).contains($0) }),
+              let address = IPv4Address(String(parts[0])), let port = UInt16(parts[1]),
+              String(port) == parts[1] else { return nil }
+        return try? DirectEndpoint(address, port)
+    }
 
     init(_ address: IPv4Address, _ port: UInt16) throws {
         guard port >= 1024, address.interface == nil,

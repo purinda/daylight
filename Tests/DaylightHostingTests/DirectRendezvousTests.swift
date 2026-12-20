@@ -14,6 +14,19 @@ final class DirectRendezvousTests: XCTestCase {
                                        role: .client))
     }
 
+    func testRendezvousRequiresAnExplicitValidUDPAddress() throws {
+        XCTAssertNil(DirectEndpoint.configured(in: [:]))
+        for value in ["", "127.0.0.1", "127.0.0.1:0", "127.0.0.1:443", "127.0.0.1:65536",
+                      "127.0.0.1:47990:", "127.0.0.1:+47990", "127.0.0.1%lo0:47990",
+                      "host.local:47990", "https://8.8.8.8:47990", "192.168.1.2:47990"] {
+            XCTAssertNil(DirectEndpoint.configured(in: ["DAYLIGHT_RENDEZVOUS": value]), value)
+        }
+        XCTAssertEqual(DirectEndpoint.configured(in: ["DAYLIGHT_RENDEZVOUS": "127.0.0.1:47990"]),
+                       try DirectEndpoint(.loopback, 47990))
+        XCTAssertEqual(DirectEndpoint.configured(in: ["DAYLIGHT_RENDEZVOUS": "8.8.8.8:47990"]),
+                       try DirectEndpoint(XCTUnwrap(IPv4Address("8.8.8.8")), 47990))
+    }
+
     func testEndpointRejectsPrivateRedirectsAndServicePorts() throws {
         let server = try DirectEndpoint(XCTUnwrap(IPv4Address("8.8.8.8")), 47990)
         for literal in ["127.0.0.2", "169.254.169.254", "10.0.0.1", "172.24.0.1", "192.168.0.2",
