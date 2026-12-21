@@ -7,7 +7,8 @@ import XCTest
 
 /// A paired device on the host's own network, written against the wire
 /// format rather than the host's code. One UDP port asks and hears the
-/// answer, and the encrypted link then starts from that same port.
+/// answer. The encrypted link then starts from that same port, though a
+/// device may use another.
 final class LocalDevice {
     private let descriptor: Int32
     let port: NWEndpoint.Port

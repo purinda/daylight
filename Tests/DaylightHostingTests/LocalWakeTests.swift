@@ -104,6 +104,33 @@ final class LocalWakeTests: LoopbackTestCase {
         XCTAssertNil(spent)
     }
 
+    func testADeviceMayOpenItsLinkFromAnotherPortEvenAfterAStrangerTries() async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        let (client, _) = try await pairDirectClient(hosting.run)
+        let (neighbour, _) = try await pairDirectClient(hosting.run)
+        let lease = try await client.beginDirectConnection(to: hosting.run.id)
+        let other = try await neighbour.beginDirectConnection(to: hosting.run.id)
+        defer { other.revoke() }
+        let device = try LocalDevice()
+        let wake = try DirectWakeRequest.make(by: lease.identity, for: hosting.run.id)
+        device.send(wake, to: try XCTUnwrap(hosting.run.wakePort))
+        let answer = try await device.receive(within: .seconds(2))
+        let port = try LocalDevice.port(in: XCTUnwrap(answer), to: wake, as: lease.identity)
+        // Another paired device didn't ask for this one.
+        do {
+            try await LocalDevice().open(port, as: other.identity, timeout: .seconds(1)).stop()
+            XCTFail("The host took a device that didn't ask")
+        } catch is DirectTransport.Failure {
+        } catch is NWError {}
+        // The device that asked needn't keep the port it asked from.
+        let link = try await DirectSession.attach(lease, LocalDevice().open(port, as: lease.identity))
+        let session = try await DirectClientSession.launch(request, over: link, media: FakeClientMediaFactory().factory)
+        defer { session.stop() }
+        try session.play(video: { _, _ in true }, ended: { _ in })
+        try await until { hosting.media.media.first?.calls.started == 1 }
+    }
+
     func testOnlyAnAllowedPairedDeviceWithAFreshRequestForThisMacIsAnswered() async throws {
         let hosting = try await startHosting()
         defer { hosting.host.stop() }

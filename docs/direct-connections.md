@@ -80,17 +80,23 @@ local connections still use GameStream.
    hosting, and applies **Allowed Local IP** first. It then makes the same
    checks as for a relayed request, and drops anything that fails without
    a reply. A request accepted by either route is spent on both.
-3. The host listens on a new UDP port for that device alone: the address
-   and port the request came from, for six seconds. It answers with that
-   port, signed with its pairing key in a context used only for answers.
+3. The host listens on a new UDP port for that device alone, for six
+   seconds. It answers with that port, signed with its pairing key in a
+   context used only for answers.
    `LocalWakeAnswer` documents the format. The answer is shorter than the
    request, so a forged source address can't turn the host on someone else.
 4. A device that hears nothing sends the same bytes again from the same
    port, and gets the same answer while the host still listens.
-5. The device opens the QUIC link from the port it asked from. Both ends
-   present their pairing certificates and pin each other's, in place of the
-   one-off certificates and signed claims of the internet route. Session
-   keys are new for every link.
+5. The device opens the QUIC link from the address it asked from, on any
+   port. iOS doesn't always let an app choose the port, and no router
+   between them depends on it. Both ends present their pairing certificates
+   and pin each other's, in place of the one-off certificates and signed
+   claims of the internet route. Session keys are new for every link.
+6. Anyone at that address can reach the new port, but only the device's
+   certificate opens the link. A connection that fails is dropped, and the
+   host waits on for the device. It has at most eight unproven at once, and
+   a new one replaces the oldest, so connections held open can't keep the
+   device out.
 
 From there it is the same link as one opened over the internet, from step 6
 of the [lifecycle below](#direct-connection-lifecycle), with the same saved

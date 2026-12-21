@@ -11,7 +11,7 @@ final class LocalWakeSocket: Sendable {
         let request: DirectWakeRequest
         let wire: Data
         let source: HostSource
-        /// Where the answer goes, and where the device will connect from.
+        /// Where the answer goes.
         let endpoint: NWEndpoint
     }
 

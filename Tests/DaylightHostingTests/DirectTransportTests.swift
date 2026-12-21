@@ -328,6 +328,52 @@ final class DirectTransportTests: XCTestCase {
         client.stop()
     }
 
+    func testAHostForAnyPortWaitsPastStrangersForThePeerWithTheRightCertificate() async throws {
+        let peers = try DirectLoopbackPeers()
+        let (ports, announce) = AsyncStream.makeStream(of: NWEndpoint.Port.self)
+        let any = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+        let incoming = Task {
+            defer { announce.finish() }
+            return try await peers.open(hosting: true, at: any, peer: any, timeout: .seconds(10)) { announce.yield($0) }
+        }
+        var announced = ports.makeAsyncIterator()
+        let first = await announced.next()
+        let port = try XCTUnwrap(first, "The host never said where it listens")
+        let listening = NWEndpoint.hostPort(host: .ipv4(.loopback), port: port)
+        // At the peer's address, one with another certificate comes first.
+        do {
+            try await peers.open(hosting: false, mismatch: true, peer: listening, timeout: .seconds(1)).stop()
+            XCTFail("The client accepted another host")
+        } catch DirectTransport.Failure.timeout {
+        } catch is NWError {
+        } catch DirectTransport.Failure.authentication {}
+        let stranger = try DirectLoopbackPeers()
+        let hostDER = try ClientCredentials.certificateDER(peers.host.certificate)
+        do {
+            try await DirectTransport.open(
+                host: false, local: stranger.right, peer: listening, identity: stranger.client.identity(),
+                expectedPeerSHA256: Data(SHA256.hash(data: hostDER)), timeout: .seconds(1)).stop()
+            XCTFail("A stranger opened the host's link")
+        } catch is DirectTransport.Failure {
+        } catch is NWError {}
+        // Then more than the host tries at once each start and never finish.
+        var stalled = [StalledClient]()
+        defer { stalled.forEach { $0.stop() } }
+        for _ in 0..<12 {
+            let next = StalledClient(to: listening)
+            stalled.append(next)
+            try await until(.seconds(2), "A stranger never reached the host") { next.isStalled }
+        }
+
+        // From a port the host was never told about.
+        let client = try await peers.open(hosting: false, peer: listening)
+        let host = try await incoming.value
+        defer { host.stop(); client.stop() }
+        try await write(Data("hello".utf8), to: client.connection)
+        let heard = try await read(5, from: host.connection)
+        XCTAssertEqual(heard, Data("hello".utf8))
+    }
+
     func testAPairOpensALinkWithItsPairingCertificatesAndNoOtherDeviceDoes() async throws {
         let peers = try DirectLoopbackPeers()
         let stranger = try ClientCredentials.generate()
@@ -394,6 +440,28 @@ final class DirectTransportTests: XCTestCase {
             XCTFail("Expired attempt opened")
         } catch DirectTransport.Failure.timeout {}
     }
+}
+
+/// A client that starts a handshake and never decides whether to trust the
+/// host, so the host waits for the rest of it.
+private final class StalledClient: Sendable {
+    private let connection: NWConnection
+    private let deciding = OSAllocatedUnfairLock<sec_protocol_verify_complete_t?>(uncheckedState: nil)
+
+    init(to host: NWEndpoint) {
+        let quic = NWProtocolQUIC.Options(alpn: ["daylight-direct/1"])
+        let queue = DispatchQueue(label: "test.daylight.direct.stalled")
+        sec_protocol_options_set_verify_block(quic.securityProtocolOptions, { [deciding] _, _, complete in
+            deciding.withLockUnchecked { $0 = complete }
+        }, queue)
+        connection = NWConnection(to: host, using: NWParameters(quic: quic))
+        connection.start(queue: queue)
+    }
+
+    /// The host has answered and is waiting.
+    var isStalled: Bool { deciding.withLockUnchecked { $0 != nil } }
+
+    func stop() { connection.forceCancel() }
 }
 
 /// An open or accept running in its own task. It keeps how the call ended,

@@ -32,11 +32,14 @@ final class DirectSession: Sendable {
     }
 
     /// Listens on a port of its own for the one paired device whose verified
-    /// request came from `endpoint`, and connects to nobody else. Both ends
+    /// request came from `source`, and connects to nobody else. Both ends
     /// present and pin their pairing certificates, so this needs no
-    /// coordinator or account.
+    /// coordinator or account. The device may use another port than it asked
+    /// from: the certificate identifies it, and its system may not let it
+    /// choose. Anyone else at that address is turned away without ending the
+    /// attempt.
     /// - Parameter listening: called once with the port to tell the device.
-    static func accept(on run: HostRun, peer: Data, from endpoint: NWEndpoint, source: HostSource,
+    static func accept(on run: HostRun, peer: Data, from source: HostSource,
                        route: HostRoute, timeout: Duration = .seconds(6),
                        listening: @escaping @Sendable (DirectPeerIdentity, NWEndpoint.Port) -> Void)
     async throws -> DirectSession {
@@ -44,7 +47,8 @@ final class DirectSession: Sendable {
         let (lease, _) = try run.directPeer(peer)
         return try await settle(lease, source: source, within: timeout) { [identity = lease.identity] deadline in
             try await DirectTransport.open(host: true, local: .hostPort(host: .ipv4(route.local.address), port: .any),
-                                           peer: endpoint, identity: identity.credentials,
+                                           peer: .hostPort(host: .init(source.literal), port: .any),
+                                           identity: identity.credentials,
                                            expectedPeerSHA256: identity.peerFingerprint,
                                            timeout: ContinuousClock.now.duration(to: deadline),
                                            interface: route.interface) { listening(identity, $0) }

@@ -32,9 +32,8 @@ final class LocalWakeService: Sendable {
                 await attempts.start(for: peer) {
                     answers.begin(arrival)
                     defer { answers.end(arrival) }
-                    let link = try await DirectSession.accept(on: run, peer: peer, from: arrival.endpoint,
-                                                              source: arrival.source, route: route,
-                                                              timeout: timeout) { identity, port in
+                    let link = try await DirectSession.accept(on: run, peer: peer, from: arrival.source,
+                                                              route: route, timeout: timeout) { identity, port in
                         guard let answer = try? LocalWakeAnswer.make(to: arrival.request, port: port, by: identity)
                         else { return }
                         answers.record(answer, for: arrival)
