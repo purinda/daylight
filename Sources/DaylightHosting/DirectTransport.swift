@@ -64,12 +64,17 @@ final class DirectTransport: @unchecked Sendable {
         }
     }
 
+    /// - Parameter listening: host only. Called once, on the setup queue,
+    ///   when the host is ready for its peer, with the port the peer must
+    ///   connect to. With it, the host's local port may be `.any`, so the
+    ///   system chooses a port for this attempt alone.
     static func open(host: Bool, local: NWEndpoint, peer: NWEndpoint, identity: SecIdentity,
-                     expectedPeerSHA256: Data, timeout: Duration) async throws -> DirectTransport {
+                     expectedPeerSHA256: Data, timeout: Duration,
+                     listening: (@Sendable (NWEndpoint.Port) -> Void)? = nil) async throws -> DirectTransport {
         try Task.checkCancellation()
         guard timeout > .zero else { throw Failure.timeout }
         let setup = try Setup(host: host, local: local, peer: peer, identity: identity,
-                              pin: expectedPeerSHA256)
+                              pin: expectedPeerSHA256, listening: listening)
         let transport = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 setup.queue.async { setup.start(timeout: timeout, continuation: continuation) }
@@ -364,9 +369,13 @@ final class DirectTransport: @unchecked Sendable {
         private static let accepted = Data("DLDH1".utf8)
         let queue = DispatchQueue(label: "app.daylight.direct.open", qos: .userInitiated)
         private let host: Bool
-        private let local: NWEndpoint
+        /// Where the peer's connection must arrive. A host listening on any
+        /// port learns its port when the listener is ready.
+        private var local: NWEndpoint
         private let peer: NWEndpoint
         private let pin: Data
+        private let listening: (@Sendable (NWEndpoint.Port) -> Void)?
+        private var announced = false
         private let client = ClientChallenge()
         private let parameters: NWParameters
         private var group: NWConnectionGroup?
@@ -380,8 +389,11 @@ final class DirectTransport: @unchecked Sendable {
         private var completion: CheckedContinuation<DirectTransport, Error>?
         private var finished = false
 
-        init(host: Bool, local: NWEndpoint, peer: NWEndpoint, identity: SecIdentity, pin: Data) throws {
-            guard case .hostPort(.ipv4, let localPort) = local, localPort != .any,
+        init(host: Bool, local: NWEndpoint, peer: NWEndpoint, identity: SecIdentity, pin: Data,
+             listening: (@Sendable (NWEndpoint.Port) -> Void)?) throws {
+            // Only a host that reports its port may let the system choose it.
+            guard case .hostPort(.ipv4, let localPort) = local, host || listening == nil,
+                  localPort != .any || listening != nil,
                   case .hostPort(.ipv4(let ip), let peerPort) = peer, peerPort != .any,
                   ip != .any, ip != .broadcast, !ip.isMulticast else { throw Failure.endpoint }
             guard pin.count == SHA256.byteCount, let own = sec_identity_create(identity) else {
@@ -391,6 +403,7 @@ final class DirectTransport: @unchecked Sendable {
             self.local = local
             self.peer = peer
             self.pin = pin
+            self.listening = listening
             let quic = NWProtocolQUIC.Options(alpn: [Self.alpn])
             quic.direction = .bidirectional
             // The outbound multiplex group reserves the first bidirectional
@@ -452,6 +465,7 @@ final class DirectTransport: @unchecked Sendable {
                 self.listener = listener
                 listener.stateUpdateHandler = { [weak self] state in
                     switch state {
+                    case .ready: self?.listened()
                     case .failed(let error), .waiting(let error): self?.finish(.failure(error))
                     case .cancelled: self?.finish(.failure(Failure.closed))
                     default: break
@@ -466,6 +480,19 @@ final class DirectTransport: @unchecked Sendable {
                 }
                 listener.start(queue: queue)
             } catch { finish(.failure(error)) }
+        }
+
+        /// The host's listener is ready. A host on any port takes the port it
+        /// was given as the one connections must arrive on, and the caller
+        /// learns the port once.
+        private func listened() {
+            guard !finished, !announced, case .hostPort(let address, let configured) = local else { return }
+            announced = true
+            if configured == .any {
+                guard let port = listener?.port, port != .any else { return finish(.failure(Failure.endpoint)) }
+                local = .hostPort(host: address, port: port)
+            }
+            if case .hostPort(_, let port) = local { listening?(port) }
         }
 
         private func connect(_ group: NWConnectionGroup) {

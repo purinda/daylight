@@ -44,16 +44,21 @@ struct DirectLoopbackPeers: Sendable {
         return .hostPort(host: .ipv4(.loopback), port: port)
     }
 
-    /// - Parameter peer: where this end sends and expects to hear from, such
-    ///   as a test path between the two ends. By default, the other end.
-    func open(hosting: Bool, mismatch: Bool = false, peer: NWEndpoint? = nil,
-              timeout: Duration = .seconds(3)) async throws -> DirectTransport {
+    /// - Parameters:
+    ///   - endpoint: where this end listens or sends from. By default, its
+    ///     own reserved port.
+    ///   - peer: where this end sends and expects to hear from, such as a
+    ///     test path between the two ends. By default, the other end.
+    func open(hosting: Bool, mismatch: Bool = false, at endpoint: NWEndpoint? = nil, peer: NWEndpoint? = nil,
+              timeout: Duration = .seconds(3),
+              listening: (@Sendable (NWEndpoint.Port) -> Void)? = nil) async throws -> DirectTransport {
         let local = hosting ? host : client
         let remote = hosting ? client : host
         let der = try ClientCredentials.certificateDER((mismatch ? local : remote).certificate)
         return try await DirectTransport.open(
-            host: hosting, local: hosting ? left : right, peer: peer ?? (hosting ? right : left),
-            identity: local.identity(), expectedPeerSHA256: Data(SHA256.hash(data: der)), timeout: timeout
+            host: hosting, local: endpoint ?? (hosting ? left : right), peer: peer ?? (hosting ? right : left),
+            identity: local.identity(), expectedPeerSHA256: Data(SHA256.hash(data: der)), timeout: timeout,
+            listening: listening
         )
     }
 }
