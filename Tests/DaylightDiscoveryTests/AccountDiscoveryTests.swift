@@ -77,6 +77,25 @@ final class AccountDiscoveryTests: XCTestCase {
         }
     }
 
+    func testOnlyCredentialRefusalsInvalidateTheCurrentDeviceSession() async throws {
+        let route = StubDirectory.route([.status(403), .status(503), .failure(.timedOut),
+                                         .status(401), .status(401)], in: self)
+        let rejections = Recorder<Bool>()
+        let device = try AccountDiscovery(baseURL: XCTUnwrap(URL(string: "https://\(route.host)")), token: token,
+                                          protocols: [StubDirectory.self], pause: { _ in }, random: { 1 },
+                                          onUnauthorized: { rejections.append(true) })
+        for failure in [AccountDiscovery.Failure.httpStatus(403), .httpStatus(503), .transport(.timedOut)] {
+            try await expect(failure) { _ = try await device.hosts() }
+        }
+        XCTAssertTrue(rejections.values.isEmpty)
+        try await expect(.httpStatus(401)) { _ = try await device.hosts() }
+        XCTAssertEqual(rejections.values.count, 1)
+        try await expect(.httpStatus(401)) {
+            _ = try await device.connectionRequests(for: UUID(), after: nil, wait: .seconds(25))
+        }
+        XCTAssertEqual(rejections.values.count, 2)
+    }
+
     private func decode(_ rows: [[String: String]]) throws -> [AccountHost] {
         try AccountDiscovery.decodeHosts(JSONEncoder().encode(["hosts": rows]))
     }

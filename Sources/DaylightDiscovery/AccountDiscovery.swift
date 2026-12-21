@@ -62,20 +62,24 @@ package final class AccountDiscovery: Sendable {
     static let longPollTimeout: TimeInterval = 40
     let endpoint: URL
     private let token: String
+    private let onUnauthorized: @Sendable () -> Void
     private let session: URLSession
     let poller: URLSession
     let pause: @Sendable (Duration) async throws -> Void
     let random: @Sendable () -> Double
 
-    package convenience init(baseURL: URL, token: String) throws {
+    package convenience init(baseURL: URL, token: String,
+                             onUnauthorized: @escaping @Sendable () -> Void = {}) throws {
         try self.init(baseURL: baseURL, token: token, protocols: [],
-                      pause: { try await Task.sleep(for: $0) }, random: { Double.random(in: 0...1) })
+                      pause: { try await Task.sleep(for: $0) }, random: { Double.random(in: 0...1) },
+                      onUnauthorized: onUnauthorized)
     }
 
     /// Tests supply URL protocols and a clock. Neither changes origin or credential checks.
     init(baseURL: URL, token: String, protocols: [AnyClass],
          pause: @escaping @Sendable (Duration) async throws -> Void,
-         random: @escaping @Sendable () -> Double) throws {
+         random: @escaping @Sendable () -> Double,
+         onUnauthorized: @escaping @Sendable () -> Void = {}) throws {
         guard token.utf8.count == 64,
               token.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
         else { throw Failure.invalidCredential }
@@ -94,6 +98,7 @@ package final class AccountDiscovery: Sendable {
         guard let endpoint = origin.url else { throw Failure.invalidOrigin }
         self.endpoint = endpoint
         self.token = token
+        self.onUnauthorized = onUnauthorized
         self.pause = pause
         self.random = random
 
@@ -180,6 +185,9 @@ package final class AccountDiscovery: Sendable {
             guard let http = response as? HTTPURLResponse, http.url == request.url
             else { throw Failure.invalidResponse }
             guard http.statusCode == status else {
+                // A 403 concerns the operation. Only a 401 invalidates this
+                // device session, whether it came from the picker or a host poll.
+                if http.statusCode == 401 { onUnauthorized() }
                 throw Refusal(status: http.statusCode, retryAfter: Self.retryAfter(http))
             }
             guard status == 200 || status == 202 else { return Data() }
