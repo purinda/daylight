@@ -44,6 +44,88 @@ final class ControlListenerTests: LoopbackTestCase {
         }
     }
 
+    /// This port and local direct connections both authenticate with the
+    /// pairing key. RSA key transport decrypts what any stranger sends, and
+    /// a timing leak there could forge the key's signatures elsewhere, so
+    /// the key may only ever sign.
+    func testThePairingKeyNeverDecryptsATLSHandshake() async throws {
+        let queue = DispatchQueue(label: "test.host.ciphers")
+        func listener() throws -> ControlListener {
+            try ControlListener(queue: queue, identity: ClientCredentials.generate().identity(),
+                                verify: { _ in false }) { _, _, _ in throw CancellationError() }
+        }
+        let signing = try listener()
+        defer { signing.stop() }
+        let port = try await signing.start()
+        let version = try await negotiatedVersion(port: port)
+        XCTAssertEqual(version, .TLSv13)
+        // The TLS 1.2 suites with forward secrecy that Moonlight clients may choose.
+        for suite: UInt16 in [0xc02f, 0xc030, 0xcca8, 0xc013, 0xc014] {
+            let answer = try await firstTLSRecord(offering: [suite], port: port)
+            XCTAssertEqual(answer, 22, "No handshake for \(suite)")
+        }
+        // Every RSA key transport suite Apple's TLS defines, alone and
+        // together. A listener takes only 16 connections at a time, and one
+        // it turns away for that must not pass for a refused suite.
+        let decrypting = try listener()
+        defer { decrypting.stop() }
+        let other = try await decrypting.start()
+        let transport: [UInt16] = [0x000a, 0x002f, 0x0035, 0x003c, 0x003d, 0x009c, 0x009d]
+        for suites in transport.map({ [$0] }) + [transport] {
+            let answer = try await firstTLSRecord(offering: suites, port: other)
+            XCTAssertEqual(answer, 21, "Expected an alert for \(suites)")
+        }
+    }
+
+    /// What a current client that offers everything agrees with the server.
+    private func negotiatedVersion(port: UInt16) async throws -> tls_protocol_version_t? {
+        let options = NWProtocolTLS.Options(), queue = DispatchQueue(label: "test.host.ciphers.version")
+        sec_protocol_options_set_verify_block(options.securityProtocolOptions, { $2(true) }, queue)
+        let connection = NWConnection(host: "127.0.0.1", port: .init(rawValue: port)!, using: .init(tls: options))
+        defer { connection.forceCancel() }
+        return try await withCheckedThrowingContinuation { done in
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    connection.stateUpdateHandler = nil
+                    let tls = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata
+                    done.resume(returning: tls.map {
+                        sec_protocol_metadata_get_negotiated_tls_protocol_version($0.securityProtocolMetadata)
+                    })
+                case .failed(let error), .waiting(let error):
+                    connection.stateUpdateHandler = nil
+                    done.resume(throwing: error)
+                default: break
+                }
+            }
+            connection.start(queue: queue)
+        }
+    }
+
+    /// The type of the server's first record: 22 for a handshake, 21 for an
+    /// alert, or nil if it closes without one.
+    private func firstTLSRecord(offering suites: [UInt16], port: UInt16) async throws -> UInt8? {
+        func sized(_ body: [UInt8], _ bytes: Int) -> [UInt8] {
+            (0..<bytes).reversed().map { UInt8(truncatingIfNeeded: body.count >> ($0 * 8)) } + body
+        }
+        let extensions: [UInt8] = [0, 0x0a, 0, 6, 0, 4, 0, 0x1d, 0, 0x17,  // X25519 and P-256
+                                   0, 0x0b, 0, 2, 1, 0,                    // Uncompressed points
+                                   0, 0x0d, 0, 6, 0, 4, 8, 4, 4, 1]        // RSA-PSS and PKCS #1, SHA-256
+        let hello: [UInt8] = [3, 3] + [UInt8](repeating: 7, count: 32) + [0]
+            + sized(suites.flatMap { [UInt8($0 >> 8), UInt8($0 & 255)] }, 2) + [1, 0] + sized(extensions, 2)
+        let record: [UInt8] = [22, 3, 1] + sized([1] + sized(hello, 3), 2)
+        let connection = NWConnection(host: "127.0.0.1", port: .init(rawValue: port)!, using: .tcp)
+        defer { connection.forceCancel() }
+        connection.start(queue: DispatchQueue(label: "test.host.ciphers.client"))
+        connection.send(content: Data(record), completion: .idempotent)
+        return try await withCheckedThrowingContinuation { done in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { data, _, _, error in
+                if let error, data == nil, error != .posix(.ECONNRESET) { return done.resume(throwing: error) }
+                done.resume(returning: data?.first)
+            }
+        }
+    }
+
     func testPlainHTTPHasNoPeerAndRejectsStateChangingBody() async throws {
         let queue = DispatchQueue(label: "test.host.public")
         let listener = try ControlListener(queue: queue, identity: nil, verify: { _ in

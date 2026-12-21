@@ -57,6 +57,9 @@ settings.
 
 Network.framework restricts each TCP listener to the selected interface
 and address. Daylight applies the optional IP filter before reading requests.
+HTTPS offers TLS 1.3 and the TLS 1.2 suites with forward secrecy. RSA key
+transport is off, so no connection can make the pairing key decrypt
+something. That key also authenticates direct connections.
 Each pairing exchange stays bound to the initiating connection's source.
 The authenticated launch fixes the peer address for RTSP, cancellation,
 sharing and media for that session. Pairing and device authorization still
