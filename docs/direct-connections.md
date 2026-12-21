@@ -1,15 +1,47 @@
 # Direct connections and account discovery
 
-This branch adds opt-in account discovery to the Mac debug build. It also
-lets two paired Apple silicon Macs open a direct desktop. After a signed
+Account-enabled builds let you find your own Macs with Sign in with Apple.
+Two paired Apple silicon Macs can open a direct desktop. After a signed
 wake request, the host checks the device's saved access. The Macs carry
 video, audio, input, clipboard and files on one authenticated QUIC
 connection. So far this has run only between two endpoints on one Mac.
 **Connect always tries the local network first.** When a saved Mac is
 unreachable locally, Daylight can offer a direct internet connection.
-Users of the release build keep their existing saved computers and pairing flow.
-No account is created, no coordinator address is built in, and there is no
-migration of saved devices or credentials.
+You can use the local network while signed out. Existing saved computers,
+permissions and pairing keys are unchanged.
+
+## Sign in with Apple
+
+**Add Computer** sits below your saved computers. **Sign in with Apple**
+appears at the bottom of the sidebar on an Apple silicon build with
+[both coordinator addresses configured](distribution.md#coordinator-configuration).
+These addresses are part of the signed app. A runtime environment variable
+cannot redirect an account-enabled app to another sign-in service.
+
+1. Sign in on each Mac with the same Apple Account. Daylight opens Apple's
+   page in a private browser session. Cancel to stay signed out.
+2. Start Hosting on the host. Its name and host ID are visible to other
+   Macs signed in to this account. The signed-in Mac skips its own listing.
+3. Pair once on the LAN using the existing PIN flow. Choose **Connect**
+   to try the LAN first. Accept **Try Over the Internet** to attempt a
+   direct connection if the local attempt fails.
+4. **Sign Out** removes account listings and stops accepting new internet
+   requests on this Mac. Local pairings stay intact. It does not disconnect
+   an existing peer stream. Stop the session separately to end it.
+
+Each login issues a distinct coordinator session valid for up to 30 days.
+Only the device's session and expiry are stored in its local login Keychain,
+keyed by HTTPS origin. An unavailable directory can be retried without losing
+the login. Expiry or an authentication rejection clears the account route.
+If offline sign-out cannot be confirmed, the local credential is removed
+but the previous session can remain valid on the server until expiry.
+The coordinator does not currently receive Apple revocation notifications.
+
+The web gateway can see directory requests, host names and session tokens.
+Never log request paths, query strings, credentials, callback forms or bodies.
+The coordinator is outside the desktop, clipboard and file data path.
+See the coordinator's `docs/apple-auth.md` for the wire format, verification,
+limits and operational controls.
 
 ## Find another Mac
 
@@ -67,13 +99,18 @@ Cargo and the [native build prerequisites](../README.md#build-and-open), run
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 ./Scripts/test-direct.py
+./Scripts/test-direct.py --apple
 ```
 
 The runner builds the two projects, creates synthetic device credentials
 in a temporary private directory and starts the coordinator on ephemeral
 loopback ports with the dashboard disabled. It runs the optional Swift tests
 and stops the service. Override `DAYLIGHT_COORDINATOR_DIR` if the sibling
-project is elsewhere. The ordinary Swift test suite needs no coordinator.
+project is elsewhere. With `--apple` the runner generates a throwaway test
+key with OpenSSL and starts the real coordinator in Apple mode. The Mac
+checks the authorization URL, posts a simulated cancellation and verifies
+that an unknown session cannot be restored. No request goes to Apple.
+The ordinary Swift test suite needs no coordinator.
 
 To exercise the sidebar manually, start the sibling server with its
 `--accounts` option and one test token per device. On another Mac, use a
@@ -108,8 +145,8 @@ and choose **Try Over the Internet**. The host should show the direct
 connection, and ending it should leave hosting available.
 
 Omitting `DAYLIGHT_RENDEZVOUS` keeps account discovery only. Omitting the
-directory credentials returns to local-only mode. Production sign-in and
-secure token provisioning are still needed. The debug app accepts HTTPS origins or HTTP
+directory credentials returns to local-only mode. This test path is available
+only in debug builds with no signed account endpoints. It accepts HTTPS origins or HTTP
 on an explicit unprivileged port at 127.0.0.1. It refuses redirects.
 
 ## Direct connection lifecycle
@@ -294,8 +331,9 @@ opens a view-only desktop without changing the saved local endpoint.
 
 ## Remaining work
 
-- [ ] Provision and revoke per-device credentials through sign-in. Use a
-  protected directory service for deployment. No public deployment exists.
+- [x] Issue and revoke per-device sessions through Sign in with Apple.
+- [ ] Complete Apple's web service registration, deploy the coordinator
+  and verify live login, revocation and direct streaming on separate networks.
 - [x] Queue signed connection requests in the account directory.
 - [x] Offer an internet retry for an unreachable local Mac and label the
   direct session on its host.

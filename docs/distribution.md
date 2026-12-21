@@ -24,6 +24,25 @@ export DAYLIGHT_NOTARY_PROFILE=daylight-distribution
 xcrun notarytool store-credentials "$DAYLIGHT_NOTARY_PROFILE"
 ```
 
+## Register Daylight with Apple
+
+Use the Nerdstorm Pty Ltd team and the explicit App ID `app.daylight.mac`.
+Configure Sign in with Apple as a primary App ID and associate the web
+Services ID `org.nerdstorm.daylight.signin` with it. These are the intended
+identifiers. Verify their availability in the developer portal.
+
+Apple excludes the [native capability from Developer ID distribution](https://developer.apple.com/forums/thread/793244).
+The downloadable app therefore opens Apple's web flow in
+`ASWebAuthenticationSession`. Apple also lists an
+[App Store prerequisite for web authentication](https://developer.apple.com/documentation/signinwithapple/configuring-your-environment-for-sign-in-with-apple).
+Confirm eligibility before release. Creating an App ID alone cannot verify it.
+
+Register `daylight.nerdstorm.org` with the [Services ID](https://developer.apple.com/help/account/capabilities/configure-sign-in-with-apple-for-the-web/)
+and use `https://daylight.nerdstorm.org/v1/auth/apple/callback` as the
+return URL. A private Sign in with Apple key belongs only in the coordinator's
+secret store. The Mac accepts only the coordinator's one-use callback ticket
+and exchanges it over HTTPS with a locally generated verifier.
+
 ## Coordinator configuration
 
 An account-enabled build needs two public addresses at **build time**.
