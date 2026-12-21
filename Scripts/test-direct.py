@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run the opt-in Mac/Rust contract tests against one disposable loopback process."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--apple", action="store_true", help="Check the Mac sign-in contract without contacting Apple")
+options = parser.parse_args()
 
 root = Path(__file__).resolve().parents[1]
 server = Path(os.environ.get("DAYLIGHT_COORDINATOR_DIR", root.parent / "daylight-coordinator"))
@@ -30,16 +35,33 @@ build = subprocess.check_output(["cargo", "build", "--locked", "--message-format
 binary = next(item["executable"] for item in map(json.loads, build.splitlines())
               if item.get("executable") and item["target"]["name"] == "daylight-coordinator")
 with tempfile.TemporaryDirectory(prefix="daylight-tests-") as directory:
-    credentials = Path(directory) / "devices.json"
-    accounts = []
-    for role, account in (("HOST", "alice"), ("CLIENT", "alice"), ("OTHER", "bob")):
-        token = secrets.token_hex(32)
-        env[f"DAYLIGHT_TEST_{role}_TOKEN"] = token
-        accounts.append({"account": account, "token": token})
-    with os.fdopen(os.open(credentials, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as config:
-        json.dump(accounts, config)
+    command = [binary, "--bind", "127.0.0.1:0", "--discovery", "127.0.0.1:0"]
+    if options.apple:
+        example = server / "deploy/kubernetes/examples/apple-config.example.json"
+        apple = json.loads(example.read_text())
+        key = Path(directory) / "test.p8"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256",
+                        "-out", key], check=True)
+        apple.update(private_key_path=str(key), database_path=str(Path(directory) / "sessions.sqlite3"))
+        config = Path(directory) / "apple.json"
+        config.write_text(json.dumps(apple))
+        command.extend(["--apple-config", config])
+        selection = "CoordinatorLoginTests"
+        env["DAYLIGHT_TEST_APPLE_ORIGIN"] = apple["public_origin"]
+        env["DAYLIGHT_TEST_APPLE_SERVICE"] = apple["service_id"]
+    else:
+        credentials = Path(directory) / "devices.json"
+        accounts = []
+        for role, account in (("HOST", "alice"), ("CLIENT", "alice"), ("OTHER", "bob")):
+            token = secrets.token_hex(32)
+            env[f"DAYLIGHT_TEST_{role}_TOKEN"] = token
+            accounts.append({"account": account, "token": token})
+        with os.fdopen(os.open(credentials, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as config:
+            json.dump(accounts, config)
 
-    command = [binary, "--bind", "127.0.0.1:0", "--discovery", "127.0.0.1:0", "--accounts", credentials]
+        command.extend(["--accounts", credentials])
+        selection = "Direct[A-Za-z]+Tests|Account(Discovery|HostList|Presence)Tests"
+
     with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, text=True) as process:
         try:
             if not select.select([process.stdout], [], [], 10)[0]:
@@ -54,7 +76,7 @@ with tempfile.TemporaryDirectory(prefix="daylight-tests-") as directory:
             env["DAYLIGHT_TEST_UDP_PORT"] = port.group(1)
             subprocess.run(["swift", "test", "--scratch-path", ".build/daylight-host-swift",
                             "-Xswiftc", "-DDAYLIGHT_COORDINATOR_TESTS", "--filter",
-                            "Direct[A-Za-z]+Tests|Account(Discovery|HostList|Presence)Tests"],
+                            selection],
                            env=env, check=True)
         finally:
             process.terminate()
