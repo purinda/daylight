@@ -21,11 +21,15 @@ package struct DirectPeerIdentity: Sendable {
         /// A client's request, relayed by the account directory, that the host
         /// start a rendezvous with it.
         case wake
+        /// A host's answer to a wake from its own network, saying where it
+        /// listens for that device.
+        case answer
 
         fileprivate var context: String {
             switch self {
             case .claim: "Daylight/Direct/Claim/v1\0"
             case .wake: "Daylight/Direct/Wake/v1\0"
+            case .answer: "Daylight/Direct/Answer/v1\0"
             }
         }
     }

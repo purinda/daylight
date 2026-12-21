@@ -66,6 +66,28 @@ final class DirectWakeTests: XCTestCase {
         XCTAssertThrowsError(try DirectWakeRequest.make(by: pair.host, for: hostID, at: now))
     }
 
+    func testAnAnswerNamesItsRequestAndPortUnderTheHostsSignatureAlone() throws {
+        let pair = try Pair()
+        let request = try DirectWakeRequest(wire: DirectWakeRequest.make(by: pair.client, for: hostID, at: now))
+        let answer = try LocalWakeAnswer.make(to: request, port: 0xc0de, by: pair.host)
+        // Smaller than the request, so nobody can use the host to flood another address.
+        XCTAssertEqual(answer.count, 324)
+        XCTAssertLessThan(answer.count, DirectWakeRequest.size)
+        XCTAssertEqual(answer.prefix(4), Data("DLA1".utf8))
+        let body = Data(answer[4..<68]), signature = Data(answer[68...])
+        XCTAssertEqual(body, withUnsafeBytes(of: hostID.uuid) { Data($0) } + request.nonce
+                       + Data([0xc0, 0xde]) + Data(count: 30))
+        XCTAssertNoThrow(try pair.client.verify(body, signature: signature, for: .answer))
+        for purpose in [DirectPeerIdentity.Purpose.claim, .wake] {
+            XCTAssertThrowsError(try pair.client.verify(body, signature: signature, for: purpose))
+        }
+        XCTAssertThrowsError(try Pair().client.verify(body, signature: signature, for: .answer))
+        // Only the host of the request's own pair can answer it, with a real port.
+        XCTAssertThrowsError(try LocalWakeAnswer.make(to: request, port: 0xc0de, by: pair.client))
+        XCTAssertThrowsError(try LocalWakeAnswer.make(to: request, port: 0xc0de, by: Pair().host))
+        XCTAssertThrowsError(try LocalWakeAnswer.make(to: request, port: .any, by: pair.host))
+    }
+
     func testMalformedRequestsAreRejectedBeforeAnySignatureCheck() throws {
         let wire = try DirectWakeRequest.make(by: Pair().client, for: hostID, at: now)
         for bad in [wire.dropLast(), wire + Data([0]), Data("DLW2".utf8) + wire.dropFirst(4)] {
