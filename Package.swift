@@ -26,7 +26,8 @@ hostingTargets = [
     .testTarget(
         name: "DaylightHostingTests",
         dependencies: ["Daylight", "DaylightHosting", "DaylightHosts", "DaylightPairing",
-                       "DaylightDesktop", "DaylightStream", "DaylightClipboard", "DaylightDiscovery"],
+                       "DaylightDesktop", "DaylightStream", "DaylightClipboard", "DaylightDiscovery",
+                       "ContactsGuard"],
         resources: [.copy("Fixtures")]
     )
 ]
@@ -51,13 +52,15 @@ let package = Package(
         .target(name: "DaylightDesktop", dependencies: ["CMoonlight"]),
         .target(name: "DaylightStream", dependencies: ["CMoonlight"]),
         .executableTarget(name: "Daylight", dependencies: appModules),
-        .testTarget(name: "DaylightDiscoveryTests", dependencies: ["DaylightDiscovery"]),
+        // For the test bundles that load AuthenticationServices.
+        .target(name: "ContactsGuard", path: "Tests/ContactsGuard"),
+        .testTarget(name: "DaylightDiscoveryTests", dependencies: ["DaylightDiscovery", "ContactsGuard"]),
         .testTarget(name: "DaylightHostsTests", dependencies: ["DaylightHosts"]),
         .testTarget(name: "DaylightClipboardTests", dependencies: ["DaylightClipboard"]),
         .testTarget(name: "DaylightPairingTests", dependencies: ["DaylightPairing", "DaylightHosts", "CMoonlight"]),
         .testTarget(name: "DaylightDesktopTests", dependencies: ["DaylightDesktop", "CMoonlight"]),
         .testTarget(name: "DaylightStreamTests", dependencies: ["DaylightStream", "CMoonlight"]),
-        .testTarget(name: "DaylightTests", dependencies: ["Daylight"] + appModules)
+        .testTarget(name: "DaylightTests", dependencies: ["Daylight", "ContactsGuard"] + appModules)
     ] + hostingTargets,
     swiftLanguageVersions: [.v5],
     cLanguageStandard: .c11
