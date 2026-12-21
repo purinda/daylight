@@ -11,14 +11,13 @@ import SwiftUI
 @MainActor
 final class DaylightDelegate: NSObject, NSApplicationDelegate {
     let session: SessionModel
-    // Until sign-in is available, only explicitly configured development
-    // builds can publish this computer's name to a directory.
-    let directory: AccountDiscovery?
+    private let client: SunshineSessionClient
+    private(set) var directory: AccountDiscovery?
     /// The hosts on this device's account, refreshed while the picker shows them.
     let accountHosts = AccountHostList()
     #if arch(arm64)
-    /// Where two Macs meet over the internet. A development build has one
-    /// only when it also has a directory.
+    private(set) var account: MacAccount?
+    private var localID: UUID?
     let coordinator: DirectEndpoint?
     let host = EmbeddedHost(workspace: NSWorkspace.shared.notificationCenter)
     lazy var hosting: HostPanelModel = {
@@ -28,27 +27,61 @@ final class DaylightDelegate: NSObject, NSApplicationDelegate {
     }()
     #endif
 
-    override init() {
+    override convenience init() {
+        self.init(info: Bundle.main.infoDictionary ?? [:])
+    }
+
+    init(info: [String: Any]) {
         // Connect and the internet route share one pairing client, so
         // forgetting or pairing again also ends a direct attempt.
-        let client = SunshineSessionClient()
+        client = SunshineSessionClient()
         session = SessionModel(client: client, clipboard: SharedClipboard(), preferences: .standard,
                                workspace: NSWorkspace.shared.notificationCenter)
         let environment = ProcessInfo.processInfo.environment
-        directory = Self.developmentDirectory(in: environment)
         #if arch(arm64)
-        coordinator = directory == nil ? nil : Self.developmentCoordinator(in: environment)
+        let endpoints = AccountEndpoints(info: info)
+        directory = endpoints == nil ? Self.developmentDirectory(in: environment) : nil
+        coordinator = endpoints?.rendezvous ?? (directory == nil ? nil : Self.developmentCoordinator(in: environment))
+        #else
+        directory = Self.developmentDirectory(in: environment)
         #endif
         super.init()
         #if arch(arm64)
-        if let directory, let coordinator {
-            session.internet = AccountInternetRoute(
-                hosts: accountHosts,
-                desktops: DirectDesktopConnector(client: client, directory: directory, coordinator: coordinator)
-            )
+        if let endpoints, let service = try? AppleAccount(origin: endpoints.origin) {
+            configureAccount(service, origin: endpoints.origin)
         }
+        updateRoute()
         #endif
     }
+
+    #if arch(arm64)
+    func configureAccount(_ service: any MacAccountService, origin: URL) {
+        account = MacAccount(service: service, origin: origin) { [weak self] discovery in
+            guard let self else { return }
+            directory = discovery
+            refreshHosts(ownID: hosting.hostedID)
+            hosting.configureDirectory(discovery, coordinator: coordinator)
+            updateRoute()
+        }
+    }
+
+    func refreshHosts(ownID: UUID?) {
+        // Keep filtering this Mac during a pending withdrawal.
+        if let ownID { localID = ownID }
+        accountHosts.configure(discovery: directory, ownID: localID)
+    }
+
+    private func updateRoute() {
+        guard let directory, let coordinator else {
+            session.internet = nil
+            return
+        }
+        session.internet = AccountInternetRoute(
+            hosts: accountHosts,
+            desktops: DirectDesktopConnector(client: client, directory: directory, coordinator: coordinator)
+        )
+    }
+    #endif
 
     private static func developmentDirectory(in environment: [String: String]) -> AccountDiscovery? {
         #if DEBUG
@@ -102,9 +135,10 @@ struct DaylightApp: App {
     var body: some Scene {
         Window("Daylight", id: "computers") {
             DaylightWindow(library: library, session: delegate.session, accountHosts: delegate.accountHosts,
-                           adding: $adding, directory: delegate.directory)
+                           adding: $adding, delegate: delegate)
                 #if arch(arm64)
                 .environmentObject(delegate.hosting)
+                .onAppear { delegate.account?.restore() }
                 .onDisappear { delegate.hosting.stop() }
                 #endif
         }
@@ -150,27 +184,33 @@ private struct DaylightWindow: View {
     /// this list shows online. It refreshes only while the picker is visible.
     @ObservedObject var accountHosts: AccountHostList
     @Binding var adding: Bool
-    let directory: AccountDiscovery?
+    let delegate: DaylightDelegate
     #if arch(arm64)
     @EnvironmentObject private var hosting: HostPanelModel
-    @State private var localID: UUID?
     #endif
     @StateObject private var sizing = StreamSizing()
+
+    private var picker: ComputerPicker {
+        #if arch(arm64)
+        ComputerPicker(library: library, session: session, adding: $adding, accountHosts: accountHosts,
+                       account: delegate.account)
+        #else
+        ComputerPicker(library: library, session: session, adding: $adding, accountHosts: accountHosts)
+        #endif
+    }
 
     var body: some View {
         ZStack {
             if let desktop = session.surface as? DesktopView, let host = session.host {
                 SessionView(session: session, desktop: desktop, host: host, sizing: sizing)
             } else {
-                ComputerPicker(library: library, session: session, adding: $adding, accountHosts: accountHosts)
+                picker
                     #if arch(arm64)
                     .onChange(of: hosting.hostedID, initial: true) { _, id in
-                        // Keep filtering this Mac during a pending withdrawal.
-                        if let id { localID = id }
-                        accountHosts.configure(discovery: directory, ownID: id ?? localID)
+                        delegate.refreshHosts(ownID: id)
                     }
                     #else
-                    .onAppear { accountHosts.configure(discovery: directory) }
+                    .onAppear { accountHosts.configure(discovery: delegate.directory) }
                     #endif
                     .onAppear { accountHosts.start() }
                     .onDisappear { accountHosts.stop() }

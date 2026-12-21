@@ -13,6 +13,7 @@ struct ComputerPicker: View {
     @ObservedObject var accountHosts = AccountHostList()
     #if arch(arm64)
     @EnvironmentObject private var hosting: HostPanelModel
+    var account: MacAccount?
     #endif
     @State private var pendingRemoval: SavedComputer?
     @State private var rePair = false
@@ -170,6 +171,9 @@ struct ComputerPicker: View {
                     library.destination = nil
                 }
             }
+            #if arch(arm64)
+            if let account { AccountFooter(account: account) }
+            #endif
         }
         .frame(width: 244)
         .background(PanelStyle.background)

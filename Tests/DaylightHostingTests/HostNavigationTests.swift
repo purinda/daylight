@@ -1,5 +1,6 @@
 @testable import DaylightDiscovery
 import DaylightHosts
+import AuthenticationServices
 import SwiftUI
 import XCTest
 @testable import Daylight
@@ -77,6 +78,14 @@ final class HostNavigationTests: LoopbackTestCase {
         XCTAssertFalse(window.isVisible)
     }
 
+    private func signInButton(in view: NSView) -> ASAuthorizationAppleIDButton? {
+        if let button = view as? ASAuthorizationAppleIDButton { return button }
+        for child in view.subviews {
+            if let button = signInButton(in: child) { return button }
+        }
+        return nil
+    }
+
     private func sidebar(in view: NSView) -> NSTableView? {
         if let table = view as? NSTableView { return table }
         for child in view.subviews {
@@ -132,7 +141,15 @@ extension HostNavigationTests {
         }
         var adding = false
         let addComputer = Binding(get: { adding }, set: { adding = $0 })
-        let computers = ComputerPicker(library: library, session: session, adding: addComputer, accountHosts: list)
+        let login = TestMacLogin()
+        login.saved = login.session()
+        let account = MacAccount(service: login, origin: login.origin) { directory in
+            list.configure(discovery: directory)
+        }
+        account.restore()
+        try await fixture.wait { account.phase == .signedIn && list.state == .ready(rows) }
+        let computers = ComputerPicker(library: library, session: session, adding: addComputer,
+                                       accountHosts: list, account: account)
         let picker = computers.environmentObject(model).frame(width: 944, height: 650)
         let host = NSHostingView(rootView: picker)
         let bounds = CGRect(x: 0, y: 0, width: 944, height: 650)
@@ -157,13 +174,23 @@ extension HostNavigationTests {
 
         // Losing account presence changes the online indicator and the
         // directory section, never the selected computer or its pairing.
-        list.stop()
-        try await fixture.wait { table.numberOfRows == 6 && table.selectedRow == 0 }
+        account.signOut()
+        try await fixture.wait { account.phase == .signedOut && table.numberOfRows == 6 && table.selectedRow == 0 }
         XCTAssertEqual(library.selected, saved)
         XCTAssertEqual(session.pairing[saved.id], .daylight)
         try renderHostView(picker, named: "account-signed-out", width: 944, maxHeight: 650)
         response = .success([])
-        list.start()
+        login.pending = true
+        try await fixture.wait { self.signInButton(in: host) != nil }
+        let button = try XCTUnwrap(signInButton(in: host))
+        XCTAssertTrue(button.sendAction(button.action, to: button.target))
+        XCTAssertEqual(account.phase, .signingIn)
+        try renderHostView(picker, named: "account-signing-in", width: 944, maxHeight: 650)
+        account.cancel()
+        try await fixture.wait { account.phase == .signedOut }
+        login.pending = false
+        account.signIn(window: window)
+        try await fixture.wait { account.phase == .signedIn }
         try await fixture.wait { list.state == .ready([]) && table.selectedRow == 0 }
         XCTAssertEqual(library.selected, saved)
         try renderHostView(picker, named: "account-offline", width: 944, maxHeight: 650)
