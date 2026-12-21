@@ -24,12 +24,12 @@ export DAYLIGHT_NOTARY_PROFILE=daylight-distribution
 xcrun notarytool store-credentials "$DAYLIGHT_NOTARY_PROFILE"
 ```
 
-## Register Daylight with Apple
+## Verify Daylight's Apple configuration
 
-Use the Nerdstorm Pty Ltd team and the explicit App ID `app.daylight.mac`.
-Configure Sign in with Apple as a primary App ID and associate the web
-Services ID `org.nerdstorm.daylight.signin` with it. These are the intended
-identifiers. Verify their availability in the developer portal.
+Nerdstorm Pty Ltd has registered `app.daylight.mac` as the primary App ID
+for Sign in with Apple. Its associated web Services ID is
+`org.nerdstorm.daylight.signin`. Use that Services ID as the coordinator's
+Apple client ID. The native app keeps its existing bundle identifier.
 
 Apple excludes the [native capability from Developer ID distribution](https://developer.apple.com/forums/thread/793244).
 The downloadable app therefore opens Apple's web flow in
@@ -37,19 +37,22 @@ The downloadable app therefore opens Apple's web flow in
 [App Store prerequisite for web authentication](https://developer.apple.com/documentation/signinwithapple/configuring-your-environment-for-sign-in-with-apple).
 Confirm eligibility before release. Creating an App ID alone cannot verify it.
 
-Register `daylight.nerdstorm.org` with the [Services ID](https://developer.apple.com/help/account/capabilities/configure-sign-in-with-apple-for-the-web/)
-and use `https://daylight.nerdstorm.org/v1/auth/apple/callback` as the
-return URL. A private Sign in with Apple key belongs only in the coordinator's
+The [Services ID](https://developer.apple.com/help/account/capabilities/configure-sign-in-with-apple-for-the-web/)
+has website domain `daylight.nerdstorm.org` and return URL
+`https://daylight.nerdstorm.org/v1/auth/apple/callback`.
+Before publishing, complete a real sign-in and verify that the Mac receives
+a session and can sign out. Loading Apple's sign-in page only checks the
+start of the flow. A private Sign in with Apple key belongs only in the coordinator's
 secret store. The Mac accepts only the coordinator's one-use callback ticket
 and exchanges it over HTTPS with a locally generated verifier.
 
 ## Coordinator configuration
 
 An account-enabled build needs two public addresses at **build time**.
-Set `DAYLIGHT_PUBLIC_ORIGIN` to the Apple-registered HTTPS origin, such as
-`https://connect.example.com`, without a trailing slash. Set
-`DAYLIGHT_PUBLIC_RENDEZVOUS` to the stable public IPv4 address and UDP port
-of the Kubernetes load balancer. The HTTPS and UDP addresses may differ.
+Set `DAYLIGHT_PUBLIC_ORIGIN` to `https://daylight.nerdstorm.org` without
+a trailing slash. Set `DAYLIGHT_PUBLIC_RENDEZVOUS` to the router's stable
+public IPv4 address followed by `:47990`. The router forwards that UDP port
+to MetalLB. The Cloudflare addresses returned by DNS serve HTTPS only.
 The return URL registered with Apple must be the same origin followed by
 `/v1/auth/apple/callback`.
 
