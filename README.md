@@ -80,6 +80,8 @@ The versioned build and ZIP use ad hoc signing. These scripts do
 not install or notarize the app. Run `./Scripts/build-app.sh debug` for a debug
 build or `./Scripts/package-app.sh` for a ZIP and checksum.
 
+For a public download, follow the [Developer ID release checklist](docs/distribution.md).
+
 ### Licence and source
 
 Daylight is licensed under the [GNU General Public License, version 3 only](LICENSE)

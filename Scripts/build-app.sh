@@ -7,6 +7,7 @@ case "${1-}" in
   debug|release) configuration=$1; shift ;;
 esac
 identity=-
+distribution=false
 if [ "${1-}" = --local ]; then
   shift
   scratch=${DAYLIGHT_SCRATCH_PATH:-.build/daylight-host-swift}
@@ -19,13 +20,21 @@ if [ "${1-}" = --local ]; then
   elif [ "$#" -eq 1 ] && [ "$1" = --adhoc ]; then
     shift
   fi
+elif [ "$configuration" = release ] && [ "$#" -eq 1 ] && [ "$1" = --distribution ]; then
+  shift
+  distribution=true
+  identities=$(security find-identity -v -p codesigning)
+  identity=$(printf '%s\n' "$identities" | awk -f Scripts/distribution-identity.awk)
+  scratch=${DAYLIGHT_SCRATCH_PATH:-.build/daylight-host-swift}
+  version=$(plutil -extract CFBundleShortVersionString raw Packaging/Info.plist)
+  app=build/distribution/$version/Daylight.app
 elif [ "$#" -eq 0 ]; then
   scratch=${DAYLIGHT_SCRATCH_PATH:-.build/app}
   version=$(plutil -extract CFBundleShortVersionString raw Packaging/Info.plist)
   app=build/$version/Daylight.app
 fi
 if [ "$#" -ne 0 ]; then
-  echo "Usage: $0 [debug|release] [--local [--adhoc]]" >&2
+  echo "Usage: $0 [debug|release] [--local [--adhoc]] or $0 release --distribution" >&2
   exit 2
 fi
 
@@ -53,7 +62,11 @@ if [ "$(uname -m)" = arm64 ]; then
   install -m 644 .build/daylight-host/notices.txt "$app/Contents/Resources/Licenses/daylight-host-dependencies.txt"
 fi
 plutil -lint "$app/Contents/Info.plist"
-codesign --force --sign "$identity" --timestamp=none "$app"
+if [ "$distribution" = true ]; then
+  codesign --force --sign "$identity" --options runtime --timestamp "$app"
+else
+  codesign --force --sign "$identity" --timestamp=none "$app"
+fi
 if [ "$identity" = - ]; then
   codesign --verify --strict "$app"
 else
@@ -61,7 +74,11 @@ else
   # requirement macOS uses to recognize future builds.
   requirement="anchor apple generic and identifier \"app.daylight.mac\" and certificate leaf = H\"$identity\""
   codesign --verify --strict -R="$requirement" "$app"
-  echo "Verified Apple Development signing."
+  if [ "$distribution" = true ]; then
+    echo "Verified Developer ID Application signing. Notarization is still required."
+  else
+    echo "Verified Apple Development signing."
+  fi
 fi
 
 echo "Built $PWD/$app"

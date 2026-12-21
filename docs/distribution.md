@@ -1,0 +1,49 @@
+# Distributing Daylight outside the Mac App Store
+
+Use the distribution path for public downloads. Local builds and the
+existing ad hoc ZIP remain separate. Nothing submits to Apple during a
+normal build, test or local package operation.
+
+## Before building
+
+1. Use the approved release commit and check the version and build number
+   in `Packaging/Info.plist`. Check the corresponding source, dependency
+   notices and privacy disclosures for that version.
+2. Install the team's **Developer ID Application** certificate and its
+   matching private key in the signing Mac's Keychain. List the available
+   identities with `security find-identity -v -p codesigning`. Use the
+   complete 40-character fingerprint for the intended team.
+3. Select Xcode and create a named notarytool Keychain profile once on
+   the signing Mac. Enter the credentials at the prompts. Never submit
+   the Sign in with Apple private key to the notary service.
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+export DAYLIGHT_DISTRIBUTION_IDENTITY='replace-with-full-fingerprint'
+export DAYLIGHT_NOTARY_PROFILE=daylight-distribution
+xcrun notarytool store-credentials "$DAYLIGHT_NOTARY_PROFILE"
+```
+
+The standalone signing check is `./Scripts/build-app.sh release --distribution`.
+It builds for the current architecture, enables the hardened runtime and
+requests an Apple timestamp. The standard build script stops if it cannot
+match the specified distribution identity.
+
+## Notarize an approved release
+
+`./Scripts/notarize-app.sh --submit` rebuilds and uploads the signed app
+to Apple. The script waits for acceptance, attaches and validates the
+ticket, checks the code signature and macOS distribution policy, then
+packages the app and verifies the ZIP checksum in
+`build/distribution/<version>/`. Only distribute the ZIP produced by a
+successful run. No command in the script publishes to GitHub.
+
+If Apple rejects the app, inspect the request with
+`xcrun notarytool log <request-id> --keychain-profile "$DAYLIGHT_NOTARY_PROFILE"`.
+Resolve the reported issue before submitting a new build. Verify the actual
+download on a second Mac, including first launch, Keychain, capture and input
+permissions, sign-in and sign-out, local pairing and a stream on a different
+network. Test an upgrade from the previous public build as well.
+
+See Apple's [Developer ID certificates](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)
+and [notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
