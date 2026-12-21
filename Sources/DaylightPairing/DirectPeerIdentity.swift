@@ -33,10 +33,16 @@ package struct DirectPeerIdentity: Sendable {
     // The signing key reference is immutable and kept inside this module.
     private struct SigningKey: @unchecked Sendable {
         let value: SecKey
+        let identity: SecIdentity
     }
 
     package let role: Role
     package var pairID: Data { verifier.pairID }
+    /// For a link whose two ends present their pairing certificates and pin
+    /// each other's: the local certificate with its key, and the SHA-256
+    /// digest of the peer's certificate.
+    package var credentials: SecIdentity { signing.identity }
+    package let peerFingerprint: Data
     private let verifier: DirectPeerVerifier
     private let signing: SigningKey
 
@@ -55,7 +61,8 @@ package struct DirectPeerIdentity: Sendable {
 
         self.role = role
         self.verifier = verifier
-        self.signing = SigningKey(value: signing)
+        self.signing = SigningKey(value: signing, identity: identity)
+        peerFingerprint = Data(SHA256.hash(data: peerDER))
     }
 
     package func sign(_ payload: Data, for purpose: Purpose) throws -> Data {

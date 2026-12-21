@@ -328,6 +328,44 @@ final class DirectTransportTests: XCTestCase {
         client.stop()
     }
 
+    func testAPairOpensALinkWithItsPairingCertificatesAndNoOtherDeviceDoes() async throws {
+        let peers = try DirectLoopbackPeers()
+        let stranger = try ClientCredentials.generate()
+        func identity(_ local: ClientCredentials, of peer: ClientCredentials,
+                      _ role: DirectPeerIdentity.Role) throws -> DirectPeerIdentity {
+            try DirectPeerIdentity(local: local, peerDER: ClientCredentials.certificateDER(peer.certificate), role: role)
+        }
+        @Sendable func open(_ end: DirectPeerIdentity, timeout: Duration = .seconds(3)) async throws -> DirectTransport {
+            let host = end.role == .host
+            return try await DirectTransport.open(host: host, local: host ? peers.left : peers.right,
+                                                  peer: host ? peers.right : peers.left, identity: end.credentials,
+                                                  expectedPeerSHA256: end.peerFingerprint, timeout: timeout)
+        }
+        let host = try identity(peers.host, of: peers.client, .host)
+        let client = try identity(peers.client, of: peers.host, .client)
+        // Another device that trusts this host, and a host this device doesn't know.
+        let otherClient = try identity(stranger, of: peers.host, .client)
+        let otherHost = try identity(stranger, of: peers.client, .host)
+        for (left, right) in [(host, otherClient), (otherHost, client)] {
+            let incoming = Task { try await open(left, timeout: .seconds(1)) }
+            try await Task.sleep(for: .milliseconds(100))
+            let outgoing = Task { try await open(right, timeout: .seconds(1)) }
+            for attempt in [incoming, outgoing] {
+                do {
+                    try await attempt.value.stop()
+                    XCTFail("A link opened outside its pair")
+                } catch is DirectTransport.Failure {
+                } catch is NWError {}
+            }
+        }
+        async let incoming = open(host)
+        try await Task.sleep(for: .milliseconds(100))
+        async let outgoing = open(client)
+        let (left, right) = try await (incoming, outgoing)
+        left.stop()
+        right.stop()
+    }
+
     func testOnlyAHostThatSaysWhereItListensMayLetTheSystemChooseItsPort() async throws {
         let peers = try DirectLoopbackPeers()
         let any = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
