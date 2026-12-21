@@ -11,17 +11,20 @@ final class RecordingInput: HostInputSink, Sendable {
     let isAuthorized = true
     private struct State {
         var events: [(event: DLInput, received: ContinuousClock.Instant)] = []
+        var text = ""
         var releases = 0
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
 
     var releases: Int { state.withLock { $0.releases } }
     var count: Int { state.withLock { $0.events.count } }
+    var text: String { state.withLock { $0.text } }
 
     func handle(_ event: DLInput) {
         let now = ContinuousClock.now
         state.withLock { $0.events.append((event, now)) }
     }
+    func type(_ text: String) { state.withLock { $0.text += text } }
     func releaseAll() { state.withLock { $0.releases += 1 } }
 
     /// Sends through moonlight-common-c unless another client path is given.

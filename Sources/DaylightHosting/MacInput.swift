@@ -14,6 +14,7 @@ final class MacInput: HostInputSink {
     private let bounds: () -> CGRect?
     private let post: (CGEvent) -> Void
     private let gate: HostInputGate?
+    private let layout: () -> KeyboardLayout?
     private let clickInterval: TimeInterval
     private var active = true
     private var keys = [CGKeyCode]()
@@ -25,15 +26,18 @@ final class MacInput: HostInputSink {
     private var lastClick: (button: Int64, point: CGPoint, time: TimeInterval, count: Int64)?
 
     convenience init?(displayID: CGDirectDisplayID, width: Int, height: Int, gate: HostInputGate? = nil) {
+        let selected = SelectedKeyboardLayout()
         self.init(width: width, height: height, authorized: CGPreflightPostEventAccess,
                   bounds: {
                       guard CGDisplayIsActive(displayID) != 0 else { return nil }
                       return CGDisplayBounds(displayID)
-                  }, clickInterval: NSEvent.doubleClickInterval, gate: gate, post: { $0.post(tap: .cghidEventTap) })
+                  }, clickInterval: NSEvent.doubleClickInterval, gate: gate, layout: { selected.current },
+                  post: { $0.post(tap: .cghidEventTap) })
     }
 
     init?(width: Int, height: Int, authorized: @escaping () -> Bool, bounds: @escaping () -> CGRect?,
-          clickInterval: TimeInterval = 0.5, gate: HostInputGate? = nil, post: @escaping (CGEvent) -> Void) {
+          clickInterval: TimeInterval = 0.5, gate: HostInputGate? = nil,
+          layout: @escaping () -> KeyboardLayout? = { nil }, post: @escaping (CGEvent) -> Void) {
         guard width > 1, height > 1, authorized(), let display = bounds(),
               !display.isInfinite, display.size.width >= 2, display.size.height >= 2,
               [display.minX, display.minY, display.maxX, display.maxY].allSatisfy(\.isFinite),
@@ -43,6 +47,7 @@ final class MacInput: HostInputSink {
         self.authorized = authorized
         self.bounds = bounds
         self.gate = gate
+        self.layout = layout
         self.post = { event in
             event.setIntegerValueField(.eventSourceUserData, value: HostInputGate.marker)
             post(event)
@@ -86,6 +91,39 @@ final class MacInput: HostInputSink {
         case DL_INPUT_HORIZONTAL:
             scroll(dx: -Int32(event.x), dy: 0)
         default: break
+        }
+    }
+
+    /// A phone sends characters, not key positions, so the Mac finds the keys
+    /// in its own layout. With a modifier held, each character stands for the
+    /// key that types it, as in Command-C.
+    func type(_ text: String) {
+        guard isAuthorized else { return releaseAll() }
+        guard gate?.paused != true else { return }
+        let layout = layout()
+        let held = heldFlags
+        for character in text {
+            if held.isEmpty {
+                insert(character, key: layout?.key(typing: character))
+            } else if let key = layout?.shortcutKey(for: character, command: held.contains(.maskCommand)),
+                      !keys.contains(key.code) {
+                let shift: UInt8 = key.shift ? 1 : 0
+                keyEvent(key.code, down: true, modifiers: shift)
+                keyEvent(key.code, down: false, modifiers: shift)
+            }
+        }
+    }
+
+    /// The event carries the character itself, so it arrives even if no key
+    /// types it. Where one does, apps that read key codes see the right key.
+    private func insert(_ character: Character, key: KeyboardLayout.Key?) {
+        let units = Array(String(character).utf16)
+        for down in [true, false] {
+            guard let event = CGEvent(keyboardEventSource: source, virtualKey: key?.code ?? 0, keyDown: down)
+            else { return }
+            event.flags = key?.shift == true ? .maskShift : []
+            event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+            post(event)
         }
     }
 

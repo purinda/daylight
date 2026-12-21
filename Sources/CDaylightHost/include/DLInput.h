@@ -13,6 +13,10 @@
 #define DL_INPUT_BUTTON_UP 6
 #define DL_INPUT_VERTICAL 7
 #define DL_INPUT_HORIZONTAL 8
+#define DL_INPUT_TEXT 9
+
+// Where the characters of a text payload start. They run to its end.
+#define DL_INPUT_TEXT_OFFSET 8
 
 // Keys use Win32 virtual keys. Modifier bits are Shift 1, Control 2,
 // Alt 4, Meta 8 and extended key 16. Flag 1 means non-normalized.
@@ -20,6 +24,8 @@
 // Absolute coordinates start at the top left and include both maxima.
 // Relative motion uses signed x/y deltas. Scroll uses y vertically and
 // x horizontally, with 120 units per notch and positive x to the right.
+// Text is valid UTF-8 without control characters or key codes. The caller
+// reads it from the payload.
 typedef struct {
     uint8_t kind, code, modifiers, flags;
     int16_t x, y, max_x, max_y;
