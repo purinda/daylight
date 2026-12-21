@@ -24,6 +24,21 @@ export DAYLIGHT_NOTARY_PROFILE=daylight-distribution
 xcrun notarytool store-credentials "$DAYLIGHT_NOTARY_PROFILE"
 ```
 
+## Coordinator configuration
+
+An account-enabled build needs two public addresses at **build time**.
+Set `DAYLIGHT_PUBLIC_ORIGIN` to the Apple-registered HTTPS origin, such as
+`https://connect.example.com`, without a trailing slash. Set
+`DAYLIGHT_PUBLIC_RENDEZVOUS` to the stable public IPv4 address and UDP port
+of the Kubernetes load balancer. The HTTPS and UDP addresses may differ.
+The return URL registered with Apple must be the same origin followed by
+`/v1/auth/apple/callback`.
+
+The build writes only the two addresses to the app's Info.plist before
+signing. Omitting both leaves a local build without a public endpoint.
+Changing either requires rebuilding and signing the app. Keep the Apple
+private key, operator credentials and per-device tokens out of the bundle.
+
 The standalone signing check is `./Scripts/build-app.sh release --distribution`.
 It builds for the current architecture, enables the hardened runtime and
 requests an Apple timestamp. The standard build script stops if it cannot
