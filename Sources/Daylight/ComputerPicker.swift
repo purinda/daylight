@@ -94,6 +94,11 @@ struct ComputerPicker: View {
         Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } })
     }
 
+    func addComputer() {
+        guard library.loadError == nil, !session.busy else { return }
+        adding = true
+    }
+
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
@@ -121,11 +126,17 @@ struct ComputerPicker: View {
                         }
                         .tag(ComputerLibrary.Destination.computer(computer.id))
                 }
+                Button(action: addComputer) {
+                    Label("Add Computer", systemImage: "plus.circle").font(.system(size: 14))
+                        .padding(.vertical, 7)
+                }
+                .buttonStyle(.plain)
+                .disabled(library.loadError != nil)
+                .selectionDisabled()
+                .accessibilityIdentifier("add-computer")
                 accountRows
                 #if arch(arm64)
-                if !library.computers.isEmpty || accountHosts.state != .disabled {
-                    Divider().padding(.vertical, 4).selectionDisabled()
-                }
+                Divider().padding(.vertical, 4).selectionDisabled()
                 HStack {
                     Label("Host This Mac", systemImage: "airplayvideo")
                     Spacer()
@@ -159,13 +170,6 @@ struct ComputerPicker: View {
                     library.destination = nil
                 }
             }
-
-            Button { adding = true } label: {
-                Label("Add Computer", systemImage: "plus.circle").font(.system(size: 14))
-            }
-            .buttonStyle(.plain)
-            .disabled(library.loadError != nil)
-            .padding(22)
         }
         .frame(width: 244)
         .background(PanelStyle.background)

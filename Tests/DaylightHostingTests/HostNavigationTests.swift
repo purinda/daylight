@@ -130,8 +130,10 @@ extension HostNavigationTests {
             NSApp.applicationIconImage = original
             if registered { wallpaper.setName(nil) }
         }
-        let picker = ComputerPicker(library: library, session: session, adding: .constant(false), accountHosts: list)
-            .environmentObject(model).frame(width: 944, height: 650)
+        var adding = false
+        let addComputer = Binding(get: { adding }, set: { adding = $0 })
+        let computers = ComputerPicker(library: library, session: session, adding: addComputer, accountHosts: list)
+        let picker = computers.environmentObject(model).frame(width: 944, height: 650)
         let host = NSHostingView(rootView: picker)
         let bounds = CGRect(x: 0, y: 0, width: 944, height: 650)
         let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
@@ -141,14 +143,22 @@ extension HostNavigationTests {
         host.layoutSubtreeIfNeeded()
         let table = try XCTUnwrap(sidebar(in: host))
         try await fixture.wait { table.selectedRow == 0 && session.pairing[saved.id] == .daylight }
-        XCTAssertEqual(table.numberOfRows, 7) // three saved, heading, Juniper, divider and hosting
+        XCTAssertEqual(table.numberOfRows, 8) // three saved, Add Computer, heading, Juniper, divider and hosting
+        let addRow = library.computers.count
+        let accountRow = addRow + 2
+        // Add Computer is an action, never a navigation destination.
+        computers.addComputer()
+        XCTAssertTrue(adding)
+        adding = false
+        XCTAssertEqual(table.selectedRow, 0)
+        XCTAssertEqual(library.destination, .computer(saved.id))
         XCTAssertEqual(library.selected?.name, "Harbor")
         try renderHostView(picker, named: "account-saved", width: 944, maxHeight: 650)
 
         // Losing account presence changes the online indicator and the
         // directory section, never the selected computer or its pairing.
         list.stop()
-        try await fixture.wait { table.numberOfRows == 5 && table.selectedRow == 0 }
+        try await fixture.wait { table.numberOfRows == 6 && table.selectedRow == 0 }
         XCTAssertEqual(library.selected, saved)
         XCTAssertEqual(session.pairing[saved.id], .daylight)
         try renderHostView(picker, named: "account-signed-out", width: 944, maxHeight: 650)
@@ -158,11 +168,13 @@ extension HostNavigationTests {
         XCTAssertEqual(library.selected, saved)
         try renderHostView(picker, named: "account-offline", width: 944, maxHeight: 650)
         list.stop()
+        try await fixture.wait { table.numberOfRows == 6 }
         response = .success(rows)
         list.start()
-        try await fixture.wait { list.state == .ready(rows) && table.numberOfRows == 7 }
-        try await fixture.wait { table.delegate?.tableView?(table, shouldSelectRow: 4) != false }
-        table.selectRowIndexes(IndexSet(integer: 4), byExtendingSelection: false)
+        try await fixture.wait { list.state == .ready(rows) && table.numberOfRows == 8 }
+        try await fixture.wait { table.delegate?.tableView?(table, shouldSelectRow: accountRow) != false }
+        host.layoutSubtreeIfNeeded()
+        table.selectRowIndexes(IndexSet(integer: accountRow), byExtendingSelection: false)
         try await fixture.wait { library.destination == .accountHost(incoming) }
         XCTAssertNil(library.selected)
         XCTAssertNil(session.pairing[incoming])
@@ -171,17 +183,17 @@ extension HostNavigationTests {
         try renderHostView(picker, named: "account-new", width: 944, maxHeight: 650)
 
         list.stop()
-        try await fixture.wait { library.destination == nil && table.numberOfRows == 5 }
+        try await fixture.wait { library.destination == nil && table.numberOfRows == 6 }
         XCTAssertNil(library.selected)
         library.destination = .hosting
         list.start()
-        try await fixture.wait { list.state == .ready(rows) && table.numberOfRows == 7 && table.selectedRow == 6 }
+        try await fixture.wait { list.state == .ready(rows) && table.numberOfRows == 8 && table.selectedRow == 7 }
         // The loading indicator and Juniper occupy the same row. Wait for
         // SwiftUI to replace the non-selectable indicator in AppKit.
-        try await fixture.wait { table.delegate?.tableView?(table, shouldSelectRow: 4) != false }
+        try await fixture.wait { table.delegate?.tableView?(table, shouldSelectRow: accountRow) != false }
         host.layoutSubtreeIfNeeded()
         XCTAssertEqual(library.destination, .hosting)
-        table.selectRowIndexes(IndexSet(integer: 4), byExtendingSelection: false)
+        table.selectRowIndexes(IndexSet(integer: accountRow), byExtendingSelection: false)
         try await fixture.wait { library.destination == .accountHost(incoming) }
         try library.add(ServerInfo(id: incoming.uuidString, name: "Juniper"), at: HostEndpoint(host: "juniper.local", port: 47989))
         try await fixture.wait { library.destination == .computer(incoming) && table.selectedRow == 3 }
@@ -189,7 +201,7 @@ extension HostNavigationTests {
         XCTAssertEqual(list.unsavedHosts(excluding: Set(library.computers.map(\.id))), [])
         XCTAssertFalse(session.pairing[incoming]?.isPaired == true)
         list.stop()
-        try await fixture.wait { table.numberOfRows == 6 }
+        try await fixture.wait { table.numberOfRows == 7 }
         XCTAssertEqual(library.destination, .computer(incoming))
 
         response = .failure(URLError(.notConnectedToInternet))
