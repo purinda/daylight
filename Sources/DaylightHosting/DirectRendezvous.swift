@@ -17,6 +17,16 @@ package struct DirectEndpoint: Hashable, Sendable {
     /// does not identify the public UDP endpoint the two Macs must share.
     package static func configured(in environment: [String: String]) -> DirectEndpoint? {
         guard let value = environment["DAYLIGHT_RENDEZVOUS"] else { return nil }
+        return parse(value)
+    }
+
+    /// Signed builds never use a local test coordinator for account traffic.
+    package static func publicEndpoint(_ value: String) -> DirectEndpoint? {
+        guard let endpoint = parse(value), endpoint.address != .loopback else { return nil }
+        return endpoint
+    }
+
+    private static func parse(_ value: String) -> DirectEndpoint? {
         let parts = value.split(separator: ":", omittingEmptySubsequences: false)
         guard parts.count == 2, parts[0].utf8.allSatisfy({ $0 == 46 || (48...57).contains($0) }),
               let address = IPv4Address(String(parts[0])), let port = UInt16(parts[1]),
