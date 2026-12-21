@@ -66,6 +66,45 @@ remove the listing. A failed withdrawal, crash or abrupt quit leaves at most
 a 30-second lease from the last update. Clients refresh while the picker is
 visible, so an expired entry can remain on screen until their next refresh.
 
+## Connect on the same network
+
+While hosting, a Mac also answers paired devices on its own network with no
+account, directory or coordinator. The Mac client doesn't use this yet. Its
+local connections still use GameStream.
+
+1. The device sends the same signed wake request, straight to UDP port 47989
+   on the host's address. That is the number of the GameStream HTTP port,
+   so a device that knows only the address or the existing Bonjour service
+   needs nothing else. There is no separate Bonjour service.
+2. The host reads requests only on the interface and address chosen for
+   hosting, and applies **Allowed Local IP** first. It then makes the same
+   checks as for a relayed request, and drops anything that fails without
+   a reply. A request accepted by either route is spent on both.
+3. The host listens on a new UDP port for that device alone: the address
+   and port the request came from, for six seconds. It answers with that
+   port, signed with its pairing key in a context used only for answers.
+   `LocalWakeAnswer` documents the format. The answer is shorter than the
+   request, so a forged source address can't turn the host on someone else.
+4. A device that hears nothing sends the same bytes again from the same
+   port, and gets the same answer while the host still listens.
+5. The device opens the QUIC link from the port it asked from. Both ends
+   present their pairing certificates and pin each other's, in place of the
+   one-off certificates and signed claims of the internet route. Session
+   keys are new for every link.
+
+From there it is the same link as one opened over the internet, from step 6
+of the [lifecycle below](#direct-connection-lifecycle), with the same saved
+access and one-controller rule. The host shows the device's local address.
+GameStream can't resume or cancel a desktop that is on a direct link.
+
+Requests are signed but not encrypted. Someone on the same network can see
+which pairing asks and when, though not its name, and someone in the path
+can block an attempt. Neither can connect or read the session. Networks that
+keep devices apart, such as many guest networks, block local connections.
+
+If another program has UDP port 47989, hosting doesn't start and reports
+the port as in use.
+
 ## Retry a connection
 
 The prompt is specific to a failed initial reachability check. A timeout,
@@ -351,6 +390,9 @@ opens a view-only desktop without changing the saved local endpoint.
   until the app restarts. The fix awaits a decision.
 - [x] Apply **Allowed Local IP** only on the LAN. A blocked device's wake
   request gets no response, so the device sees an unreachable host.
+- [ ] Check a connection on the same network between two devices. So far it
+  has run only on loopback, not through a real network interface, the macOS
+  firewall or Local Network access.
 - [ ] Test separate Macs and routers, blocked UDP, port-dependent NATs and
   the oldest supported macOS. The current IPv4 path has no relay fallback.
 - [ ] Measure sustained frame rate and latency across real networks.

@@ -70,11 +70,12 @@ final class DirectTransport: @unchecked Sendable {
     ///   system chooses a port for this attempt alone.
     static func open(host: Bool, local: NWEndpoint, peer: NWEndpoint, identity: SecIdentity,
                      expectedPeerSHA256: Data, timeout: Duration,
+                     interface: NWInterface? = nil,
                      listening: (@Sendable (NWEndpoint.Port) -> Void)? = nil) async throws -> DirectTransport {
         try Task.checkCancellation()
         guard timeout > .zero else { throw Failure.timeout }
         let setup = try Setup(host: host, local: local, peer: peer, identity: identity,
-                              pin: expectedPeerSHA256, listening: listening)
+                              pin: expectedPeerSHA256, interface: interface, listening: listening)
         let transport = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 setup.queue.async { setup.start(timeout: timeout, continuation: continuation) }
@@ -390,7 +391,7 @@ final class DirectTransport: @unchecked Sendable {
         private var finished = false
 
         init(host: Bool, local: NWEndpoint, peer: NWEndpoint, identity: SecIdentity, pin: Data,
-             listening: (@Sendable (NWEndpoint.Port) -> Void)?) throws {
+             interface: NWInterface?, listening: (@Sendable (NWEndpoint.Port) -> Void)?) throws {
             // Only a host that reports its port may let the system choose it.
             guard case .hostPort(.ipv4, let localPort) = local, host || listening == nil,
                   localPort != .any || listening != nil,
@@ -435,6 +436,7 @@ final class DirectTransport: @unchecked Sendable {
             }
             parameters = NWParameters(quic: quic)
             parameters.requiredLocalEndpoint = local
+            parameters.requiredInterface = interface
             parameters.preferNoProxies = true
             parameters.setPrivacyContext(.init(description: "app.daylight.direct"))
         }

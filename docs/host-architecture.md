@@ -50,7 +50,9 @@ sources on routed networks. Entering a single numeric IPv4 address limits
 local connections to that source. Invalid entries prevent hosting from starting.
 The [direct internet path](direct-connections.md#retry-a-connection) uses
 the paired device identity and its saved access regardless of public IP.
-HTTP uses port 47989 on that interface. HTTPS and RTSP use ephemeral
+HTTP uses TCP port 47989 on that interface. [Direct connections on the same
+network](direct-connections.md#connect-on-the-same-network) are requested on
+UDP port 47989 and get a temporary port each. HTTPS and RTSP use ephemeral
 ports on the same address. Sharing uses a temporary port per ticket.
 The launch URL, server metadata and SDP origin use only those local
 settings.

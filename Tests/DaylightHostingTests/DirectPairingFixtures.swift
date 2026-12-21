@@ -5,8 +5,8 @@ import XCTest
 @testable import DaylightPairing
 
 /// Pair a fresh client with `run` by PIN on loopback, then save `access`.
-func pairDirectClient(_ run: HostRun, access: HostAccess = .all) async throws -> (SunshineSessionClient, Data) {
-    let store = IsolatedPairings()
+func pairDirectClient(_ run: HostRun, access: HostAccess = .all,
+                      store: IsolatedPairings = .init()) async throws -> (SunshineSessionClient, Data) {
     let client = SunshineSessionClient(store: store)
     let endpoint = try HostEndpoint(host: "127.0.0.1", port: Int(run.port))
     try await client.pair(id: run.id, endpoint: endpoint) { pin in

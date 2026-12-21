@@ -10,11 +10,15 @@ final class DirectSession: Sendable {
     /// The runtime checks that a served link carries the lease it issued.
     let lease: DirectPeerLease
     let transport: DirectTransport
+    /// The device's address on the host's own network, or nil when they met
+    /// over the internet.
+    let source: HostSource?
     var connection: NWConnection { transport.connection }
 
-    private init(lease: DirectPeerLease, transport: DirectTransport) {
+    private init(lease: DirectPeerLease, transport: DirectTransport, source: HostSource?) {
         self.lease = lease
         self.transport = transport
+        self.source = source
     }
 
     /// Meets a paired device with connection access from whatever address
@@ -25,6 +29,26 @@ final class DirectSession: Sendable {
         try Task.checkCancellation()
         let (lease, binding) = try run.directPeer(peer)
         return try await open(lease, local: binding.local.address, coordinator: coordinator, timeout: timeout)
+    }
+
+    /// Listens on a port of its own for the one paired device whose verified
+    /// request came from `endpoint`, and connects to nobody else. Both ends
+    /// present and pin their pairing certificates, so this needs no
+    /// coordinator or account.
+    /// - Parameter listening: called once with the port to tell the device.
+    static func accept(on run: HostRun, peer: Data, from endpoint: NWEndpoint, source: HostSource,
+                       route: HostRoute, timeout: Duration = .seconds(6),
+                       listening: @escaping @Sendable (DirectPeerIdentity, NWEndpoint.Port) -> Void)
+    async throws -> DirectSession {
+        try Task.checkCancellation()
+        let (lease, _) = try run.directPeer(peer)
+        return try await settle(lease, source: source, within: timeout) { [identity = lease.identity] deadline in
+            try await DirectTransport.open(host: true, local: .hostPort(host: .ipv4(route.local.address), port: .any),
+                                           peer: endpoint, identity: identity.credentials,
+                                           expectedPeerSHA256: identity.peerFingerprint,
+                                           timeout: ContinuousClock.now.duration(to: deadline),
+                                           interface: route.interface) { listening(identity, $0) }
+        }
     }
 
     /// Asks the host to meet this client, for example by a signed request
@@ -50,9 +74,7 @@ final class DirectSession: Sendable {
 
     private static func open(_ lease: DirectPeerLease, local: IPv4Address, coordinator: DirectEndpoint,
                              timeout: Duration, wake: Wake? = nil) async throws -> DirectSession {
-        let deadline = ContinuousClock.now.advanced(by: timeout)
-        let attempt = Task { [identity = lease.identity] in
-            try Task.checkCancellation()
+        try await settle(lease, within: timeout) { [identity = lease.identity] deadline in
             if let wake {
                 try await wake(identity)
                 // A wake that answers after the attempt ended goes no further.
@@ -76,6 +98,18 @@ final class DirectSession: Sendable {
                                                   identity: credentials.identity(), expectedPeerSHA256: match.peer.fingerprint,
                                                   timeout: min(.seconds(6), remaining))
         }
+    }
+
+    /// Runs one attempt to open the link under its single deadline, and binds
+    /// the result to the lease.
+    private static func settle(_ lease: DirectPeerLease, source: HostSource? = nil, within timeout: Duration,
+                               _ open: @escaping @Sendable (ContinuousClock.Instant) async throws -> DirectTransport)
+    async throws -> DirectSession {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        let attempt = Task {
+            try Task.checkCancellation()
+            return try await open(deadline)
+        }
         // Nothing here waits for the attempt to stop: a wake may ignore
         // cancellation, and whatever it delivered is for its caller to undo.
         let outcome = Outcome(of: attempt)
@@ -92,7 +126,7 @@ final class DirectSession: Sendable {
             } onCancel: {
                 outcome.end(CancellationError())
             }
-            let session = try attach(lease, transport)
+            let session = try attach(lease, transport, source: source)
             try Task.checkCancellation()
             return session
         } catch {
@@ -103,9 +137,10 @@ final class DirectSession: Sendable {
 
     /// Bind an authenticated transport to its pairing lease. Revoking the
     /// lease stops the transport, including one that is already revoked.
-    static func attach(_ lease: DirectPeerLease, _ transport: DirectTransport) throws -> DirectSession {
+    static func attach(_ lease: DirectPeerLease, _ transport: DirectTransport,
+                       source: HostSource? = nil) throws -> DirectSession {
         try lease.onRevoke { [weak transport] in transport?.stop() }
-        return DirectSession(lease: lease, transport: transport)
+        return DirectSession(lease: lease, transport: transport, source: source)
     }
 
     var isRevoked: Bool { lease.isRevoked }

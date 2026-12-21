@@ -57,7 +57,9 @@ final class DirectWakeService: Sendable {
 
     deinit { task.cancel() }
 
-    private actor Attempts {
+    /// Attempts to open links, one per peer. Requests from the host's own
+    /// network keep their own.
+    actor Attempts {
         private var running = [Data: (id: UUID, task: Task<Void, Never>)]()
 
         /// A newer request from the same peer replaces its older attempt.

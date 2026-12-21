@@ -34,7 +34,7 @@ final class DirectInternetAccessTests: LoopbackTestCase {
     /// each rendezvous it issues carries that restricted LAN binding.
     private func restricting(_ run: HostRun, to allowed: HostSource) -> HostRun {
         HostRun(id: run.id, address: run.address, port: run.port, securePort: run.securePort,
-                streamPort: run.streamPort, directPeer: { peer in
+                streamPort: run.streamPort, wakePort: run.wakePort, directPeer: { peer in
                     let (lease, lan) = try run.directPeer(peer)
                     return (lease, HostRoute.Binding(index: lan.index, local: lan.local, mask: lan.mask,
                                                      allowed: allowed))

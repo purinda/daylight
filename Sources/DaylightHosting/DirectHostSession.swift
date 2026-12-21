@@ -89,6 +89,7 @@ final class DirectHostSession: @unchecked Sendable {
     }
 
     var isRevoked: Bool { link.isRevoked }
+    var source: HostSource? { link.source }
 
     /// Whether the desktop has ended or been refused, from any queue. An
     /// ended session never gains a desktop.
