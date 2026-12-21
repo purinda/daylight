@@ -587,12 +587,17 @@ final class HostRuntime: @unchecked Sendable {
         return try queue.sync {
             guard let service, service.generation == generation, service.savedHosting != nil,
                   service.route.available else { throw CancellationError() }
+            // The request's own bytes are checked first, so a wake for another
+            // host, a stale wake or a replay costs no certificate hashing or
+            // signature check.
+            let now = Date()
+            try request.precheck(host: service.pairing.id, now: now)
+            guard !wakes.contains(request, now: now) else { throw DirectWakeRequest.Failure.replayed }
             // Directory membership never authenticates: only a saved pairing
             // with connection access can sign an acceptable request. Only the
             // device the request names is checked, against its certificate.
             guard let signer = try? service.pairing.directSigner(pairID: request.pairID)
             else { throw DirectWakeRequest.Failure.unknownPeer }
-            let now = Date()
             try request.verify(host: service.pairing.id, now: now, signer: signer.verifier)
             try wakes.admit(request, now: now)
             return signer.peer

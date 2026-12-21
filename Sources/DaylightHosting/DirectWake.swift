@@ -67,12 +67,19 @@ struct DirectWakeRequest: Equatable, Sendable {
         return body
     }
 
+    /// The checks that need no pairing record or key: the host the request
+    /// names and its window. They cost nothing, so they run before any
+    /// pairing lookup or signature check.
+    func precheck(host expected: UUID, now: Date) throws {
+        guard host == expected else { throw Failure.otherHost }
+        guard abs(issued.timeIntervalSince(now)) <= Self.window else { throw Failure.expired }
+    }
+
     /// Accept only a fresh request for this host, signed by the paired client
     /// its pair ID names, whose signatures `signer` checks. Replays are
     /// refused separately.
     func verify(host expected: UUID, now: Date, signer: DirectPeerVerifier) throws {
-        guard host == expected else { throw Failure.otherHost }
-        guard abs(issued.timeIntervalSince(now)) <= Self.window else { throw Failure.expired }
+        try precheck(host: expected, now: now)
         guard signer.pairID == pairID else { throw Failure.unknownPeer }
         do { try signer.verify(body, signature: signature, for: .wake) }
         catch { throw Failure.untrusted }
@@ -88,6 +95,13 @@ struct DirectWakeReplay {
     /// Far more than one person pressing Connect within a request's window.
     static let perPair = 16
     private var seen = [Data: (pair: Data, expiry: Date)]()
+
+    /// Whether `request` was accepted before and could still be replayed.
+    /// It only reads, so it can run before the request is authenticated.
+    func contains(_ request: DirectWakeRequest, now: Date) -> Bool {
+        guard let entry = seen[request.pairID + request.nonce] else { return false }
+        return entry.expiry > now
+    }
 
     mutating func admit(_ request: DirectWakeRequest, now: Date) throws {
         seen = seen.filter { $0.value.expiry > now }

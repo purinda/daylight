@@ -131,6 +131,36 @@ final class DirectWakeTests: XCTestCase {
         }
     }
 
+    func testTheChecksNeedingNoKeyRefuseOtherHostsAndStaleRequests() throws {
+        let request = try DirectWakeRequest(wire: DirectWakeRequest.make(by: Pair().client, for: hostID, at: now))
+        XCTAssertNoThrow(try request.precheck(host: hostID,
+                                              now: request.issued.addingTimeInterval(DirectWakeRequest.window)))
+        XCTAssertThrowsError(try request.precheck(host: UUID(), now: request.issued)) {
+            XCTAssertEqual($0 as? DirectWakeRequest.Failure, .otherHost)
+        }
+        for skew in [-61.0, 61.0] {
+            XCTAssertThrowsError(try request.precheck(host: hostID, now: request.issued.addingTimeInterval(skew))) {
+                XCTAssertEqual($0 as? DirectWakeRequest.Failure, .expired)
+            }
+        }
+    }
+
+    func testTheReplayCacheAnswersFromThePairAndNonceWithoutAdmitting() throws {
+        let template = try DirectWakeRequest.make(by: Pair().client, for: hostID, at: now)
+        let request = try variant(template, nonce: 1)
+        var replay = DirectWakeReplay()
+        XCTAssertFalse(replay.contains(request, now: request.issued))
+        try replay.admit(request, now: request.issued)
+        XCTAssertTrue(replay.contains(request, now: request.issued.addingTimeInterval(DirectWakeRequest.window)))
+        // The same nonce from another pair, or another nonce, is not a replay.
+        XCTAssertFalse(replay.contains(try variant(template, nonce: 1, pair: 1), now: request.issued))
+        XCTAssertFalse(replay.contains(try variant(template, nonce: 2), now: request.issued))
+        // Forgotten once verification could no longer accept the request.
+        XCTAssertFalse(replay.contains(request, now: request.issued.addingTimeInterval(DirectWakeRequest.window + 1)))
+        // Asking admitted nothing.
+        XCTAssertNoThrow(try replay.admit(try variant(template, nonce: 2), now: request.issued))
+    }
+
     /// The cache reads only the pair ID, nonce and time, so vary them in place.
     private func variant(_ template: Data, nonce: Int, pair: Int = 0) throws -> DirectWakeRequest {
         var wire = template

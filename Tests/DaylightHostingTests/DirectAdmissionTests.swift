@@ -476,6 +476,33 @@ final class DirectAdmissionTests: LoopbackTestCase {
         }
     }
 
+    func testAWakeIsRefusedOnItsOwnBytesBeforeItsPairingIsLookedUp() async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        let (client, peer) = try await pair(hosting.run)
+        let lease = try await client.beginDirectConnection(to: hosting.run.id)
+        let wire = try DirectWakeRequest.make(by: lease.identity, for: hosting.run.id)
+        XCTAssertEqual(try hosting.run.acceptWake(wire), peer)
+        // Without connection access the pairing lookup fails, so these
+        // reasons show that the checks needing no pairing came first.
+        let activity = await hosting.run.activity()
+        let devices = try XCTUnwrap(activity).devices
+        var permissions = devices.permissions
+        permissions[peer] = .review
+        _ = try hosting.run.updateAccess(permissions, devices)
+        XCTAssertThrowsError(try hosting.run.acceptWake(wire)) {
+            XCTAssertEqual($0 as? DirectWakeRequest.Failure, .replayed)
+        }
+        XCTAssertThrowsError(try hosting.run.acceptWake(DirectWakeRequest.make(by: lease.identity, for: UUID()))) {
+            XCTAssertEqual($0 as? DirectWakeRequest.Failure, .otherHost)
+        }
+        let stale = try DirectWakeRequest.make(by: lease.identity, for: hosting.run.id,
+                                               at: Date().addingTimeInterval(-2 * DirectWakeRequest.window))
+        XCTAssertThrowsError(try hosting.run.acceptWake(stale)) {
+            XCTAssertEqual($0 as? DirectWakeRequest.Failure, .expired)
+        }
+    }
+
     func testAccessChangeRevocationEndsTheDesktopBeforeTheSettingIsSaved() async throws {
         let hosting = try await startHosting()
         defer { hosting.host.stop() }
