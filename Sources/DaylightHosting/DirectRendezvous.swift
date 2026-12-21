@@ -220,7 +220,7 @@ private final class RendezvousSocket {
     init(address: IPv4Address) throws {
         let fd = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
         guard fd >= 0 else { throw DirectError.network }
-        var bound = Self.address(address, 0)
+        var bound = sockaddr_in(address, port: 0)
         var length = socklen_t(MemoryLayout<sockaddr_in>.size)
         let ok = withUnsafeMutablePointer(to: &bound) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
@@ -238,17 +238,8 @@ private final class RendezvousSocket {
 
     func close() { Darwin.close(fd) }
 
-    private static func address(_ ip: IPv4Address, _ port: UInt16) -> sockaddr_in {
-        var raw = sockaddr_in()
-        raw.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        raw.sin_family = sa_family_t(AF_INET)
-        raw.sin_addr.s_addr = ip.rawValue.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
-        raw.sin_port = port.bigEndian
-        return raw
-    }
-
     func send(_ data: Data, to destination: DirectEndpoint) throws {
-        var target = Self.address(destination.address, destination.port)
+        var target = sockaddr_in(destination.address, port: destination.port)
         let sent = withUnsafePointer(to: &target) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { ptr in
                 data.withUnsafeBytes {
@@ -278,5 +269,15 @@ private final class RendezvousSocket {
               let sender = try? DirectEndpoint(ip, UInt16(bigEndian: source.sin_port)) else { return nil }
         data.count = received
         return (sender, data)
+    }
+}
+
+extension sockaddr_in {
+    init(_ address: IPv4Address, port: UInt16) {
+        self.init()
+        sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        sin_family = sa_family_t(AF_INET)
+        sin_addr.s_addr = address.rawValue.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
+        sin_port = port.bigEndian
     }
 }
