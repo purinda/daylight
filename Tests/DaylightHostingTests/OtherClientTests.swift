@@ -85,9 +85,11 @@ final class OtherClientTests: LoopbackTestCase {
         let end = ContinuousClock.now + .seconds(seconds)
         var isApproved = false
         while ContinuousClock.now < end, !FileManager.default.fileExists(atPath: done.path) {
-            if !isApproved, let digits = try? String(contentsOf: pin, encoding: .utf8) {
-                // Refused until the client's request to pair is here.
-                isApproved = (try? run.approve(digits)) != nil
+            // As the Mac's owner does with Pair & Allow, once the client asks.
+            if !isApproved, let digits = try? String(contentsOf: pin, encoding: .utf8),
+               let request = run.pendingPairing() {
+                try run.decidePairing(request.id, digits)
+                isApproved = true
             }
             let sent = media.sender?.statistics
             let state = Media(desktops: media.count, bitrateKbps: sent?.bitrateKbps ?? 0,
