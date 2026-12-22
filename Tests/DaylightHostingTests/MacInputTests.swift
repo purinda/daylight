@@ -13,9 +13,10 @@ final class MacInputTests: XCTestCase {
         var display: CGRect? = CGRect(x: -1920, y: -200, width: 1920, height: 1080)
         var events = [CGEvent]()
 
-        func make(width: Int = 1024, height: Int = 768) -> MacInput? {
+        func make(width: Int = 1024, height: Int = 768, layout: KeyboardLayout? = nil) -> MacInput? {
             MacInput(width: width, height: height, authorized: { self.allowed },
-                     bounds: { self.display }, clickInterval: 60, post: { self.events.append($0) })
+                     bounds: { self.display }, clickInterval: 60, layout: { layout },
+                     post: { self.events.append($0) })
         }
     }
 

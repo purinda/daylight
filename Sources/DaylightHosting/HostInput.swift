@@ -7,6 +7,8 @@ protocol HostInputSink: AnyObject {
     /// A lost permission or a changed target retires this device permanently.
     var isAuthorized: Bool { get }
     func handle(_ event: DLInput)
+    /// Types the characters, or presses their keys while a modifier is held.
+    func type(_ text: String)
     func releaseAll()
 }
 
@@ -21,6 +23,11 @@ extension HostInputSink {
         let valid = payload.withUnsafeBytes {
             dl_input_parse($0.bindMemory(to: UInt8.self).baseAddress, $0.count, &event)
         }
-        if valid { handle(event) }
+        guard valid else { return }
+        if event.kind == DL_INPUT_TEXT {
+            type(String(decoding: payload.dropFirst(Int(DL_INPUT_TEXT_OFFSET)), as: UTF8.self))
+        } else {
+            handle(event)
+        }
     }
 }

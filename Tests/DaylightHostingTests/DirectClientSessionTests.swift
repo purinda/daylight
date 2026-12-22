@@ -494,6 +494,11 @@ final class DirectClientSessionTests: LoopbackTestCase {
         try await wait { hosting.media.media.first?.calls.started == 1 }
         // The same assertions the LAN input path passes, through the client's encoder.
         try await hosting.input.exercise { event in event.gameStreamPayload.map { session.send(input: $0) } ?? true }
+
+        // The most text one input message carries.
+        let typed = String(repeating: "é", count: 124)
+        XCTAssertTrue(session.send(input: Data([0, 0, 0, 252, 0x17, 0, 0, 0]) + Data(typed.utf8)))
+        try await wait { hosting.input.text == typed }
     }
 
     func testDirectDesktopSharesClipboardAndFilesOnItsOwnConnection() async throws {

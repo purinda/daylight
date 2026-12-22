@@ -89,10 +89,71 @@ fn exact_sizes_are_required_even_when_the_declared_length_matches() {
             assert!(InputEvent::parse(&packet).is_none());
         }
     }
-    // Startup haptics, UTF-8 input and unknown extensions are never keys.
-    for magic in [0x0d, 0x17, 0xff] {
+    // Startup haptics and unknown extensions are never keys.
+    for magic in [0x0d, 0xff] {
         assert!(InputEvent::parse(&[0, 0, 0, 6, magic, 0, 0, 0, 1, 0]).is_none());
     }
+}
+
+fn text(characters: &[u8]) -> Vec<u8> {
+    let size = 4 + characters.len() as u32;
+    [&size.to_be_bytes(), &[0x17, 0, 0, 0], characters].concat()
+}
+
+#[test]
+fn text_takes_any_characters_that_type_something() {
+    let longest = "a".repeat(248);
+    for characters in [
+        "a",
+        "?",
+        " ",
+        "\u{e9}",
+        "\u{1f468}\u{200d}\u{1f469}",
+        "\u{f8ff}",
+        &longest,
+    ] {
+        let event = InputEvent::parse(&text(characters.as_bytes())).unwrap();
+        assert!(event.kind == InputKind::Text);
+        assert!(
+            event
+                == InputEvent {
+                    kind: InputKind::Text,
+                    ..Default::default()
+                }
+        );
+    }
+}
+
+#[test]
+fn text_never_carries_control_characters_key_codes_or_broken_utf8() {
+    // Return, Tab, Delete and Escape are keys. So are AppKit's arrows (F700).
+    for characters in [
+        "\r",
+        "a\n",
+        "\t",
+        "\u{7f}",
+        "\u{1b}",
+        "\0",
+        "\u{9b}",
+        "\u{f700}",
+        "a\u{f7ff}",
+    ] {
+        assert!(InputEvent::parse(&text(characters.as_bytes())).is_none());
+    }
+    for bytes in [
+        &b"\xff"[..],
+        b"\xc3",
+        b"a\xe2\x82",
+        b"\xed\xa0\x80",
+        b"\xc0\x80",
+    ] {
+        assert!(InputEvent::parse(&text(bytes)).is_none());
+    }
+    assert!(InputEvent::parse(&text(b"")).is_none());
+    assert!(InputEvent::parse(&text(&[b'a'; 249])).is_none());
+    let mut short = text(b"ab");
+    short[3] -= 1;
+    assert!(InputEvent::parse(&short).is_none());
 }
 
 #[test]

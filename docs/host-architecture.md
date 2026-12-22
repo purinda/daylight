@@ -572,8 +572,8 @@ remains open.
 A control message must first pass authentication and the replay window.
 Only after the encrypted stream startup does the host pass input payloads
 to the [Rust parser](../Rust/daylight-host/src/input.rs). It accepts key
-transitions, absolute and relative motion, five mouse buttons and both
-scroll axes. Unsupported controllers and malformed messages cannot create
+transitions, absolute and relative motion, five mouse buttons, both
+scroll axes and typed text. Unsupported controllers and malformed messages cannot create
 events. The host creates an input device only for controllers with input
 enabled. The media queue owns the device and
 releases held input on every teardown, including resume and sleep.
@@ -594,6 +594,19 @@ host aspect fitting, a display with a negative origin, a held drag and
 key release after disconnect and revocation. Keyboard input on a real
 display affects the system’s focused app.
 Selecting one display does not isolate system audio or keyboard focus.
+
+A phone sends characters rather than key positions. A text payload uses
+GameStream’s UTF-8 text type, `0x17`, and carries up to 248 bytes. The
+parser refuses control characters and AppKit’s function-key codes, so
+Return, Tab, Escape and arrows must be sent as keys. The Mac types each
+character as itself, whatever layout is selected. It names the key that
+types the character in the [selected layout](../Sources/DaylightHosting/KeyboardLayout.swift),
+if there is one, for apps that read key codes. While a modifier is held, a
+character stands for its key instead, so C with Command is Copy on every
+layout. Letters ignore their case there, because a phone capitalizes by
+itself. A character without a key presses nothing. No release has shipped
+the [direct connection](direct-connections.md) without text, so its version
+stays 1. Earlier hosts ignore text on a LAN stream.
 
 ## Two independent sharing features
 

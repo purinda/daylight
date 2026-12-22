@@ -11,8 +11,9 @@ import XCTest
 ///
 ///     host.json   from here: the host's ID and its ports
 ///     pin         from the client: the PIN it pairs with
-///     input       from here: each event as it comes, one to a line, or
-///                 "release" when everything held is let go
+///     input       from here: each event as it comes, one to a line, "text"
+///                 before what is typed as text, or "release" when
+///                 everything held is let go
 ///     media.json  from here, twice a second: what the host sends
 ///     done        from the client, to end this. It ends by itself after
 ///                 `DAYLIGHT_OTHER_CLIENT_SECONDS`, or a minute.
@@ -46,6 +47,8 @@ final class OtherClientTests: LoopbackTestCase {
                 + [event.x, event.y, event.max_x, event.max_y].map(Int.init)
             write(fields.map(String.init).joined(separator: " "))
         }
+
+        func type(_ text: String) { write("text " + text) }
 
         func releaseAll() { write("release") }
 
