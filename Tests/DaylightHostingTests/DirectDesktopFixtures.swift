@@ -114,6 +114,8 @@ final class DirectMediaTaps: @unchecked Sendable {
                                                              receivers: [DirectMediaReceiver]()))
     var sender: DirectMediaSender? { state.withLock { $0.senders.last } }
     var receiver: DirectMediaReceiver? { state.withLock { $0.receivers.last } }
+    /// How many desktops the host has sent.
+    var count: Int { state.withLock { $0.senders.count } }
 
     var host: DirectHostMediaFactory {
         { [state] configuration, desktop, transport, sendControl, failed in
