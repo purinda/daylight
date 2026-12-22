@@ -105,13 +105,11 @@ impl Metadata {
             Status::InSession => (DESKTOP_ID, "SUNSHINE_SERVER_BUSY"),
         };
         let paired = u8::from(peer.is_some());
-        // Daylight clients can opt into the host extensions only after
-        // verifying this server over the paired control channel.
-        let extension = if peer.is_some() {
-            "\n  <DaylightHostVersion>1</DaylightHostVersion>"
-        } else {
-            ""
-        };
+        // Everyone hears that this is a Daylight host, so a device can show
+        // the right pairing steps. It proves nothing: clients may opt into the
+        // host extensions only after verifying this server over the paired
+        // control channel.
+        //
         // appversion selects the GameStream protocol family.
         Ok(format!(
             r#"<root status_code="200">
@@ -119,7 +117,8 @@ impl Metadata {
   <uniqueid>{}</uniqueid>
   <LocalIP>{}</LocalIP>
   <HttpsPort>{}</HttpsPort>
-  <PairStatus>{paired}</PairStatus>{extension}
+  <PairStatus>{paired}</PairStatus>
+  <DaylightHostVersion>1</DaylightHostVersion>
   <appversion>7.1.431.-1</appversion>
   <ServerCodecModeSupport>{}</ServerCodecModeSupport>
   <currentgame>{current}</currentgame>

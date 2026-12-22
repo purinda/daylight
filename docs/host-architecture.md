@@ -127,8 +127,11 @@ A refusal, timeout, cancellation or later loss ends the host run.
 Stopping withdraws the record before closing the ports. Tests inject an
 in-memory registrar and keep system advertising off.
 
-Discovery supplies a name, never proof of identity. Only the paired
-`/serverinfo` reply carries `DaylightHostVersion=1`. After verifying the
+Discovery supplies a name, never proof of identity. Every `/serverinfo`
+reply carries `DaylightHostVersion=1`, so a device that hasn’t paired can
+show the steps for a Daylight host rather than for Sunshine. Hosts up to
+1.3.0 send it only once paired. Any computer can send it, so before
+pairing it chooses wording and nothing else. After verifying the
 certificate, UUID, HTTPS port and pairing, the client compares `LocalIP`
 with the address of that TLS connection. A `.local` name must lead to
 a private IPv4 address. An explicit numeric address must match exactly,

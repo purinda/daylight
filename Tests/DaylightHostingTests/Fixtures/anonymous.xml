@@ -4,6 +4,7 @@
   <LocalIP>127.0.0.1</LocalIP>
   <HttpsPort>47984</HttpsPort>
   <PairStatus>0</PairStatus>
+  <DaylightHostVersion>1</DaylightHostVersion>
   <appversion>7.1.431.-1</appversion>
   <ServerCodecModeSupport>1</ServerCodecModeSupport>
   <currentgame>0</currentgame>
