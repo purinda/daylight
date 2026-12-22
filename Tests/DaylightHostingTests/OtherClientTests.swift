@@ -28,7 +28,7 @@ final class OtherClientTests: LoopbackTestCase {
     }
 
     private struct Media: Encodable {
-        let desktops, bitrateKbps, reports, keyframeRequests, sendErrors: Int
+        let desktops, bitrateKbps, pictures, heldBack, reports, keyframeRequests, sendErrors: Int
     }
 
     /// Writes down what a client does, in place of doing it.
@@ -93,6 +93,7 @@ final class OtherClientTests: LoopbackTestCase {
             }
             let sent = media.sender?.statistics
             let state = Media(desktops: media.count, bitrateKbps: sent?.bitrateKbps ?? 0,
+                              pictures: sent?.pictures ?? 0, heldBack: sent?.skippedTicks ?? 0,
                               reports: sent?.reports ?? 0, keyframeRequests: sent?.keyframeRequests ?? 0,
                               sendErrors: sent?.sendErrors ?? 0)
             try JSONEncoder().encode(state).write(to: directory.appendingPathComponent("media.json"), options: .atomic)
