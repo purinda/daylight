@@ -10,6 +10,34 @@ unreachable locally, Daylight can offer a direct internet connection.
 You can use the local network while signed out. Existing saved computers,
 permissions and pairing keys are unchanged.
 
+## How a client device reaches a Mac
+
+![Network diagram of a client device and a Mac on different networks. Each sends out through its own router to the Daylight coordinator, which passes on a request to connect and swaps their addresses. The two then open one encrypted link straight between them.](assets/direct-connection.svg)
+
+A client device is whatever you connect from: a Mac, an iPad or an iPhone.
+Only a Mac can use this route today. iPad and iPhone are to follow.
+
+**Neither side has to act as a public server, and neither router needs a
+forwarded port.** Both sides send outwards first. When they send to each
+other at the same moment, each router takes the other side's packets for
+replies and lets them in. This is called UDP hole punching. So far it has run
+only between two endpoints on one Mac, not across real routers.
+
+| Part | What it has to allow |
+| --- | --- |
+| The client's network and the Mac's | Outgoing HTTPS and outgoing UDP. |
+| The coordinator | Incoming HTTPS and incoming UDP on port 47990. Whoever runs it sets this up once, for everyone. |
+
+The Mac is still the end that accepts the link and decides what the client
+device may do. It accepts only through the opening made for that one attempt,
+and only from a device it's already paired with.
+
+There is no relay, so some networks can't connect this way. Examples are
+networks that block UDP, and routers that use a different port for each
+destination. The current path is IPv4 only. See the
+[lifecycle below](#direct-connection-lifecycle) for each step in detail and
+[remaining work](#remaining-work) for what still has to be tested.
+
 ## Sign in with Apple
 
 **Add Computer** sits below your saved computers. **Sign in with Apple**

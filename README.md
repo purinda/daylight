@@ -59,6 +59,7 @@ The app is signed ad hoc and has not been notarized, so macOS may show a warning
 [Build from source](#build-and-open) · [Test results](docs/roadmap.md#validation-results)
 
 [Direct connections and account discovery](docs/direct-connections.md) describes the development branch and its local tests.
+The [network diagram](docs/direct-connections.md#how-a-client-device-reaches-a-mac) shows how a client device reaches a Mac from another network without port forwarding, which still has to be tested across real routers.
 
 ## Build and open
 
