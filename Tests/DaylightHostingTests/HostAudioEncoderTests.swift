@@ -92,6 +92,60 @@ final class HostAudioEncoderTests: XCTestCase {
         XCTAssertEqual(try encoder.packet(from: nil).count, 120)
     }
 
+    /// `audio-tone-v1.json` is half a second of sound from this encoder, for
+    /// the tests of clients that decode it some other way: 440 Hz on the left
+    /// and 1,000 Hz on the right. `DAYLIGHT_WRITE_TONE` names a file to record
+    /// it to again. Encoders may differ from one version to the next, so the
+    /// recording is played here rather than compared.
+    func testTheRecordedToneIsWhatThisEncoderSends() throws {
+        struct Tone: Codable {
+            let about, commit: String
+            let packets: [String]
+        }
+        if let path = ProcessInfo.processInfo.environment["DAYLIGHT_WRITE_TONE"] {
+            let encoder = try HostAudioEncoder(durationMs: 5)
+            let source = DirectMediaToneSource(left: 440, right: 1_000)
+            let packets = try (0..<100).map { _ in
+                try encoder.packet(from: source).map { String(format: "%02x", $0) }.joined()
+            }
+            XCTAssertEqual(source.frames, 24_000)
+            let json = JSONEncoder()
+            json.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try json.encode(Tone(
+                about: "Half a second of 48 kHz stereo from the Mac host's Opus encoder, 5 ms to a packet, in "
+                    + "hexadecimal without padding. 440 Hz on the left and 1,000 Hz on the right, both at "
+                    + "amplitude 0.5 from phase 0.",
+                commit: ProcessInfo.processInfo.environment["DAYLIGHT_WRITE_TONE_COMMIT"] ?? "",
+                packets: packets)).write(to: URL(fileURLWithPath: path))
+        }
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "audio-tone-v1", withExtension: "json",
+                                                  subdirectory: "Fixtures"))
+        let tone = try JSONDecoder().decode(Tone.self, from: Data(contentsOf: url))
+        XCTAssertEqual(tone.packets.count, 100)
+        let decoder = try playback(duration: 5)
+        defer { DLPlaybackDestroy(decoder) }
+        var heard = [Int16]()
+        for (index, text) in tone.packets.enumerated() {
+            let digits = Array(text)
+            let packet = stride(from: 0, to: digits.count, by: 2).compactMap {
+                UInt8(String(digits[$0...$0 + 1]), radix: 16)
+            }
+            XCTAssertEqual(packet.count, 120)
+            DLPlaybackDecode(decoder, packet, Int32(packet.count))
+            guard index % 2 == 1 else { continue }
+            var samples = [Int16](repeating: 0, count: 480 * 2)
+            XCTAssertEqual(DLPlaybackRead(decoder, &samples, 480), 480)
+            heard += samples
+        }
+        // Skip the encoder's lookahead. 400 ms holds whole cycles of both.
+        let settled = Array(heard[(4_800 * 2)...].prefix(19_200 * 2))
+        XCTAssertEqual(settled.count, 19_200 * 2)
+        for (channel, wanted, other) in [(0, 440, 1_000), (1, 1_000, 440)] {
+            XCTAssertEqual(StereoSignal.magnitude(settled, channel: channel, frequency: wanted), 8_192, accuracy: 400)
+            XCTAssertLessThan(StereoSignal.magnitude(settled, channel: channel, frequency: other), 80)
+        }
+    }
+
     private func playback(duration: Int) throws -> OpaquePointer {
         var config = OPUS_MULTISTREAM_CONFIGURATION(sampleRate: 48_000, channelCount: 2, streams: 1,
             coupledStreams: 1, samplesPerFrame: Int32(duration * 48), mapping: (0, 1, 0, 0, 0, 0, 0, 0))

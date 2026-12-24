@@ -312,13 +312,20 @@ final class DirectMediaTestDecoder: @unchecked Sendable {
     }
 }
 
-/// Stereo tones that complete whole cycles every 5 ms, 1 kHz on the left and
-/// 2 kHz on the right, beside another source's video.
+/// One steady tone on each side, beside another source's video. Unless told
+/// otherwise they are 1 kHz on the left and 2 kHz on the right, which complete
+/// whole cycles every 5 ms.
 final class DirectMediaToneSource: HostMediaSource, @unchecked Sendable {
     private let video: HostMediaSource?
+    /// The tone on each side, in hertz.
+    private let left, right: Int
     private let drained = OSAllocatedUnfairLock(initialState: 0)
 
-    init(video: HostMediaSource? = nil) { self.video = video }
+    init(video: HostMediaSource? = nil, left: Int = 1_000, right: Int = 2_000) {
+        self.video = video
+        self.left = left
+        self.right = right
+    }
 
     /// Interleaved sample pairs handed to the encoder so far.
     var frames: Int { drained.withLock { $0 } }
@@ -329,11 +336,16 @@ final class DirectMediaToneSource: HostMediaSource, @unchecked Sendable {
 
     func drainStereo(into buffer: UnsafeMutableBufferPointer<Float>) {
         let frames = buffer.count / 2
-        for i in 0..<frames {
-            buffer[2 * i] = 0.5 * sin(2 * .pi * Float(i) / 48)
-            buffer[2 * i + 1] = 0.5 * sin(2 * .pi * Float(i) / 24)
+        let start = drained.withLock { drained in
+            defer { drained += frames }
+            return drained
         }
-        drained.withLock { $0 += frames }
+        for i in 0..<frames {
+            // Whole cycles of any whole frequency fit in a second.
+            let second = Double((start + i) % 48_000) / 48_000
+            buffer[2 * i] = Float(0.5 * sin(2 * .pi * Double(left) * second))
+            buffer[2 * i + 1] = Float(0.5 * sin(2 * .pi * Double(right) * second))
+        }
     }
 
     func stop() { video?.stop() }
