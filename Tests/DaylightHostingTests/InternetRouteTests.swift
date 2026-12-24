@@ -104,8 +104,8 @@ final class InternetRouteTests: LoopbackTestCase {
 
     /// The host answers wake requests by meeting the client at `meeting`.
     private func answer(_ run: HostRun, _ relay: DirectTestRelay, _ meeting: DirectMeetingPoint) -> DirectWakeService {
-        DirectWakeService(run: run, requests: relay.inbox()) { run, peer in
-            let (lease, _) = try run.directPeer(peer)
+        DirectWakeService(run: run, requests: relay.inbox()) { run, caller in
+            let (lease, _) = try run.directPeer(caller.peer)
             do {
                 return try await DirectSession.attach(lease, meeting.host())
             } catch {
@@ -118,10 +118,10 @@ final class InternetRouteTests: LoopbackTestCase {
     /// The app on a Mac paired with `harbor`, with private sharing storage.
     private func away(from harbor: Harbor, client: SunshineSessionClient, relay: DirectTestRelay,
                       meeting: DirectMeetingPoint, saved endpoint: HostEndpoint, downloads: URL) throws -> Away {
-        let connector = DirectConnector(relay: relay, media: harbor.media.client) { host, wake in
+        let connector = DirectConnector(relay: relay, media: harbor.media.client) { host, exchange in
             let lease = try await client.beginDirectConnection(to: host)
             do {
-                try await wake(lease.identity)
+                _ = try await exchange(.invitation(by: lease.identity, to: host))
                 return try await DirectSession.attach(lease, meeting.client())
             } catch {
                 lease.revoke()

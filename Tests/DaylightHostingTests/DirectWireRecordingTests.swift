@@ -34,7 +34,7 @@ final class DirectWireRecordingTests: XCTestCase {
         let atDevice = try DirectPeerVerifier(localDER: recorded.deviceCertificate, peerDER: recorded.hostCertificate,
                                               role: .client)
         try atDevice.verify(body, signature: Data(answer[68...]), for: .answer)
-        XCTAssertThrowsError(try atDevice.verify(body, signature: Data(answer[68...]), for: .claim))
+        XCTAssertThrowsError(try atDevice.verify(body, signature: Data(answer[68...]), for: .acceptance))
     }
 
     func testTheHostStillDescribesADesktopWithTheSameBytes() throws {

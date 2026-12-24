@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Run the opt-in Mac/Rust contract tests against one disposable loopback process."""
+"""Run the opt-in Mac/Rust contract tests against disposable loopback servers."""
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -34,6 +35,32 @@ build = subprocess.check_output(["cargo", "build", "--locked", "--message-format
                                 cwd=server, env=env, text=True)
 binary = next(item["executable"] for item in map(json.loads, build.splitlines())
               if item.get("executable") and item["target"]["name"] == "daylight-coordinator")
+
+
+@contextmanager
+def service(command):
+    """Runs one loopback server for as long as the tests need it."""
+    with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, text=True) as process:
+        try:
+            yield process
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+
+
+def ports(process, *names):
+    """The loopback ports in the server's first lines, such as `stun=127.0.0.1:3478`."""
+    if not select.select([process.stdout], [], [], 10)[0]:
+        sys.exit(f"The {names[0]} server did not start")
+    lines = [re.match(rf"{name}=127\.0\.0\.1:(\d+)\b", process.stdout.readline()) for name in names]
+    if not all(lines):
+        sys.exit(f"Expected a loopback server for {' and '.join(names)}")
+    return [line.group(1) for line in lines]
+
+
 with tempfile.TemporaryDirectory(prefix="daylight-tests-") as directory:
     command = [binary, "--bind", "127.0.0.1:0", "--discovery", "127.0.0.1:0"]
     if options.apple:
@@ -62,25 +89,11 @@ with tempfile.TemporaryDirectory(prefix="daylight-tests-") as directory:
         command.extend(["--accounts", credentials])
         selection = "Direct[A-Za-z]+Tests|Account(Discovery|HostList|Presence)Tests"
 
-    with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, text=True) as process:
-        try:
-            if not select.select([process.stdout], [], [], 10)[0]:
-                sys.exit("Coordinator did not start")
-            port = re.match(r"udp=127\.0\.0\.1:(\d+) ", process.stdout.readline())
-            if not port:
-                sys.exit("Expected a loopback coordinator")
-            discovery = re.fullmatch(r"discovery=127\.0\.0\.1:(\d+)", process.stdout.readline().strip())
-            if not discovery:
-                sys.exit("Expected a loopback device directory")
-            env["DAYLIGHT_TEST_DISCOVERY_PORT"] = discovery.group(1)
-            env["DAYLIGHT_TEST_UDP_PORT"] = port.group(1)
-            subprocess.run(["swift", "test", "--scratch-path", ".build/daylight-host-swift",
-                            "-Xswiftc", "-DDAYLIGHT_COORDINATOR_TESTS", "--filter",
-                            selection],
-                           env=env, check=True)
-        finally:
-            process.terminate()
-            try:
-                process.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                process.kill()
+    stun_command = [sys.executable, "Scripts/loopback-stun.py", "--port", "0"]
+    with service(command) as coordinator, service(stun_command) as stun:
+        _, env["DAYLIGHT_TEST_DISCOVERY_PORT"] = ports(coordinator, "udp", "discovery")
+        [env["DAYLIGHT_TEST_STUN_PORT"]] = ports(stun, "stun")
+        subprocess.run(["swift", "test", "--scratch-path", ".build/daylight-host-swift",
+                        "-Xswiftc", "-DDAYLIGHT_COORDINATOR_TESTS", "--filter",
+                        selection],
+                       env=env, check=True)

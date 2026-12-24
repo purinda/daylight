@@ -9,9 +9,9 @@ import XCTest
 
 @MainActor
 final class DirectVideoDeliveryTests: LoopbackTestCase {
-    /// Real pairing, rendezvous, hardware codec and QUIC. Only the desktop
+    /// Real pairing, addresses, hardware codec and QUIC. Only the desktop
     /// source is synthetic. No screen capture or input permissions are used.
-    func testPaired4KHEVCFramesThroughCoordinatorMatchAndDirectQUIC() async throws {
+    func testPaired4KHEVCFramesOverDirectQUIC() async throws {
         let fixture = try HostPanelFixture()
         let model = await fixture.makeModel()
         defer { model.stop() }
@@ -30,18 +30,15 @@ final class DirectVideoDeliveryTests: LoopbackTestCase {
         let listing = try XCTUnwrap(rows.first)
         XCTAssertEqual(listing.id, run.id)
         XCTAssertEqual(listing.name, model.name)
-        let coordinator = try testCoordinator()
+        let stun = try testStun()
         let unknown = SunshineSessionClient(store: IsolatedPairings())
         do {
-            _ = try await DirectSession.connect(to: listing.id, using: unknown, coordinator: coordinator)
+            _ = try await DirectSession.connect(to: listing.id, using: unknown, stun: stun) { _ in Data() }
             XCTFail("Directory membership granted access without a local pairing")
         } catch SessionError.missingPairing {}
         XCTAssertTrue(model.devices.isEmpty)
         let (client, _) = try await fixture.pair(model)
-        let peer = try XCTUnwrap(model.selectedDevice?.id)
-        async let incoming = DirectSession.accept(on: run, peer: peer, coordinator: coordinator, timeout: .seconds(9))
-        async let outgoing = DirectSession.connect(to: listing.id, using: client, coordinator: coordinator, timeout: .seconds(9))
-        let (source, sink) = try await (incoming, outgoing)
+        let (source, sink) = try await meetOverInternet(run, client, stun: stun)
         let timeout = Task {
             try await Task.sleep(for: .seconds(10))
             sink.stop()

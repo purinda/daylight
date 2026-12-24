@@ -20,7 +20,7 @@ extension LoopbackStreamTests {
         defer { model.stop() }
         try model.configureDirectory(AccountDiscovery(baseURL: XCTUnwrap(URL(string: "http://127.0.0.1:47996")),
                                                       token: String(repeating: "0", count: 64)),
-                                     coordinator: DirectEndpoint(.loopback, 47_995))
+                                     stun: .loopback())
 
         @MainActor func panel(_ name: String) throws {
             let view = HostPanel(model: model, wallpaper: wallpaper)

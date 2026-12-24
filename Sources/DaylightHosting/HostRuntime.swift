@@ -44,13 +44,15 @@ struct HostRun: Sendable {
     /// The UDP port where paired devices on this network ask for a direct
     /// connection. Nil if this run serves none.
     let wakePort: UInt16?
-    /// A lease for one rendezvous with a paired device that has connection
-    /// access, and the LAN binding whose local address the rendezvous uses.
+    /// A lease for one meeting with a paired device that has connection
+    /// access, and the LAN binding whose local address the meeting uses.
     /// The binding's Allowed Local IP applies to the local network only.
     let directPeer: @Sendable (Data) throws -> (DirectPeerLease, HostRoute.Binding)
-    /// Authenticate a relayed wake request and return the paired, allowed
-    /// peer that signed it. Each request is accepted once.
+    /// Authenticate a wake request from this network and return the paired,
+    /// allowed peer that signed it. Each request is accepted once.
     let acceptWake: @Sendable (Data) throws -> Data
+    /// The same for an invitation that the account directory relayed.
+    let acceptInvitation: @Sendable (Data) throws -> (peer: Data, invitation: DirectInvitation)
     let approve: @Sendable (String) throws -> Void
     let pendingPairing: @Sendable () -> HostPairingRequest?
     let pairWithAccess: @Sendable (UUID, String?, HostAccess) throws -> Void
@@ -133,7 +135,7 @@ final class HostRuntime: @unchecked Sendable {
         var hevc: HEVCOffer?
         var authorization: Authorization?
         var savedHosting: SavedHosting?
-        /// One rendezvous at a time per peer. A newer request replaces it.
+        /// One attempt at a time per peer. A newer request replaces it.
         var pendingDirectPeers = [Data: DirectPeerLease]()
         /// The served link per peer. Only a successful new link replaces it,
         /// so a stale or repeated request cannot interrupt a working desktop.
@@ -179,7 +181,7 @@ final class HostRuntime: @unchecked Sendable {
         }
 
         /// End the matching direct desktops with `reason`, then revoke the
-        /// remaining links and rendezvous attempts, or all of them.
+        /// remaining links and attempts, or all of them.
         func retireDirectPeers(_ peer: Data? = nil, ending reason: DirectEndReason) {
             endDirectSessions(of: peer, reason)
             for leases in [pendingDirectPeers, directPeers] {
@@ -390,7 +392,11 @@ final class HostRuntime: @unchecked Sendable {
                     }
                 }, acceptWake: { [weak self] wire in
                     guard let self else { throw CancellationError() }
-                    return try self.acceptWake(wire, generation: generation)
+                    return try self.accept(DirectWakeRequest(wire: wire), generation: generation)
+                }, acceptInvitation: { [weak self] wire in
+                    guard let self else { throw CancellationError() }
+                    let invitation = try DirectInvitation(wire: wire)
+                    return (try self.accept(invitation, generation: generation), invitation)
                 }, approve: { [weak self] pin in
                     guard let self else { throw CancellationError() }
                     try self.queue.sync {
@@ -566,7 +572,7 @@ final class HostRuntime: @unchecked Sendable {
         do {
             try queue.sync {
                 // Only the live lease this run issued for this peer's latest
-                // rendezvous can serve it.
+                // attempt can serve it.
                 guard let service, service.generation == generation, service.savedHosting != nil,
                       let lease = service.pendingDirectPeers[peer], lease === link.lease, !lease.isRevoked
                 else { throw CancellationError() }
@@ -597,13 +603,12 @@ final class HostRuntime: @unchecked Sendable {
         })
     }
 
-    private func acceptWake(_ wire: Data, generation: UUID) throws -> Data {
-        let request = try DirectWakeRequest(wire: wire)
-        return try queue.sync {
+    private func accept(_ request: some DirectSignedRequest, generation: UUID) throws -> Data {
+        try queue.sync {
             guard let service, service.generation == generation, service.savedHosting != nil,
                   service.route.available else { throw CancellationError() }
-            // The request's own bytes are checked first, so a wake for another
-            // host, a stale wake or a replay costs no certificate hashing or
+            // The request's own bytes are checked first, so one for another
+            // host, a stale one or a replay costs no certificate hashing or
             // signature check.
             let now = Date()
             try request.precheck(host: service.pairing.id, now: now)

@@ -12,10 +12,10 @@ import XCTest
 @MainActor
 final class DirectRetryJourneyTests: LoopbackTestCase {
     func testLocalFailureRequiresConsentBeforeThePairedDesktopOpens() async throws {
-        let coordinator = try testCoordinator()
+        let stun = try testStun()
         let fixture = try HostPanelFixture()
         let host = await fixture.makeModel()
-        host.configureDirectory(try testDirectory("HOST"), coordinator: coordinator)
+        host.configureDirectory(try testDirectory("HOST"), stun: stun)
         host.start()
         defer { host.stop() }
         try await fixture.wait { host.hosting }
@@ -37,7 +37,7 @@ final class DirectRetryJourneyTests: LoopbackTestCase {
         let saved = try SavedComputer(info: ServerInfo(id: id.uuidString, name: "Harbor"), endpoint: endpoint)
         let session = SessionModel(client: client)
         session.internet = AccountInternetRoute(hosts: hosts, desktops: DirectDesktopConnector(
-            client: client, directory: directory, coordinator: coordinator
+            client: client, directory: directory, stun: stun
         ))
         defer { session.disconnect() }
         await session.refreshPairing(for: saved)

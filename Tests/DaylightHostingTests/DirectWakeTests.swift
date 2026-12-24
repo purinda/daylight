@@ -78,7 +78,7 @@ final class DirectWakeTests: XCTestCase {
         XCTAssertEqual(body, withUnsafeBytes(of: hostID.uuid) { Data($0) } + request.nonce
                        + Data([0xc0, 0xde]) + Data(count: 30))
         XCTAssertNoThrow(try pair.client.verify(body, signature: signature, for: .answer))
-        for purpose in [DirectPeerIdentity.Purpose.claim, .wake] {
+        for purpose in [DirectPeerIdentity.Purpose.invitation, .acceptance, .wake] {
             XCTAssertThrowsError(try pair.client.verify(body, signature: signature, for: purpose))
         }
         XCTAssertThrowsError(try Pair().client.verify(body, signature: signature, for: .answer))

@@ -1,4 +1,3 @@
-import Darwin
 import Network
 import XCTest
 import os
@@ -38,35 +37,40 @@ final class DirectSessionTests: LoopbackTestCase {
         XCTAssertThrowsError(try run.directPeer(peer))
     }
 
-    func testStopHostingCancelsPendingRendezvous() async throws {
+    func testStopHostingCancelsAPendingMeeting() async throws {
         let fixture = try HostPanelFixture()
         let model = await fixture.makeModel()
         defer { model.stop() }
         model.start()
         try await fixture.wait { model.hosting }
         let run = try XCTUnwrap(model.run)
-        _ = try await fixture.pair(model)
+        let (client, _) = try await fixture.pair(model)
         let peer = try XCTUnwrap(model.selectedDevice?.id)
-        let pending = Task {
-            try await DirectSession.accept(on: run, peer: peer,
-                                           coordinator: DirectEndpoint(.loopback, 47995), timeout: .seconds(5))
+        let internet = try LoopbackInternet()
+        let lease = try await client.beginDirectConnection(to: run.id)
+        let absent = try SilentPeer()
+        let invitation = try DirectInvitation(by: lease.identity, to: run.id, at: absent.endpoint,
+                                              fingerprint: Data(1...32))
+        let pending = Task { [stun = internet.stun] in
+            try await DirectSession.accept(invitation, on: run, peer: peer, stun: stun, timeout: .seconds(5)) { _ in }
         }
-        try await Task.sleep(for: .milliseconds(200))
+        try await until(.seconds(3), "The host never looked for the device") { absent.contacted }
         model.stop()
         do { _ = try await pending.value; XCTFail("Stopped host connected") }
         catch is CancellationError {}
     }
 
-    // MARK: Ending an attempt while its wake ignores cancellation
+    // MARK: Ending an attempt while its exchange ignores cancellation
 
-    func testTheDeadlineEndsTheAttemptAtOnceWhileItsWakeIgnoresCancellation() async throws {
-        let attempt = try await startStalledAttempt(timeout: .milliseconds(200))
+    func testTheDeadlineEndsTheAttemptAtOnceWhileItsExchangeIgnoresCancellation() async throws {
+        // Long enough for the attempt to reach its exchange first.
+        let attempt = try await startStalledAttempt(timeout: .seconds(2))
         defer { attempt.stop() }
-        try await assertEndsAtOnce(attempt) { ($0 as? DirectError) == .timedOut }
+        try await assertEndsAtOnce(attempt, within: .seconds(3)) { ($0 as? DirectError) == .timedOut }
         try await assertTheLateAnswerGoesNoFurther(attempt)
     }
 
-    func testForgettingTheHostEndsTheAttemptAtOnceWhileItsWakeIgnoresCancellation() async throws {
+    func testForgettingTheHostEndsTheAttemptAtOnceWhileItsExchangeIgnoresCancellation() async throws {
         let attempt = try await startStalledAttempt()
         defer { attempt.stop() }
         try await attempt.client.forget(id: attempt.host)
@@ -74,7 +78,7 @@ final class DirectSessionTests: LoopbackTestCase {
         try await assertTheLateAnswerGoesNoFurther(attempt)
     }
 
-    func testANewerAttemptEndsTheOneItReplacesAtOnceWhileItsWakeIgnoresCancellation() async throws {
+    func testANewerAttemptEndsTheOneItReplacesAtOnceWhileItsExchangeIgnoresCancellation() async throws {
         let attempt = try await startStalledAttempt()
         defer { attempt.stop() }
         let newer = try await attempt.client.beginDirectConnection(to: attempt.host)
@@ -82,10 +86,10 @@ final class DirectSessionTests: LoopbackTestCase {
         try await assertEndsAtOnce(attempt) { $0 is CancellationError }
         XCTAssertFalse(newer.isRevoked, "Ending the replaced attempt revoked the newer one")
         try await assertTheLateAnswerGoesNoFurther(attempt)
-        XCTAssertFalse(newer.isRevoked, "The replaced attempt's late wake revoked the newer one")
+        XCTAssertFalse(newer.isRevoked, "The replaced attempt's late reply revoked the newer one")
     }
 
-    func testCancellingTheCallerEndsTheAttemptAtOnceWhileItsWakeIgnoresCancellation() async throws {
+    func testCancellingTheCallerEndsTheAttemptAtOnceWhileItsExchangeIgnoresCancellation() async throws {
         let attempt = try await startStalledAttempt()
         defer { attempt.stop() }
         attempt.connecting.cancel()
@@ -95,18 +99,18 @@ final class DirectSessionTests: LoopbackTestCase {
 
     /// The relay answers only after the open has ended, so the request it
     /// took must still be withdrawn, once.
-    func testTheConnectorWithdrawsOnceTheWakeItsRelayAnswersAfterTheOpenEnded() async throws {
-        let (client, host) = try pairedClient()
+    func testTheConnectorWithdrawsOnceTheInvitationItsRelayTakesAfterTheOpenEnded() async throws {
+        let (client, host, _) = try pairedClient()
         let relay = LateRelay()
-        let coordinator = try SilentCoordinator()
-        let holds = WakeHolds()
-        let connector = linkedConnector(client: client, relay: relay, coordinator: coordinator, holds: holds)
+        let internet = try LoopbackInternet()
+        let holds = ExchangeHolds()
+        let connector = linkedConnector(client: client, relay: relay, stun: internet.stun, holds: holds)
         let opening = Running { [request] in try await connector.open(host, request: request) }
         defer {
             relay.release()
             opening.cancel()
         }
-        try await until(.seconds(1), "The open waited for a relay that ignores cancellation") { opening.ending != nil }
+        try await until(.seconds(3), "The open waited for a relay that ignores cancellation") { opening.ending != nil }
         assertFailed(opening, with: .unreachable)
         XCTAssertTrue(relay.delivered.isEmpty, "The relay answered before the open ended")
         relay.release()
@@ -114,42 +118,59 @@ final class DirectSessionTests: LoopbackTestCase {
         try await until(.seconds(2), "The attempt never finished after its relay answered") { !holds.held }
         XCTAssertEqual(relay.delivered.count, 1)
         XCTAssertEqual(relay.withdrawn, relay.delivered, "The late receipt was not withdrawn exactly once")
-        let contacts = try await coordinator.contacts()
-        XCTAssertEqual(contacts, 0, "A wake answered after the open ended went on to the rendezvous")
+        XCTAssertEqual(relay.asked, [], "The ended attempt went on to wait for the host's answer")
     }
 
-    /// The relay answers at once, so the attempt fails after the receipt
-    /// arrived and the connector withdraws it then, once.
-    func testTheConnectorWithdrawsOnceAWakeTheRelayAnsweredBeforeTheAttemptFailed() async throws {
-        let (client, host) = try pairedClient()
+    /// The relay takes the invitation at once but the host never answers, so
+    /// the attempt fails after the receipt arrived and the connector withdraws
+    /// it then, once.
+    func testTheConnectorWithdrawsOnceAnInvitationTheHostNeverAnswered() async throws {
+        let (client, host, _) = try pairedClient()
         let relay = LateRelay()
         relay.release()
-        let coordinator = try SilentCoordinator()
-        let holds = WakeHolds()
-        let connector = linkedConnector(client: client, relay: relay, coordinator: coordinator, holds: holds)
+        let internet = try LoopbackInternet()
+        let holds = ExchangeHolds()
+        let connector = linkedConnector(client: client, relay: relay, stun: internet.stun, holds: holds)
         let opening = Running { [request] in try await connector.open(host, request: request) }
         defer { opening.cancel() }
-        try await until(.seconds(1), "The open outlived its deadline") { opening.ending != nil }
+        try await until(.seconds(3), "The open outlived its deadline") { opening.ending != nil }
         assertFailed(opening, with: .unreachable)
         try await until(.seconds(2), "The receipt was never withdrawn") { !relay.withdrawn.isEmpty }
         try await until(.seconds(2), "The attempt never finished") { !holds.held }
         XCTAssertEqual(relay.delivered.count, 1)
         XCTAssertEqual(relay.withdrawn, relay.delivered, "The receipt was not withdrawn exactly once")
+        XCTAssertEqual(relay.asked, relay.delivered)
     }
 
-    // MARK: Reporting the deadline when the wake ends at once
+    /// What the relay reports decides what the person is told.
+    func testAnInvitationTheRelayRefusesIsUndeliveredAndALostAnswerUnreachable() async throws {
+        let (client, host, _) = try pairedClient()
+        let internet = try LoopbackInternet()
+        for (refusal, failure) in [(LateRelay.Refusal.delivery, DirectConnectionFailure.undelivered),
+                                   (.answer, .unreachable)] {
+            let relay = LateRelay(refusing: refusal)
+            relay.release()
+            let connector = DirectConnector(client: client, relay: relay, stun: internet.stun)
+            let started = ContinuousClock.now
+            let opening = Running { [request] in try await connector.open(host, request: request) }
+            defer { opening.cancel() }
+            try await until(.seconds(5)) { opening.ending != nil }
+            assertFailed(opening, with: failure)
+            XCTAssertLessThan(ContinuousClock.now - started, .seconds(5), "The refusal did not end the attempt")
+            try await until { relay.withdrawn == relay.delivered }
+        }
+    }
 
-    func testTheDeadlineIsReportedAsATimeoutWhenACooperativeWakeEndsAtOnce() async throws {
-        let (client, host) = try pairedClient()
-        let coordinator = try SilentCoordinator()
-        let endpoint = coordinator.endpoint
+    // MARK: Reporting the deadline when the attempt ends at once
+
+    func testTheDeadlineIsReportedAsATimeoutWhenACooperativeAttemptEndsAtOnce() async throws {
+        let (client, host, _) = try pairedClient()
         let rounds = Running { () -> [Result<DirectSession, Error>] in
             var endings: [Result<DirectSession, Error>] = []
             for _ in 0..<300 {
                 do {
-                    endings.append(.success(try await DirectSession.connect(
-                        to: host, using: client, coordinator: endpoint, timeout: .milliseconds(10),
-                        wake: Self.cooperativeWake)))
+                    endings.append(.success(try await DirectSession.settle(
+                        client.beginDirectConnection(to: host), within: .milliseconds(10), Self.cooperative)))
                 } catch {
                     endings.append(.failure(error))
                 }
@@ -168,9 +189,7 @@ final class DirectSessionTests: LoopbackTestCase {
     }
 
     func testTheDeadlineIsReportedAsATimeoutEvenWhenTheCancelledAttemptEndsFirst() async throws {
-        let (client, host) = try pairedClient()
-        let coordinator = try SilentCoordinator()
-        let endpoint = coordinator.endpoint
+        let (client, host, _) = try pairedClient()
         // Once the deadline has cancelled the attempt, its ending holds on
         // until the attempt's own cancellation has reached the caller, or for
         // 500 ms. Only the first ending holds on: a later one, such as the
@@ -186,8 +205,8 @@ final class DirectSessionTests: LoopbackTestCase {
                 guard first else { return }
                 _ = callerEnded.wait(timeout: .now() + .milliseconds(500))
             }) {
-                try await DirectSession.connect(to: host, using: client, coordinator: endpoint,
-                                                timeout: .milliseconds(10), wake: Self.cooperativeWake)
+                try await DirectSession.settle(client.beginDirectConnection(to: host), within: .milliseconds(10),
+                                               Self.cooperative)
             }
         }
         try await until(.seconds(3), "The attempt outlived its deadline") { connecting.ending != nil }
@@ -197,37 +216,44 @@ final class DirectSessionTests: LoopbackTestCase {
     }
 
     /// Ends with CancellationError as soon as its attempt is cancelled.
-    private static let cooperativeWake: DirectSession.Wake = { _ in try await Task.sleep(for: .seconds(30)) }
+    private static let cooperative: @Sendable (ContinuousClock.Instant) async throws -> DirectTransport = { _ in
+        try await Task.sleep(for: .seconds(30))
+        throw DirectError.unavailable
+    }
 
-    /// An attempt whose wake ignores cancellation and answers only once
-    /// released, meeting at a coordinator that answers no one.
+    /// An attempt whose exchange ignores cancellation and returns the host's
+    /// acceptance only once released, for an address that answers no one.
     private struct StalledAttempt {
         let client: SunshineSessionClient
         let host: UUID
-        let wake: StalledWake
-        let coordinator: SilentCoordinator
+        let exchange: StalledExchange
+        let internet: LoopbackInternet
+        let peer: SilentPeer
         let connecting: Running<DirectSession>
 
         func stop() {
-            wake.release()
+            exchange.release()
             connecting.cancel()
             if case .success(let session) = connecting.ending { session.stop() }
         }
     }
 
     private func startStalledAttempt(timeout: Duration = .seconds(30)) async throws -> StalledAttempt {
-        let (client, host) = try pairedClient()
-        let wake = StalledWake()
-        let coordinator = try SilentCoordinator()
-        let endpoint = coordinator.endpoint
-        let connecting = Running {
-            try await DirectSession.connect(to: host, using: client, coordinator: endpoint, timeout: timeout,
-                                            wake: wake.wake)
+        let (client, host, identity) = try pairedClient()
+        let internet = try LoopbackInternet()
+        let peer = try SilentPeer()
+        let exchange = StalledExchange { [endpoint = peer.endpoint] in
+            try DirectAcceptance(of: DirectInvitation(wire: $0), by: identity, at: endpoint,
+                                 fingerprint: Data(1...32)).wire
         }
-        let attempt = StalledAttempt(client: client, host: host, wake: wake, coordinator: coordinator,
+        let connecting = Running { [stun = internet.stun] in
+            try await DirectSession.connect(to: host, using: client, stun: stun, timeout: timeout,
+                                            exchange: exchange.exchange)
+        }
+        let attempt = StalledAttempt(client: client, host: host, exchange: exchange, internet: internet, peer: peer,
                                      connecting: connecting)
         do {
-            try await until { wake.arrivals == 1 }
+            try await until { exchange.arrivals == 1 }
         } catch {
             attempt.stop()
             throw error
@@ -235,11 +261,12 @@ final class DirectSessionTests: LoopbackTestCase {
         return attempt
     }
 
-    /// The attempt ends within a bound far shorter than its wake's stall,
-    /// while the wake still holds it.
-    private func assertEndsAtOnce(_ attempt: StalledAttempt, file: StaticString = #filePath, line: UInt = #line,
+    /// The attempt ends within a bound far shorter than its exchange's stall,
+    /// while the exchange still holds it.
+    private func assertEndsAtOnce(_ attempt: StalledAttempt, within limit: Duration = .seconds(1),
+                                  file: StaticString = #filePath, line: UInt = #line,
                                   _ expected: (Error) -> Bool) async throws {
-        try await until(.seconds(1), "The attempt waited for a wake that ignores cancellation",
+        try await until(limit, "The attempt waited for an exchange that ignores cancellation",
                         file: file, line: line) { attempt.connecting.ending != nil }
         switch attempt.connecting.ending {
         case .failure(let error):
@@ -247,30 +274,29 @@ final class DirectSessionTests: LoopbackTestCase {
         default:
             XCTFail("The attempt connected", file: file, line: line)
         }
-        XCTAssertFalse(attempt.wake.answered, "The wake answered before the attempt ended", file: file, line: line)
+        XCTAssertFalse(attempt.exchange.answered, "The exchange ended before the attempt", file: file, line: line)
     }
 
-    /// Once released, the wake answers, its attempt finishes, and nothing
-    /// reaches the coordinator.
+    /// Once released, the exchange returns a genuine acceptance, its attempt
+    /// finishes, and nothing reaches the address in it.
     private func assertTheLateAnswerGoesNoFurther(_ attempt: StalledAttempt, file: StaticString = #filePath,
                                                   line: UInt = #line) async throws {
-        attempt.wake.release()
-        try await until(.seconds(2), "The wake never answered", file: file, line: line) { attempt.wake.answered }
-        try await until(.seconds(2), "The attempt never finished after its wake answered",
-                        file: file, line: line) { !attempt.wake.held }
-        let contacts = try await attempt.coordinator.contacts()
-        XCTAssertEqual(contacts, 0, "A wake that answered after its attempt ended went on to the rendezvous",
+        attempt.exchange.release()
+        try await until(.seconds(2), "The exchange never ended", file: file, line: line) { attempt.exchange.answered }
+        try await until(.seconds(2), "The attempt never finished after its exchange",
+                        file: file, line: line) { !attempt.exchange.held }
+        let contacts = try await attempt.peer.contacts()
+        XCTAssertEqual(contacts, 0, "A reply that arrived after its attempt ended was still followed",
                        file: file, line: line)
     }
 
-    /// Opens over the real link, with each wake counted by `holds` while an
-    /// attempt holds it.
-    private func linkedConnector(client: SunshineSessionClient, relay: LateRelay, coordinator: SilentCoordinator,
-                                 holds: WakeHolds) -> DirectConnector {
-        let endpoint = coordinator.endpoint
-        return DirectConnector(relay: relay) { host, wake in
-            try await DirectSession.connect(to: host, using: client, coordinator: endpoint,
-                                            timeout: .milliseconds(200), wake: holds.wrap(wake))
+    /// Opens over the real link, with each exchange counted by `holds` while
+    /// an attempt holds it.
+    private func linkedConnector(client: SunshineSessionClient, relay: LateRelay, stun: StunServer,
+                                 holds: ExchangeHolds) -> DirectConnector {
+        DirectConnector(relay: relay) { host, exchange in
+            try await DirectSession.connect(to: host, using: client, stun: stun,
+                                            timeout: .seconds(2), exchange: holds.wrap(exchange))
         }
     }
 
@@ -287,19 +313,20 @@ final class DirectSessionTests: LoopbackTestCase {
         }
     }
 
-    /// A client whose saved Daylight pairing is with `host`, a host that
-    /// exists only as that pairing.
-    private func pairedClient() throws -> (SunshineSessionClient, UUID) {
+    /// A client whose saved Daylight pairing is with a host that exists only
+    /// as that pairing, and the host's side of it.
+    private func pairedClient() throws -> (SunshineSessionClient, UUID, DirectPeerIdentity) {
         let store = IsolatedPairings()
         let host = UUID()
         let server = try ClientCredentials.generate()
-        store.save(Pairing(client: try ClientCredentials.generate(),
-                           serverDER: try ClientCredentials.certificateDER(server.certificate), daylight: true),
-                   for: host)
-        return (SunshineSessionClient(store: store), host)
+        let device = try ClientCredentials.generate()
+        store.save(Pairing(client: device, serverDER: try ClientCredentials.certificateDER(server.certificate),
+                           daylight: true), for: host)
+        let identity = try DirectPeerIdentity(local: server, peerDER: ClientCredentials.certificateDER(device.certificate),
+                                              role: .host)
+        return (SunshineSessionClient(store: store), host, identity)
     }
 
-    #if DAYLIGHT_COORDINATOR_TESTS
     func testPairedMacsExchangeDirectDataAndStopOnRevocation() async throws {
         let fixture = try HostPanelFixture()
         let model = await fixture.makeModel()
@@ -309,10 +336,8 @@ final class DirectSessionTests: LoopbackTestCase {
         let run = try XCTUnwrap(model.run)
         let (client, _) = try await fixture.pair(model)
         let peer = try XCTUnwrap(model.selectedDevice?.id)
-        let coordinator = try testCoordinator()
-        async let incoming = DirectSession.accept(on: run, peer: peer, coordinator: coordinator, timeout: .seconds(9))
-        async let outgoing = DirectSession.connect(to: run.id, using: client, coordinator: coordinator, timeout: .seconds(9))
-        let (hostSide, clientSide) = try await (incoming, outgoing)
+        let internet = try LoopbackInternet()
+        let (hostSide, clientSide) = try await meetOverInternet(run, client, stun: internet.stun)
         defer { clientSide.stop(); hostSide.stop() }
         XCTAssertNil(fixture.granted, "Transport authentication alone must never launch a desktop")
         let exchanged = expectation(description: "Direct QUIC payloads received")
@@ -341,7 +366,6 @@ final class DirectSessionTests: LoopbackTestCase {
         XCTAssertThrowsError(try run.directPeer(peer))
         XCTAssertTrue(model.hosting)
     }
-    #endif
 }
 
 /// Work running in its own task. It keeps how the work ended, so a test can
@@ -367,9 +391,10 @@ private final class Running<Value: Sendable>: Sendable {
     func cancel() { task.cancel() }
 }
 
-/// Counts the wakes it wrapped that something still holds. An attempt holds
-/// its wake until it finishes, so none held means every attempt finished.
-private final class WakeHolds: Sendable {
+/// Counts the exchanges it wrapped that something still holds. An attempt
+/// holds its exchange until it finishes, so none held means every attempt
+/// finished.
+private final class ExchangeHolds: Sendable {
     private final class Hold: Sendable {
         private let count: OSAllocatedUnfairLock<Int>
 
@@ -385,32 +410,35 @@ private final class WakeHolds: Sendable {
 
     var held: Bool { count.withLock { $0 > 0 } }
 
-    func wrap(_ wake: @escaping DirectSession.Wake) -> DirectSession.Wake {
+    func wrap(_ exchange: @escaping DirectSession.Exchange) -> DirectSession.Exchange {
         let hold = Hold(count)
-        return { [hold] identity in
+        return { [hold] invitation in
             withExtendedLifetime(hold) {}
-            try await wake(identity)
+            return try await exchange(invitation)
         }
     }
 }
 
-/// A wake whose relay ignores cancellation and answers only once released,
-/// as a slow directory can. It notes a cancelled attempt.
-private final class StalledWake: Sendable {
+/// An exchange that ignores cancellation and returns the host's reply only
+/// once released, as a slow directory can.
+private final class StalledExchange: Sendable {
     private struct State {
         var arrivals = 0
-        var interrupted = false
         var answered = false
         var released = false
         var waiting: [CheckedContinuation<Void, Never>] = []
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
-    private let holds = WakeHolds()
+    private let holds = ExchangeHolds()
+    private let reply: @Sendable (Data) throws -> Data
+
+    /// - Parameter reply: what the host answers an invitation with.
+    init(_ reply: @escaping @Sendable (Data) throws -> Data) {
+        self.reply = reply
+    }
 
     var arrivals: Int { state.withLock { $0.arrivals } }
-    /// Its attempt was cancelled while it waited.
-    var interrupted: Bool { state.withLock { $0.interrupted } }
-    /// It answered its attempt.
+    /// It returned to its attempt.
     var answered: Bool { state.withLock { $0.answered } }
     /// An attempt still holds it.
     var held: Bool { holds.held }
@@ -424,40 +452,45 @@ private final class StalledWake: Sendable {
         waiting.forEach { $0.resume() }
     }
 
-    var wake: DirectSession.Wake {
-        holds.wrap { [state] _ in
+    var exchange: DirectSession.Exchange {
+        holds.wrap { [state, reply] invitation in
             state.withLock { $0.arrivals += 1 }
-            await withTaskCancellationHandler {
-                await withCheckedContinuation { continuation in
-                    let released = state.withLock { state in
-                        if !state.released { state.waiting.append(continuation) }
-                        return state.released
-                    }
-                    if released { continuation.resume() }
+            await withCheckedContinuation { continuation in
+                let released = state.withLock { state in
+                    if !state.released { state.waiting.append(continuation) }
+                    return state.released
                 }
-            } onCancel: {
-                state.withLock { $0.interrupted = true }
+                if released { continuation.resume() }
             }
-            state.withLock { $0.answered = true }
+            defer { state.withLock { $0.answered = true } }
+            return try reply(invitation)
         }
     }
 }
 
-/// Takes each wake request but answers only once released, whatever happens
-/// to the attempt meanwhile, as a slow directory can. It notes a cancelled
-/// attempt, and records the requests it answered and those withdrawn.
+/// Takes each invitation but says so only once released, whatever happens to
+/// the attempt meanwhile, as a slow directory can. No host answers it. It
+/// records the invitations it took, those whose answer was awaited and those
+/// withdrawn.
 private final class LateRelay: DirectWakeRelay {
+    enum Refusal { case delivery, answer }
+
     private struct State {
-        var interrupted = false
         var released = false
         var answering: [CheckedContinuation<Void, Never>] = []
         var delivered = [UUID]()
+        var asked = [UUID]()
         var withdrawn = [UUID]()
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
+    private let refusal: Refusal?
 
-    var interrupted: Bool { state.withLock { $0.interrupted } }
+    init(refusing refusal: Refusal? = nil) {
+        self.refusal = refusal
+    }
+
     var delivered: [UUID] { state.withLock { $0.delivered } }
+    var asked: [UUID] { state.withLock { $0.asked } }
     var withdrawn: [UUID] { state.withLock { $0.withdrawn } }
 
     func release() {
@@ -470,20 +503,24 @@ private final class LateRelay: DirectWakeRelay {
     }
 
     func deliver(_ request: Data, to host: UUID) async throws -> UUID {
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                let released = state.withLock { state in
-                    if !state.released { state.answering.append(continuation) }
-                    return state.released
-                }
-                if released { continuation.resume() }
+        await withCheckedContinuation { continuation in
+            let released = state.withLock { state in
+                if !state.released { state.answering.append(continuation) }
+                return state.released
             }
-        } onCancel: {
-            state.withLock { $0.interrupted = true }
+            if released { continuation.resume() }
         }
+        if refusal == .delivery { throw URLError(.notConnectedToInternet) }
         let id = UUID()
         state.withLock { $0.delivered.append(id) }
         return id
+    }
+
+    func answer(to id: UUID, from host: UUID) async throws -> Data {
+        state.withLock { $0.asked.append(id) }
+        if refusal == .answer { throw URLError(.badServerResponse) }
+        try await Task.sleep(for: .seconds(30))
+        throw CancellationError()
     }
 
     func withdraw(_ id: UUID, from host: UUID) async {
@@ -491,64 +528,38 @@ private final class LateRelay: DirectWakeRelay {
     }
 }
 
-/// A coordinator that answers no one and counts every datagram that reaches
-/// it, so a test can tell whether an attempt contacted it.
-private final class SilentCoordinator {
+/// An address that answers no one and counts every datagram that reaches it,
+/// so a test can tell whether an attempt sent anything there.
+private final class SilentPeer: Sendable {
     let endpoint: DirectEndpoint
-    private let descriptor: Int32
-    private let address: sockaddr_in
+    private let queue = DispatchQueue(label: "app.daylight.test.silent")
+    private let socket: LoopbackSocket
+    private let received = OSAllocatedUnfairLock(initialState: [Data]())
 
     init() throws {
-        let descriptor = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
-        guard descriptor >= 0 else { throw DirectError.network }
-        var address = sockaddr_in()
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        address.sin_addr.s_addr = INADDR_LOOPBACK.bigEndian
-        var length = socklen_t(address.sin_len)
-        let bound = withUnsafeMutablePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.bind(descriptor, $0, length) == 0 && getsockname(descriptor, $0, &length) == 0
-            }
-        }
-        guard bound, fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK) == 0,
-              let endpoint = try? DirectEndpoint(.loopback, UInt16(bigEndian: address.sin_port)) else {
-            close(descriptor)
-            throw DirectError.network
-        }
-        self.descriptor = descriptor
-        self.address = address
-        self.endpoint = endpoint
+        socket = try LoopbackSocket()
+        endpoint = try DirectEndpoint(.loopback, socket.port)
+        socket.read(on: queue) { [received] data, _ in received.withLock { $0.append(data) } }
     }
 
-    deinit { close(descriptor) }
+    deinit { socket.stop() }
+
+    var contacted: Bool { received.withLock { !$0.isEmpty } }
 
     /// The datagrams that reached it, counting every one sent before this
     /// call: loopback delivers in order, so each arrives before a marker sent now.
     func contacts() async throws -> Int {
-        let marker = (0..<16).map { _ in UInt8.random(in: .min ... .max) }
-        var destination = address
-        let sent = marker.withUnsafeBytes { bytes in
-            withUnsafePointer(to: &destination) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    sendto(descriptor, bytes.baseAddress, bytes.count, 0, $0,
-                           socklen_t(MemoryLayout<sockaddr_in>.size))
-                }
-            }
-        }
-        guard sent == marker.count else { throw DirectError.network }
-        var buffer = [UInt8](repeating: 0, count: 2048)
-        var count = 0
+        let marker = Data((0..<16).map { _ in UInt8.random(in: .min ... .max) })
+        socket.send(marker, to: socket.port)
         let deadline = ContinuousClock.now + .seconds(2)
         while ContinuousClock.now < deadline {
-            let received = recv(descriptor, &buffer, buffer.count, 0)
-            guard received >= 0 else {
-                guard errno == EAGAIN || errno == EWOULDBLOCK else { throw DirectError.network }
-                try await Task.sleep(for: .milliseconds(1))
-                continue
+            let count = received.withLock { received -> Int? in
+                guard let index = received.firstIndex(of: marker) else { return nil }
+                received.remove(at: index)
+                return index
             }
-            if Array(buffer[..<received]) == marker { return count }
-            count += 1
+            if let count { return count }
+            try await Task.sleep(for: .milliseconds(1))
         }
         throw DirectError.timedOut
     }

@@ -70,7 +70,7 @@ package final class HostPanelModel: ObservableObject {
     @Published private(set) var selectedDevice: HostDevice?
     @Published var sheet: HostPanelSheet?
     /// Paired devices on the account can also connect over the internet: a
-    /// directory relays their requests and a coordinator introduces the Macs.
+    /// directory relays their requests and this Mac's answers.
     @Published private(set) var internetConnections = false
     let name: String
     let hostname: String
@@ -84,7 +84,7 @@ package final class HostPanelModel: ObservableObject {
     private let controls = HostLocalControls()
     private let presence = AccountPresence()
     private var directory: AccountDiscovery?
-    private var coordinator: DirectEndpoint?
+    private var stun: StunServer?
     /// Answers the current run's internet requests while both are configured.
     private var answering: DirectWakeService?
     private var lifetime: Task<Void, Never>?
@@ -121,16 +121,16 @@ package final class HostPanelModel: ObservableObject {
     package var hosting: Bool { run != nil }
     package var hostedID: UUID? { run?.id }
 
-    /// A directory lists this Mac on the account while hosting. With a
-    /// coordinator as well, paired devices can also connect over the internet.
+    /// A directory lists this Mac on the account while hosting. With a STUN
+    /// server as well, paired devices can also connect over the internet.
     /// A change replaces the listing and the answering of requests, so no
-    /// request is served with credentials or a coordinator no longer in use.
-    package func configureDirectory(_ directory: AccountDiscovery?, coordinator: DirectEndpoint? = nil) {
+    /// request is served with credentials or a server no longer in use.
+    package func configureDirectory(_ directory: AccountDiscovery?, stun: StunServer? = nil) {
         let relisting = directory !== self.directory
-        guard relisting || coordinator != self.coordinator else { return }
+        guard relisting || stun != self.stun else { return }
         self.directory = directory
-        self.coordinator = coordinator
-        internetConnections = directory != nil && coordinator != nil
+        self.stun = stun
+        internetConnections = directory != nil && stun != nil
         if relisting { presence.update(directory: directory, id: run?.id, name: name) }
         answerInternet()
     }
@@ -149,8 +149,8 @@ package final class HostPanelModel: ObservableObject {
     private func answerInternet() {
         answering?.stop()
         answering = nil
-        guard let run, let directory, let coordinator else { return }
-        answering = internet.answer(run, directory, coordinator)
+        guard let run, let directory, let stun else { return }
+        answering = internet.answer(run, directory, stun)
     }
 
     package var requestingPairing: Bool {

@@ -64,8 +64,8 @@ final class DirectDesktopTests: LoopbackTestCase {
 
     /// The host answers wake requests by meeting the client at `meeting`.
     private func answer(_ run: HostRun, _ relay: DirectTestRelay, _ meeting: DirectMeetingPoint) -> DirectWakeService {
-        DirectWakeService(run: run, requests: relay.inbox()) { run, peer in
-            let (lease, _) = try run.directPeer(peer)
+        DirectWakeService(run: run, requests: relay.inbox()) { run, caller in
+            let (lease, _) = try run.directPeer(caller.peer)
             do {
                 return try await DirectSession.attach(lease, meeting.host())
             } catch {
@@ -77,10 +77,10 @@ final class DirectDesktopTests: LoopbackTestCase {
 
     private func connector(_ client: SunshineSessionClient, _ relay: DirectTestRelay,
                            _ meeting: DirectMeetingPoint, _ media: DirectMediaTaps) -> DirectConnector {
-        DirectConnector(relay: relay, media: media.client) { host, wake in
+        DirectConnector(relay: relay, media: media.client) { host, exchange in
             let lease = try await client.beginDirectConnection(to: host)
             do {
-                try await wake(lease.identity)
+                _ = try await exchange(.invitation(by: lease.identity, to: host))
                 return try await DirectSession.attach(lease, meeting.client())
             } catch {
                 lease.revoke()
@@ -493,21 +493,23 @@ final class DirectDesktopTests: LoopbackTestCase {
 
     #if DAYLIGHT_COORDINATOR_TESTS
     func testThroughTheCoordinatorAPairedMacPlaysAMovingDesktop() async throws {
-        let coordinator = try testCoordinator()
+        let stun = try testStun()
         let hosting = try await startHosting()
         defer { hosting.host.stop() }
         let (client, _) = try await pairDirectClient(hosting.run)
-        // Send the signed wake through the real account directory as well as
-        // meeting over UDP. Each endpoint has its own device credential.
+        // Both signed messages go through the real account directory. Each
+        // endpoint has its own device credential.
         let publisher = try testDirectory("HOST")
         let relay = try testDirectory("CLIENT")
         try await publisher.publish(id: hosting.run.id, name: "Harbor")
         let hosts = try await relay.hosts()
         XCTAssertTrue(hosts.contains { $0.id == hosting.run.id })
         let service = DirectWakeService(run: hosting.run, requests: publisher.connectionRequests(for: hosting.run.id),
-                                        coordinator: coordinator)
+                                        stun: stun) { [run = hosting.run.id] in
+            try await publisher.answerConnectionRequest($0, for: run, payload: $1)
+        }
         defer { service.stop() }
-        let connector = DirectConnector(client: client, relay: relay, coordinator: coordinator,
+        let connector = DirectConnector(client: client, relay: relay, stun: stun,
                                         media: hosting.media.client)
         let opened = ContinuousClock.now
         let session = try await connector.open(hosting.run.id, request: request(2560, 1440, bitrate: 35_000))

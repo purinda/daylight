@@ -438,18 +438,38 @@ final class DirectAdmissionTests: LoopbackTestCase {
         XCTAssertNoThrow(try hosting.run.serveDirect(DirectSession.attach(latest, latestHost), peer))
     }
 
-    func testRelayedWakeIdentifiesOnlyAnAllowedPairedClientOnce() async throws {
+    /// A device asks a host to listen from the same network with a wake
+    /// request, and to meet it from another with an invitation.
+    private struct Ask {
+        let make: (_ device: DirectPeerIdentity, _ host: UUID, _ at: Date) throws -> Data
+        let accept: (_ run: HostRun, _ wire: Data) throws -> Data
+
+        static let wake = Ask(make: { try DirectWakeRequest.make(by: $0, for: $1, at: $2) },
+                              accept: { try $0.acceptWake($1) })
+        static let invitation = Ask(make: { try .invitation(by: $0, to: $1, at: $2) },
+                                    accept: { try $0.acceptInvitation($1).peer })
+    }
+
+    func testAWakeIdentifiesOnlyAnAllowedPairedClientOnce() async throws {
+        try await identifiesOnlyAnAllowedPairedClientOnce(.wake)
+    }
+
+    func testAnInvitationIdentifiesOnlyAnAllowedPairedClientOnce() async throws {
+        try await identifiesOnlyAnAllowedPairedClientOnce(.invitation)
+    }
+
+    private func identifiesOnlyAnAllowedPairedClientOnce(_ ask: Ask) async throws {
         let hosting = try await startHosting()
         defer { hosting.host.stop() }
         let (client, peer) = try await pair(hosting.run)
         let (other, _) = try await pair(hosting.run)
         let lease = try await client.beginDirectConnection(to: hosting.run.id)
-        let wire = try DirectWakeRequest.make(by: lease.identity, for: hosting.run.id)
-        XCTAssertEqual(try hosting.run.acceptWake(wire), peer)
-        XCTAssertThrowsError(try hosting.run.acceptWake(wire)) {
+        let wire = try ask.make(lease.identity, hosting.run.id, Date())
+        XCTAssertEqual(try ask.accept(hosting.run, wire), peer)
+        XCTAssertThrowsError(try ask.accept(hosting.run, wire)) {
             XCTAssertEqual($0 as? DirectWakeRequest.Failure, .replayed)
         }
-        XCTAssertThrowsError(try hosting.run.acceptWake(DirectWakeRequest.make(by: lease.identity, for: UUID()))) {
+        XCTAssertThrowsError(try ask.accept(hosting.run, ask.make(lease.identity, UUID(), Date()))) {
             XCTAssertEqual($0 as? DirectWakeRequest.Failure, .otherHost)
         }
         // A request signed for another host's pairing is unknown here.
@@ -460,8 +480,7 @@ final class DirectAdmissionTests: LoopbackTestCase {
             try? elsewhere.run.approve(pin)
         }
         let foreign = try await other.beginDirectConnection(to: elsewhere.run.id)
-        XCTAssertThrowsError(try hosting.run.acceptWake(DirectWakeRequest.make(by: foreign.identity,
-                                                                               for: hosting.run.id))) {
+        XCTAssertThrowsError(try ask.accept(hosting.run, ask.make(foreign.identity, hosting.run.id, Date()))) {
             XCTAssertEqual($0 as? DirectWakeRequest.Failure, .unknownPeer)
         }
         // Withdrawing connection access makes the same client unknown at once.
@@ -470,19 +489,26 @@ final class DirectAdmissionTests: LoopbackTestCase {
         var permissions = devices.permissions
         permissions[peer] = .review
         _ = try hosting.run.updateAccess(permissions, devices)
-        XCTAssertThrowsError(try hosting.run.acceptWake(DirectWakeRequest.make(by: lease.identity,
-                                                                               for: hosting.run.id))) {
+        XCTAssertThrowsError(try ask.accept(hosting.run, ask.make(lease.identity, hosting.run.id, Date()))) {
             XCTAssertEqual($0 as? DirectWakeRequest.Failure, .unknownPeer)
         }
     }
 
     func testAWakeIsRefusedOnItsOwnBytesBeforeItsPairingIsLookedUp() async throws {
+        try await isRefusedOnItsOwnBytesBeforeItsPairingIsLookedUp(.wake)
+    }
+
+    func testAnInvitationIsRefusedOnItsOwnBytesBeforeItsPairingIsLookedUp() async throws {
+        try await isRefusedOnItsOwnBytesBeforeItsPairingIsLookedUp(.invitation)
+    }
+
+    private func isRefusedOnItsOwnBytesBeforeItsPairingIsLookedUp(_ ask: Ask) async throws {
         let hosting = try await startHosting()
         defer { hosting.host.stop() }
         let (client, peer) = try await pair(hosting.run)
         let lease = try await client.beginDirectConnection(to: hosting.run.id)
-        let wire = try DirectWakeRequest.make(by: lease.identity, for: hosting.run.id)
-        XCTAssertEqual(try hosting.run.acceptWake(wire), peer)
+        let wire = try ask.make(lease.identity, hosting.run.id, Date())
+        XCTAssertEqual(try ask.accept(hosting.run, wire), peer)
         // Without connection access the pairing lookup fails, so these
         // reasons show that the checks needing no pairing came first.
         let activity = await hosting.run.activity()
@@ -490,16 +516,30 @@ final class DirectAdmissionTests: LoopbackTestCase {
         var permissions = devices.permissions
         permissions[peer] = .review
         _ = try hosting.run.updateAccess(permissions, devices)
-        XCTAssertThrowsError(try hosting.run.acceptWake(wire)) {
+        XCTAssertThrowsError(try ask.accept(hosting.run, wire)) {
             XCTAssertEqual($0 as? DirectWakeRequest.Failure, .replayed)
         }
-        XCTAssertThrowsError(try hosting.run.acceptWake(DirectWakeRequest.make(by: lease.identity, for: UUID()))) {
+        XCTAssertThrowsError(try ask.accept(hosting.run, ask.make(lease.identity, UUID(), Date()))) {
             XCTAssertEqual($0 as? DirectWakeRequest.Failure, .otherHost)
         }
-        let stale = try DirectWakeRequest.make(by: lease.identity, for: hosting.run.id,
-                                               at: Date().addingTimeInterval(-2 * DirectWakeRequest.window))
-        XCTAssertThrowsError(try hosting.run.acceptWake(stale)) {
+        let stale = try ask.make(lease.identity, hosting.run.id, Date().addingTimeInterval(-2 * DirectWakeRequest.window))
+        XCTAssertThrowsError(try ask.accept(hosting.run, stale)) {
             XCTAssertEqual($0 as? DirectWakeRequest.Failure, .expired)
+        }
+    }
+
+    /// Neither route takes what was signed for the other, which stays unspent.
+    func testAWakeIsNoInvitationAndAnInvitationIsNoWake() async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        let (client, peer) = try await pair(hosting.run)
+        let lease = try await client.beginDirectConnection(to: hosting.run.id)
+        for (ask, other) in [(Ask.wake, Ask.invitation), (.invitation, .wake)] {
+            let wire = try ask.make(lease.identity, hosting.run.id, Date())
+            XCTAssertThrowsError(try other.accept(hosting.run, wire)) {
+                XCTAssertEqual($0 as? DirectWakeRequest.Failure, .malformed)
+            }
+            XCTAssertEqual(try ask.accept(hosting.run, wire), peer)
         }
     }
 

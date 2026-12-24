@@ -94,17 +94,17 @@ package enum DirectDesktopEnding: Error, Equatable, Sendable {
 }
 
 /// Opens a paired Mac's desktop when it does not answer on the local
-/// network. The account directory relays a signed wake request, the
-/// coordinator introduces the two Macs, and each authenticates the other with
-/// its existing pairing before the host applies this device's saved access.
+/// network. The account directory relays the two Macs' signed messages, and
+/// each authenticates the other with its existing pairing before the host
+/// applies this device's saved access.
 package final class DirectDesktopConnector: Sendable {
     private let connector: DirectConnector
 
-    /// Wakes hosts through `directory` and meets them at `coordinator`. Uses
-    /// the same pairing client as Connect, so forgetting or pairing again ends
-    /// an attempt at once.
-    package convenience init(client: SunshineSessionClient, directory: AccountDiscovery, coordinator: DirectEndpoint) {
-        self.init(DirectConnector(client: client, relay: directory, coordinator: coordinator))
+    /// Invites hosts through `directory` and meets them at the addresses `stun`
+    /// reports. Uses the same pairing client as Connect, so forgetting or
+    /// pairing again ends an attempt at once.
+    package convenience init(client: SunshineSessionClient, directory: AccountDiscovery, stun: StunServer) {
+        self.init(DirectConnector(client: client, relay: directory, stun: stun))
     }
 
     init(_ connector: DirectConnector) {
@@ -113,7 +113,7 @@ package final class DirectDesktopConnector: Sendable {
 
     /// Returns once the host has committed to a desktop. Nothing plays until
     /// the caller plays it. Throws `DirectDesktopFailure`, a pairing error, or
-    /// `CancellationError`, which also withdraws an undelivered wake request.
+    /// `CancellationError`, which also withdraws an undelivered invitation.
     package func open(_ host: UUID, _ request: DirectDesktopRequest) async throws -> DirectDesktop {
         do {
             return DirectDesktop(try await connector.open(host, request: request.launch))

@@ -18,11 +18,12 @@ final class DaylightDelegate: NSObject, NSApplicationDelegate {
     #if arch(arm64)
     private(set) var account: MacAccount?
     private var localID: UUID?
-    let coordinator: DirectEndpoint?
+    /// Absent unless this device can connect over the internet.
+    let stun: StunServer?
     let host = EmbeddedHost(workspace: NSWorkspace.shared.notificationCenter)
     lazy var hosting: HostPanelModel = {
         let model = HostPanelModel(host: host)
-        model.configureDirectory(directory, coordinator: coordinator)
+        model.configureDirectory(directory, stun: stun)
         return model
     }()
     #endif
@@ -39,16 +40,16 @@ final class DaylightDelegate: NSObject, NSApplicationDelegate {
                                workspace: NSWorkspace.shared.notificationCenter)
         let environment = ProcessInfo.processInfo.environment
         #if arch(arm64)
-        let endpoints = AccountEndpoints(info: info)
-        directory = endpoints == nil ? Self.developmentDirectory(in: environment) : nil
-        coordinator = endpoints?.rendezvous ?? (directory == nil ? nil : Self.developmentCoordinator(in: environment))
+        let origin = AccountOrigin(info: info)
+        directory = origin == nil ? Self.developmentDirectory(in: environment) : nil
+        stun = origin != nil ? .cloudflare : directory == nil ? nil : Self.developmentStun(in: environment)
         #else
         directory = Self.developmentDirectory(in: environment)
         #endif
         super.init()
         #if arch(arm64)
-        if let endpoints, let service = try? AppleAccount(origin: endpoints.origin) {
-            configureAccount(service, origin: endpoints.origin)
+        if let origin, let service = try? AppleAccount(origin: origin.url) {
+            configureAccount(service, origin: origin.url)
         }
         updateRoute()
         #endif
@@ -60,7 +61,7 @@ final class DaylightDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             directory = discovery
             refreshHosts(ownID: hosting.hostedID)
-            hosting.configureDirectory(discovery, coordinator: coordinator)
+            hosting.configureDirectory(discovery, stun: stun)
             updateRoute()
         }
     }
@@ -72,13 +73,13 @@ final class DaylightDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func updateRoute() {
-        guard let directory, let coordinator else {
+        guard let directory, let stun else {
             session.internet = nil
             return
         }
         session.internet = AccountInternetRoute(
             hosts: accountHosts,
-            desktops: DirectDesktopConnector(client: client, directory: directory, coordinator: coordinator)
+            desktops: DirectDesktopConnector(client: client, directory: directory, stun: stun)
         )
     }
     #endif
@@ -94,9 +95,9 @@ final class DaylightDelegate: NSObject, NSApplicationDelegate {
     }
 
     #if arch(arm64)
-    private static func developmentCoordinator(in environment: [String: String]) -> DirectEndpoint? {
+    private static func developmentStun(in environment: [String: String]) -> StunServer? {
         #if DEBUG
-        return DirectEndpoint.configured(in: environment)
+        return StunServer.configured(in: environment)
         #else
         return nil
         #endif

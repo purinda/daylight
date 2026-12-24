@@ -2,9 +2,9 @@ import CryptoKit
 import Foundation
 import Security
 
-/// Authenticates a direct connection claim with the keys from an existing
-/// Daylight pairing. The coordinator can match pair IDs, but cannot choose
-/// the verification key or authorise a new device.
+/// Authenticates direct connection messages with the keys from an existing
+/// Daylight pairing. The account directory relays them, but cannot choose the
+/// verification key or authorise a new device.
 package struct DirectPeerIdentity: Sendable {
     package enum Role: UInt8, Sendable {
         case host = 1
@@ -16,10 +16,13 @@ package struct DirectPeerIdentity: Sendable {
     /// Each purpose signs under its own context. A signature made for one
     /// can never be presented as the other.
     package enum Purpose: Sendable {
-        /// An observed endpoint offered to the coordinator during rendezvous.
-        case claim
         /// A client's request, relayed by the account directory, that the host
-        /// start a rendezvous with it.
+        /// meet it at its public address.
+        case invitation
+        /// A host's reply to an invitation, with its own public address.
+        case acceptance
+        /// A client's request, on the host's own network, that the host open
+        /// a direct connection for it.
         case wake
         /// A host's answer to a wake from its own network, saying where it
         /// listens for that device.
@@ -27,7 +30,8 @@ package struct DirectPeerIdentity: Sendable {
 
         fileprivate var context: String {
             switch self {
-            case .claim: "Daylight/Direct/Claim/v1\0"
+            case .invitation: "Daylight/Direct/Invitation/v1\0"
+            case .acceptance: "Daylight/Direct/Acceptance/v1\0"
             case .wake: "Daylight/Direct/Wake/v1\0"
             case .answer: "Daylight/Direct/Answer/v1\0"
             }

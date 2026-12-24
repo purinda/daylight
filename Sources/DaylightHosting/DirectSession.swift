@@ -21,14 +21,20 @@ final class DirectSession: Sendable {
         self.source = source
     }
 
-    /// Meets a paired device with connection access from whatever address
-    /// it reaches the coordinator. The Allowed Local IP limits only the local
-    /// network: over the internet, the pairing lease identifies the device.
-    static func accept(on run: HostRun, peer: Data, coordinator: DirectEndpoint,
-                       timeout: Duration = .seconds(30)) async throws -> DirectSession {
+    /// Hands this host's signed acceptance to the client it answers.
+    typealias Reply = @Sendable (_ acceptance: Data) async throws -> Void
+
+    /// Meets the paired device with connection access whose verified
+    /// `invitation` this is, whatever public address it has. The Allowed Local
+    /// IP limits only the local network: over the internet, the pairing lease
+    /// identifies the device.
+    static func accept(_ invitation: DirectInvitation, on run: HostRun, peer: Data, stun: StunServer,
+                       timeout: Duration = .seconds(30), reply: @escaping Reply) async throws -> DirectSession {
         try Task.checkCancellation()
         let (lease, binding) = try run.directPeer(peer)
-        return try await open(lease, local: binding.local.address, coordinator: coordinator, timeout: timeout)
+        return try await open(lease, local: binding.local.address, stun: stun, timeout: timeout) {
+            try await $0.accept(invitation, reply)
+        }
     }
 
     /// Listens on a port of its own for the one paired device whose verified
@@ -55,58 +61,55 @@ final class DirectSession: Sendable {
         }
     }
 
-    /// Asks the host to meet this client, for example by a signed request
-    /// relayed through the account directory.
-    typealias Wake = @Sendable (DirectPeerIdentity) async throws -> Void
+    /// Hands this client's signed invitation to the host and returns the
+    /// host's acceptance, for example through the account directory.
+    typealias Exchange = @Sendable (_ invitation: Data) async throws -> Data
 
     /// Tests only: runs in the ending that decides an attempt, once it has
     /// cancelled the attempt and before it reports. Bound around one connect,
     /// it reaches that connect's deadline, which runs in a task it starts.
     @TaskLocal static var attemptCancelled: (@Sendable () -> Void)?
 
-    /// The wake is part of the attempt. The attempt's one deadline, revoking
-    /// its lease, as forgetting the host or starting a newer attempt does, and
-    /// cancelling the caller each end it at once, even while a wake ignores
-    /// cancellation. A wake that answers after that goes no further.
-    static func connect(to id: UUID, using client: SunshineSessionClient, coordinator: DirectEndpoint,
+    /// The exchange is part of the attempt. The attempt's one deadline,
+    /// revoking its lease, as forgetting the host or starting a newer attempt
+    /// does, and cancelling the caller each end it at once, even while an
+    /// exchange ignores cancellation. A reply that arrives after that goes no
+    /// further.
+    static func connect(to id: UUID, using client: SunshineSessionClient, stun: StunServer,
                         timeout: Duration = .seconds(12),
-                        wake: @escaping Wake = { _ in }) async throws -> DirectSession {
+                        exchange: @escaping Exchange) async throws -> DirectSession {
         let lease = try await client.beginDirectConnection(to: id)
-        return try await open(lease, local: coordinator.address == .loopback ? .loopback : .any,
-                              coordinator: coordinator, timeout: timeout, wake: wake)
+        return try await open(lease, local: stun.isLoopback ? .loopback : .any, stun: stun, timeout: timeout) {
+            try await $0.invite(id, exchange)
+        }
     }
 
-    private static func open(_ lease: DirectPeerLease, local: IPv4Address, coordinator: DirectEndpoint,
-                             timeout: Duration, wake: Wake? = nil) async throws -> DirectSession {
+    private static func open(_ lease: DirectPeerLease, local: IPv4Address, stun: StunServer, timeout: Duration,
+                             meet: @escaping @Sendable (DirectMeeting) async throws -> DirectMeeting.Match)
+    async throws -> DirectSession {
         try await settle(lease, within: timeout) { [identity = lease.identity] deadline in
-            if let wake {
-                try await wake(identity)
-                // A wake that answers after the attempt ended goes no further.
-                try Task.checkCancellation()
-            }
             // Pairing keys authenticate this attempt but never leave the device.
-            // A recorded endpoint claim cannot authenticate a later QUIC connection.
+            // A recorded message cannot authenticate a later QUIC connection.
             let credentials = try ClientCredentials.generate()
             let certificate = try ClientCredentials.certificateDER(credentials.certificate)
-            let rendezvous = DirectRendezvous(coordinator: coordinator, identity: identity,
-                                              fingerprint: Data(SHA256.hash(data: certificate)),
-                                              localAddress: local)
-            let match = try await rendezvous.match(timeout: ContinuousClock.now.duration(to: deadline))
+            let match = try await meet(DirectMeeting(identity: identity,
+                                                     fingerprint: Data(SHA256.hash(data: certificate)),
+                                                     stun: stun, localAddress: local, deadline: deadline))
             let host = identity.role == .host
             // Both endpoints hand the exact punched port to Network.framework.
             // Let the listener bind before the first QUIC Initial arrives.
             if !host { try await Task.sleep(for: .milliseconds(100)) }
             let remaining = ContinuousClock.now.duration(to: deadline)
             guard remaining > .zero else { throw DirectError.timedOut }
-            return try await DirectTransport.open(host: host, local: match.local, peer: match.peer.endpoint.endpoint,
-                                                  identity: credentials.identity(), expectedPeerSHA256: match.peer.fingerprint,
+            return try await DirectTransport.open(host: host, local: match.local, peer: match.peer.endpoint,
+                                                  identity: credentials.identity(), expectedPeerSHA256: match.fingerprint,
                                                   timeout: min(.seconds(6), remaining))
         }
     }
 
     /// Runs one attempt to open the link under its single deadline, and binds
     /// the result to the lease.
-    private static func settle(_ lease: DirectPeerLease, source: HostSource? = nil, within timeout: Duration,
+    static func settle(_ lease: DirectPeerLease, source: HostSource? = nil, within timeout: Duration,
                                _ open: @escaping @Sendable (ContinuousClock.Instant) async throws -> DirectTransport)
     async throws -> DirectSession {
         let deadline = ContinuousClock.now.advanced(by: timeout)
@@ -114,7 +117,7 @@ final class DirectSession: Sendable {
             try Task.checkCancellation()
             return try await open(deadline)
         }
-        // Nothing here waits for the attempt to stop: a wake may ignore
+        // Nothing here waits for the attempt to stop: an exchange may ignore
         // cancellation, and whatever it delivered is for its caller to undo.
         let outcome = Outcome(of: attempt)
         let expiry = Task {
@@ -157,7 +160,7 @@ final class DirectSession: Sendable {
 /// an ending, such as its deadline. An ending claims the outcome first, so an
 /// attempt that stops at once when cancelled cannot report its cancellation
 /// in the ending's place. It then cancels the attempt, and reports only after
-/// that, so an attempt still running, for example on a wake that ignores
+/// that, so an attempt still running, for example on an exchange that ignores
 /// cancellation, finds itself cancelled wherever it goes next. A transport
 /// the attempt opens after its ending is stopped.
 private final class Outcome: Sendable {
