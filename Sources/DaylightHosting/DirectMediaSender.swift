@@ -178,7 +178,8 @@ final class DirectMediaSender: @unchecked Sendable {
             switch control {
             case .keyframeRequest(let newest): requestKeyframe(newestFrame: newest)
             case .report(let report): receiveReport(report)
-            case .bitrate: break
+            // The session answers for the pointer.
+            case .bitrate, .pointerPlaces, .pointerPlace: break
             }
         }
     }

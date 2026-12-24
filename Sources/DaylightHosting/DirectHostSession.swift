@@ -76,6 +76,7 @@ final class DirectHostSession: @unchecked Sendable {
     private var admission: DirectAdmission?
     private var media: DirectHostMedia?
     private var input: HostInputSink?
+    private var pointer: HostPointerReporter?
     private var timers = [DispatchSourceTimer]()
     private var streaming: Streaming?
     private var ended: Ended?
@@ -162,7 +163,8 @@ final class DirectHostSession: @unchecked Sendable {
             // and nothing is kept to replay later.
             break
         case .success(.media(let message)) where phase == .starting || phase == .running:
-            media?.receiveControl(message)
+            if case .pointerPlaces(let wanted)? = DirectMediaControl(wire: message) { pointer?.request(wanted) }
+            else { media?.receiveControl(message) }
         case .success(.end):
             finish(.disconnected, notify: false)
         case .success:
@@ -197,6 +199,12 @@ final class DirectHostSession: @unchecked Sendable {
             }, { [weak self] _ in self?.fail(.mediaFailed) })
         } catch {
             return finish(.mediaFailed, notify: true)
+        }
+        if let place = granted.desktop.pointer {
+            pointer = HostPointerReporter(queue: queue, place: { place(configuration.width, configuration.height) },
+                                          send: { [channel] message, sent in
+                channel.send(.media(message)) { _ in sent() }
+            })
         }
         phase = .awaitingPlay
         channel.send(.launched(granted.reply))
@@ -243,6 +251,7 @@ final class DirectHostSession: @unchecked Sendable {
                 self.retireInput()
             }
         }
+        pointer?.begin()
         streaming?(self, id, configuration)
     }
 
@@ -258,6 +267,8 @@ final class DirectHostSession: @unchecked Sendable {
         cancelTimers()
         media?.stop()
         media = nil
+        pointer?.stop()
+        pointer = nil
         retireInput()
         if notify { channel.finish(.end(reason)) } else { channel.close() }
         closeLink()

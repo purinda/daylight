@@ -162,7 +162,7 @@ final class DirectMediaReceiver: @unchecked Sendable {
             guard phase == .running, let control = DirectMediaControl(wire: message) else { return }
             switch control {
             case .bitrate(let kbps): hostRetargeted(kbps)
-            case .keyframeRequest, .report: break
+            case .keyframeRequest, .report, .pointerPlaces, .pointerPlace: break
             }
         }
     }

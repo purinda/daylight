@@ -33,7 +33,9 @@ final class DirectMediaLinkTests: XCTestCase {
                                           skippedPictures: 3, recoveredPackets: 9, concealedAudio: 11)
         let messages: [DirectMediaControl] = [.keyframeRequest(newestFrame: 0x8000_0001),
                                               .keyframeRequest(newestFrame: nil), .report(report),
-                                              .bitrate(kbps: 37_500)]
+                                              .bitrate(kbps: 37_500), .pointerPlaces(wanted: true),
+                                              .pointerPlaces(wanted: false),
+                                              .pointerPlace(.shown(x: 0x1234, y: 0xfedc)), .pointerPlace(.elsewhere)]
         for message in messages {
             let wire = message.wire
             XCTAssertLessThanOrEqual(wire.count, 64)

@@ -30,7 +30,8 @@ final class DirectHostStartupTests: LoopbackTestCase {
         let ended: OSAllocatedUnfairLock<[DirectEndReason]>
     }
 
-    private func startSession(gate: DirectStartGate, timeouts: DirectHostSession.Timeouts) async throws -> Started {
+    private func startSession(gate: DirectStartGate, timeouts: DirectHostSession.Timeouts,
+                              pointer: HostDesktop.Pointer? = nil) async throws -> Started {
         let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter(),
                                               store: HostIdentityStore(storage: MemoryHostIdentityStorage())))
         let run = try await host.start(name: "Studio", on: .loopback, streaming: true, sharing: false,
@@ -46,7 +47,7 @@ final class DirectHostStartupTests: LoopbackTestCase {
         let desktop = HostDesktop(input: { _, _ in
             opened.withLock { $0 += 1 }
             return input
-        }, open: HostDesktop.synthetic.open)
+        }, pointer: pointer, open: HostDesktop.synthetic.open)
         let configuration = try XCTUnwrap(DirectMediaConfiguration(
             width: 1280, height: 720, fps: 60, codec: .h264, startBitrateKbps: 10_000,
             maximumBitrateKbps: 10_000, audio: false))
@@ -100,6 +101,64 @@ final class DirectHostStartupTests: LoopbackTestCase {
         started.controller.channel.send(.input(keyA))
         try await until { started.input.count == 1 }
         XCTAssertEqual(started.ended.withLock { $0 }, [])
+    }
+
+    func testThePointersPlaceGoesOnlyToADeviceThatAsksAndOnlyOnceCaptureRuns() async throws {
+        let place = OSAllocatedUnfairLock(initialState: HostPointerPlace.shown(x: 1, y: 2))
+        let sizes = OSAllocatedUnfairLock(initialState: Set<[Int]>())
+        let gate = DirectStartGate()
+        let started = try await startSession(gate: gate, timeouts: quickStart.with(start: .seconds(10))) { width, height in
+            sizes.withLock { _ = $0.insert([width, height]) }
+            return place.withLock { $0 }
+        }
+        defer { started.controller.close(); started.host.stop() }
+        let channel = started.controller.channel
+        let media = try await play(started)
+        // Asked before the first picture: nothing yet.
+        channel.send(.media(DirectMediaControl.pointerPlaces(wanted: true).wire))
+        channel.send(.media(Data([7])))
+        try await until { media.calls.controls.contains(Data([7])) }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(sizes.withLock { $0 }, [], "The pointer was read before the first picture had gone")
+
+        gate.release()
+        func next() async throws -> DirectMediaControl? {
+            guard case .media(let message) = try await started.controller.message() else { return nil }
+            return DirectMediaControl(wire: message)
+        }
+        do { let first = try await next(); XCTAssertEqual(first, .pointerPlace(.shown(x: 1, y: 2))) }
+        XCTAssertEqual(sizes.withLock { $0 }, [[1280, 720]])
+        // An unchanged place is not repeated, so the next message is the new one.
+        try await Task.sleep(for: .milliseconds(100))
+        place.withLock { $0 = .elsewhere }
+        do { let moved = try await next(); XCTAssertEqual(moved, .pointerPlace(.elsewhere)) }
+        // Asking again is answered, though nothing moved.
+        channel.send(.media(DirectMediaControl.pointerPlaces(wanted: true).wire))
+        do { let again = try await next(); XCTAssertEqual(again, .pointerPlace(.elsewhere)) }
+
+        channel.send(.media(DirectMediaControl.pointerPlaces(wanted: false).wire))
+        channel.send(.media(Data([8])))
+        try await until { media.calls.controls.contains(Data([8])) }
+        place.withLock { $0 = .shown(x: 3, y: 4) }
+        try await Task.sleep(for: .milliseconds(100))
+        started.session.end(.endedByHost)
+        // Nothing came between the stop and the ending.
+        do { let ending = try await started.controller.message(); XCTAssertEqual(ending, .end(.endedByHost)) }
+        XCTAssertFalse(media.calls.controls.contains { $0.count > 1 }, "The media pipeline was given a request for places")
+    }
+
+    func testADesktopThatCannotSayWhereItsPointerIsGivesNoAnswer() async throws {
+        let gate = DirectStartGate()
+        let started = try await startSession(gate: gate, timeouts: quickStart.with(start: .seconds(10)))
+        defer { started.controller.close(); started.host.stop() }
+        let media = try await play(started)
+        gate.release()
+        try await until { started.streamed.withLock { $0 } == 1 }
+        started.controller.channel.send(.media(DirectMediaControl.pointerPlaces(wanted: true).wire))
+        started.controller.channel.send(.media(Data([7])))
+        try await until { media.calls.controls.contains(Data([7])) }
+        started.session.end(.endedByHost)
+        do { let ending = try await started.controller.message(); XCTAssertEqual(ending, .end(.endedByHost)) }
     }
 
     func testAStalledStartEndsAsAMediaFailureAndALateStartChangesNothing() async throws {

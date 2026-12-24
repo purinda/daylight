@@ -1,0 +1,29 @@
+{
+  "about": "The messages that tell a phone where the Mac's pointer is, in hexadecimal. The kit's README has the rules. Displays and pointers are in the Mac's points, with the pointer counted from its display's top left. The display is as large as it can be in the middle of the picture.",
+  "requests": [
+    {"name": "Begin", "bytes": "010401"},
+    {"name": "Stop", "bytes": "010400"}
+  ],
+  "places": [
+    {"name": "The top left corner of a display that fills the picture", "display": [1920, 1080], "picture": [1920, 1080], "pointer": [0, 0], "bytes": "01050100000000"},
+    {"name": "A quarter of the way in from there", "display": [1920, 1080], "picture": [1920, 1080], "pointer": [480, 270], "bytes": "01050140004000"},
+    {"name": "Its bottom right corner", "display": [1920, 1080], "picture": [1920, 1080], "pointer": [1920, 1080], "bytes": "010501ffffffff"},
+    {"name": "The last point before that corner", "display": [1920, 1080], "picture": [1920, 1080], "pointer": [1919, 1079], "bytes": "010501ffddffc2"},
+    {"name": "A larger display in the same picture", "display": [2560, 1440], "picture": [1920, 1080], "pointer": [640, 1080], "bytes": "0105014000bfff"},
+    {"name": "The top left corner of a display with black at its sides", "display": [1440, 900], "picture": [1920, 1080], "pointer": [0, 0], "bytes": "0105010ccd0000"},
+    {"name": "A quarter of the way in from there", "display": [1440, 900], "picture": [1920, 1080], "pointer": [360, 225], "bytes": "01050146664000"},
+    {"name": "The bottom right corner of that display", "display": [1440, 900], "picture": [1920, 1080], "pointer": [1440, 900], "bytes": "010501f332ffff"},
+    {"name": "The top left corner of a display with black above and below", "display": [3440, 1440], "picture": [1920, 1080], "pointer": [0, 0], "bytes": "010501000020be"},
+    {"name": "The bottom right corner of that display", "display": [3440, 1440], "picture": [1920, 1080], "pointer": [3440, 1440], "bytes": "010501ffffdf41"}
+  ],
+  "elsewhere": [
+    {"name": "The pointer is on another display", "bytes": "01050000000000"}
+  ],
+  "ignored": [
+    {"name": "Nothing at all", "bytes": ""},
+    {"name": "A byte short", "bytes": "010501800080"},
+    {"name": "Another version", "bytes": "02050180008000"},
+    {"name": "Another kind, the bitrate", "bytes": "01030000ea6000"},
+    {"name": "Neither on the display nor off it", "bytes": "01050280008000"}
+  ]
+}

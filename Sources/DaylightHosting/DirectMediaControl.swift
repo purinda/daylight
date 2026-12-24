@@ -4,7 +4,8 @@ import Foundation
 /// Each message starts with the media protocol version and a kind byte,
 /// followed by fixed fields in network byte order. A receiver ignores
 /// unknown versions, unknown kinds and trailing bytes, so feedback can never
-/// end a session. Senders keep each kind to a few messages per second.
+/// end a session. Senders keep each kind to a few messages per second, except
+/// the pointer's place, which has its own limit.
 enum DirectMediaControl: Equatable, Sendable {
     /// Client to host: decoding needs a random access picture. The frame
     /// number is the newest the client has seen, or the one after a picture
@@ -15,9 +16,14 @@ enum DirectMediaControl: Equatable, Sendable {
     case report(DirectReceiverReport)
     /// Host to client: the encoder's current target after an adjustment.
     case bitrate(kbps: Int)
+    /// Client to host: begin or stop saying where the host's pointer is. A
+    /// host sends no places until it is asked.
+    case pointerPlaces(wanted: Bool)
+    /// Host to client: where the pointer is in the picture.
+    case pointerPlace(HostPointerPlace)
 
     private enum Kind: UInt8 {
-        case keyframeRequest = 1, report = 2, bitrate = 3
+        case keyframeRequest = 1, report = 2, bitrate = 3, pointerPlaces = 4, pointerPlace = 5
     }
 
     var wire: Data {
@@ -41,6 +47,19 @@ enum DirectMediaControl: Equatable, Sendable {
         case .bitrate(let kbps):
             var data = header(.bitrate)
             data.appendBig(UInt32(clamping: kbps))
+            return data
+        case .pointerPlaces(let wanted):
+            return header(.pointerPlaces) + [wanted ? 1 : 0]
+        case .pointerPlace(let place):
+            var data = header(.pointerPlace)
+            switch place {
+            case .shown(let x, let y):
+                data.append(1)
+                data.appendBig(x)
+                data.appendBig(y)
+            case .elsewhere:
+                data.append(contentsOf: [0, 0, 0, 0, 0])
+            }
             return data
         }
     }
@@ -69,6 +88,13 @@ enum DirectMediaControl: Equatable, Sendable {
         case .bitrate:
             guard data.count >= 6 else { return nil }
             self = .bitrate(kbps: Int(data.big(UInt32.self, at: 2)))
+        case .pointerPlaces:
+            guard data.count >= 3, data[2] <= 1 else { return nil }
+            self = .pointerPlaces(wanted: data[2] == 1)
+        case .pointerPlace:
+            guard data.count >= 7, data[2] <= 1 else { return nil }
+            self = .pointerPlace(data[2] == 0 ? .elsewhere
+                : .shown(x: data.big(UInt16.self, at: 3), y: data.big(UInt16.self, at: 5)))
         }
     }
 }

@@ -22,7 +22,12 @@ struct HostDesktop: Sendable {
     typealias Open = @Sendable (_ width: Int, _ height: Int, _ fps: Int,
                                 _ failed: @escaping @Sendable () -> Void) throws -> HostMediaSource
 
+    /// Where the Mac's pointer is in a picture of this size.
+    typealias Pointer = @Sendable (_ width: Int, _ height: Int) -> HostPointerPlace
+
     let input: HostInputFactory?
+    /// Nil for a desktop that can't say.
+    let pointer: Pointer?
     let open: Open
 
     // The datagram boundary sees sealed packets only. Exercising loss here
@@ -43,8 +48,9 @@ struct HostDesktop: Sendable {
         }
     }
 
-    init(input: HostInputFactory? = nil, open: @escaping Open) {
+    init(input: HostInputFactory? = nil, pointer: Pointer? = nil, open: @escaping Open) {
         self.input = input
+        self.pointer = pointer
         self.open = open
     }
 
@@ -54,7 +60,9 @@ struct HostDesktop: Sendable {
         if remoteInput {
             input = { width, height in MacInput(displayID: id, width: width, height: height, gate: gate) }
         } else { input = nil }
-        return HostDesktop(input: input) { width, height, fps, failed in
+        return HostDesktop(input: input, pointer: {
+            HostPointerPlace.current(on: id, width: $0, height: $1)
+        }) { width, height, fps, failed in
             DisplayCapture(displayID: id, width: width, height: height, fps: fps,
                            systemAudio: systemAudio, failed: failed)
         }

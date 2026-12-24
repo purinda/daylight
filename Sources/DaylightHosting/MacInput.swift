@@ -55,11 +55,8 @@ final class MacInput: HostInputSink {
         self.clickInterval = clickInterval
         self.point = CGPoint(x: display.midX, y: display.midY)
         frame = CGSize(width: width, height: height)
-        let scale = min(frame.width / display.width, frame.height / display.height)
-        let size = CGSize(width: display.width * scale, height: display.height * scale)
-        guard size.width >= 2, size.height >= 2 else { return nil }
-        content = CGRect(x: (frame.width - size.width) / 2, y: (frame.height - size.height) / 2,
-                         width: size.width, height: size.height)
+        content = HostPointerPlace.content(of: display.size, in: frame)
+        guard content.width >= 2, content.height >= 2 else { return nil }
     }
 
     deinit { releaseAll() }

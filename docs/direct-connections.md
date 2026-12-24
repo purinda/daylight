@@ -307,6 +307,12 @@ on an explicit unprivileged port at 127.0.0.1. It refuses redirects.
    The LAN stream keeps its queue of 4,096. Audio delay grows with the read:
    on a steady simulated path, about 60 ms at 512 frames and about 245 ms at
    4,096. Input travels on the control stream in moonlight's own byte format.
+   A client may ask on that stream where the host's pointer is, so that a
+   view zoomed in on part of the desktop can follow it. The host then sends
+   the pointer's place in the picture whenever it changes, at most sixty
+   times a second and never with more than one on its way. It sends none
+   until asked, and says only that the pointer is elsewhere while it is on a
+   display that isn't shared.
    Clipboard and files use one more stream of the same connection, bound by
    the same gate and Rust grant check as on LAN, and only in directions both
    Macs allow. Cancelling a wait for that stream ends only that wait, and a
