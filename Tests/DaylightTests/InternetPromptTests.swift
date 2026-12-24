@@ -328,7 +328,7 @@ final class InternetPromptTests: XCTestCase {
         XCTAssertNil(session.failure?.offer)
         XCTAssertEqual(absent.listings, 1)
 
-        // A build without an account directory and rendezvous endpoint.
+        // A build without an account directory.
         session = SessionModel(client: LocalNetwork())
         await session.refreshPairing(for: computer)
         session.connect(computer)

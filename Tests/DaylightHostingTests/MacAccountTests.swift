@@ -62,8 +62,7 @@ final class MacAccountTests: XCTestCase {
     func testAccountChangesUpdateHostingAndClientRoutesTogether() async throws {
         _ = NSApplication.shared
         let login = TestMacLogin()
-        let delegate = DaylightDelegate(info: ["DaylightAccountOrigin": login.origin.absoluteString,
-                                               "DaylightRendezvous": "1.2.3.4:47990"])
+        let delegate = DaylightDelegate(info: ["DaylightAccountOrigin": login.origin.absoluteString])
         XCTAssertNotNil(delegate.account)
         XCTAssertNil(delegate.directory)
         XCTAssertNil(delegate.session.internet)

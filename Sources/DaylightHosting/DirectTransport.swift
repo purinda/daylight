@@ -64,12 +64,21 @@ final class DirectTransport: @unchecked Sendable {
         }
     }
 
+    /// - Parameter listening: host only. Called once, on the setup queue,
+    ///   when the host is ready for its peer, with the port the peer must
+    ///   connect to. With it, the host's local port may be `.any`, so the
+    ///   system chooses a port for this attempt alone. The peer's port may
+    ///   be `.any` too. The host then takes a connection from any port at the
+    ///   peer's address, and one that fails, for example because it has
+    ///   another certificate, leaves it waiting for the peer.
     static func open(host: Bool, local: NWEndpoint, peer: NWEndpoint, identity: SecIdentity,
-                     expectedPeerSHA256: Data, timeout: Duration) async throws -> DirectTransport {
+                     expectedPeerSHA256: Data, timeout: Duration,
+                     interface: NWInterface? = nil,
+                     listening: (@Sendable (NWEndpoint.Port) -> Void)? = nil) async throws -> DirectTransport {
         try Task.checkCancellation()
         guard timeout > .zero else { throw Failure.timeout }
         let setup = try Setup(host: host, local: local, peer: peer, identity: identity,
-                              pin: expectedPeerSHA256)
+                              pin: expectedPeerSHA256, interface: interface, listening: listening)
         let transport = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 setup.queue.async { setup.start(timeout: timeout, continuation: continuation) }
@@ -352,6 +361,29 @@ final class DirectTransport: @unchecked Sendable {
         }
     }
 
+    /// One connection on its way to becoming the transport. A host may have
+    /// several, and dropping one leaves the others alone.
+    private final class Candidate {
+        let group: NWConnectionGroup
+        var opening = [NWConnection]()
+        /// Streams the peer opened during setup, and its group's own stream.
+        var received = 0
+        var implicit = [NWConnection]()
+        var control: NWConnection?
+        var datagrams: NWConnection?
+
+        init(_ group: NWConnectionGroup) { self.group = group }
+
+        func cancel() {
+            (opening + implicit).forEach { $0.forceCancel() }
+            opening.removeAll()
+            implicit.removeAll()
+            control?.forceCancel()
+            datagrams?.forceCancel()
+            group.cancel()
+        }
+    }
+
     /// Listener, TLS callbacks, preface and cancellation share this serial queue.
     private final class Setup: @unchecked Sendable {
         private final class ClientChallenge {
@@ -364,25 +396,34 @@ final class DirectTransport: @unchecked Sendable {
         private static let accepted = Data("DLDH1".utf8)
         let queue = DispatchQueue(label: "app.daylight.direct.open", qos: .userInitiated)
         private let host: Bool
-        private let local: NWEndpoint
+        /// Where the peer's connection must arrive. A host listening on any
+        /// port learns its port when the listener is ready.
+        private var local: NWEndpoint
         private let peer: NWEndpoint
         private let pin: Data
+        private let listening: (@Sendable (NWEndpoint.Port) -> Void)?
+        private var announced = false
         private let client = ClientChallenge()
         private let parameters: NWParameters
-        private var group: NWConnectionGroup?
         private var listener: NWListener?
-        private var opening = [NWConnection]()
-        /// Streams the peer opened during setup, and its group's own stream.
-        private var received = 0
-        private var implicit = [NWConnection]()
-        private var pending: NWConnection?
-        private var datagrams: NWConnection?
+        /// The client's own connection, or those a host has yet to prove,
+        /// oldest first.
+        private var candidates = [Candidate]()
+        /// A host for any port of its peer's address outlasts a connection
+        /// that fails, because anyone at that address can start one.
+        private let outlastsFailures: Bool
+        /// Enough that a stranger holding connections open can't keep the
+        /// peer out: a new one replaces the oldest.
+        private static let maximumCandidates = 8
         private var completion: CheckedContinuation<DirectTransport, Error>?
         private var finished = false
 
-        init(host: Bool, local: NWEndpoint, peer: NWEndpoint, identity: SecIdentity, pin: Data) throws {
-            guard case .hostPort(.ipv4, let localPort) = local, localPort != .any,
-                  case .hostPort(.ipv4(let ip), let peerPort) = peer, peerPort != .any,
+        init(host: Bool, local: NWEndpoint, peer: NWEndpoint, identity: SecIdentity, pin: Data,
+             interface: NWInterface?, listening: (@Sendable (NWEndpoint.Port) -> Void)?) throws {
+            // Only a host that reports its port may let the system choose it.
+            guard case .hostPort(.ipv4, let localPort) = local, host || listening == nil,
+                  localPort != .any || listening != nil,
+                  case .hostPort(.ipv4(let ip), let peerPort) = peer, peerPort != .any || listening != nil,
                   ip != .any, ip != .broadcast, !ip.isMulticast else { throw Failure.endpoint }
             guard pin.count == SHA256.byteCount, let own = sec_identity_create(identity) else {
                 throw Failure.identity
@@ -391,6 +432,8 @@ final class DirectTransport: @unchecked Sendable {
             self.local = local
             self.peer = peer
             self.pin = pin
+            self.listening = listening
+            outlastsFailures = peerPort == .any
             let quic = NWProtocolQUIC.Options(alpn: [Self.alpn])
             quic.direction = .bidirectional
             // The outbound multiplex group reserves the first bidirectional
@@ -422,6 +465,7 @@ final class DirectTransport: @unchecked Sendable {
             }
             parameters = NWParameters(quic: quic)
             parameters.requiredLocalEndpoint = local
+            parameters.requiredInterface = interface
             parameters.preferNoProxies = true
             parameters.setPrivacyContext(.init(description: "app.daylight.direct"))
         }
@@ -430,10 +474,11 @@ final class DirectTransport: @unchecked Sendable {
             Data(SHA256.hash(data: SecCertificateCopyData(certificate) as Data))
         }
 
+        /// `.any` in the expected address or port matches every one.
         private func matches(_ endpoint: NWEndpoint?, _ expected: NWEndpoint) -> Bool {
             guard case .hostPort(.ipv4(let ip), let port) = endpoint,
                   case .hostPort(.ipv4(let wanted), let wantedPort) = expected else { return false }
-            return port == wantedPort && (wanted == .any || ip.rawValue == wanted.rawValue)
+            return (wantedPort == .any || port == wantedPort) && (wanted == .any || ip.rawValue == wanted.rawValue)
         }
 
         func start(timeout: Duration, continuation: CheckedContinuation<DirectTransport, Error>) {
@@ -452,142 +497,174 @@ final class DirectTransport: @unchecked Sendable {
                 self.listener = listener
                 listener.stateUpdateHandler = { [weak self] state in
                     switch state {
+                    case .ready: self?.listened()
                     case .failed(let error), .waiting(let error): self?.finish(.failure(error))
                     case .cancelled: self?.finish(.failure(Failure.closed))
                     default: break
                     }
                 }
                 listener.newConnectionGroupHandler = { [weak self] group in
-                    guard let self, !self.finished, self.group == nil,
+                    guard let self, !self.finished, self.outlastsFailures || self.candidates.isEmpty,
                           self.matches(group.descriptor.members.first, self.peer) else {
                         return group.cancel()
                     }
+                    if self.candidates.count == Self.maximumCandidates { self.candidates.removeFirst().cancel() }
                     self.connect(group)
                 }
                 listener.start(queue: queue)
             } catch { finish(.failure(error)) }
         }
 
+        /// The host's listener is ready. A host on any port takes the port it
+        /// was given as the one connections must arrive on, and the caller
+        /// learns the port once.
+        private func listened() {
+            guard !finished, !announced, case .hostPort(let address, let configured) = local else { return }
+            announced = true
+            if configured == .any {
+                guard let port = listener?.port, port != .any else { return finish(.failure(Failure.endpoint)) }
+                local = .hostPort(host: address, port: port)
+            }
+            if case .hostPort(_, let port) = local { listening?(port) }
+        }
+
+        /// Callbacks hold their candidate weakly, because it owns whatever
+        /// they come from. Once it is dropped, they do nothing.
         private func connect(_ group: NWConnectionGroup) {
-            self.group = group
-            group.stateUpdateHandler = { [weak self] state in
-                guard let self, !self.finished else { return }
+            let candidate = Candidate(group)
+            candidates.append(candidate)
+            group.stateUpdateHandler = { [weak self, weak candidate] state in
+                guard let self, let candidate, self.isOpening(candidate) else { return }
                 switch state {
-                case .ready where !self.host && self.opening.isEmpty && self.pending == nil:
-                    guard let stream = self.group?.extract() else { return self.finish(.failure(Failure.closed)) }
-                    self.attach(stream)
+                case .ready where !self.host && candidate.opening.isEmpty && candidate.control == nil:
+                    guard let stream = candidate.group.extract() else { return self.fail(candidate, Failure.closed) }
+                    self.attach(stream, to: candidate)
                 // Network.framework reports .waiting(.ENETDOWN) while an
                 // incoming group completes TLS, even on a healthy path.
-                case .failed(let error): self.finish(.failure(error))
-                case .cancelled: self.finish(.failure(Failure.closed))
+                case .failed(let error): self.fail(candidate, error)
+                case .cancelled: self.fail(candidate, Failure.closed)
                 default: break
                 }
             }
-            group.newConnectionHandler = { [weak self] stream in
+            group.newConnectionHandler = { [weak self, weak candidate] stream in
                 // The client's group stream and control stream, in either order.
-                guard let self, self.host, !self.finished, self.received < 2 else { return stream.cancel() }
-                self.received += 1
-                self.attach(stream)
+                guard let self, let candidate, self.host, self.isOpening(candidate), candidate.received < 2 else {
+                    return stream.cancel()
+                }
+                candidate.received += 1
+                self.attach(stream, to: candidate)
             }
             group.start(queue: queue)
         }
 
-        private func attach(_ connection: NWConnection) {
-            opening.append(connection)
-            connection.stateUpdateHandler = { [weak self, weak connection] state in
-                guard let self, let connection, !self.finished else { return }
+        private func isOpening(_ candidate: Candidate) -> Bool {
+            !finished && candidates.contains { $0 === candidate }
+        }
+
+        /// This connection can't become the transport. Unless the host waits
+        /// for another, neither can anything else.
+        private func fail(_ candidate: Candidate, _ error: Error) {
+            guard isOpening(candidate) else { return }
+            guard outlastsFailures else { return finish(.failure(error)) }
+            candidates.removeAll { $0 === candidate }
+            candidate.cancel()
+        }
+
+        private func attach(_ connection: NWConnection, to candidate: Candidate) {
+            candidate.opening.append(connection)
+            connection.stateUpdateHandler = { [weak self, weak candidate, weak connection] state in
+                guard let self, let candidate, let connection, self.isOpening(candidate) else { return }
                 switch state {
-                case .ready: self.ready(connection)
-                case .failed(let error), .waiting(let error): self.finish(.failure(error))
-                case .cancelled: self.finish(.failure(Failure.closed))
+                case .ready: self.ready(connection, of: candidate)
+                case .failed(let error), .waiting(let error): self.fail(candidate, error)
+                case .cancelled: self.fail(candidate, Failure.closed)
                 default: break
                 }
             }
             connection.start(queue: queue)
         }
 
-        private func ready(_ connection: NWConnection) {
-            guard let index = opening.firstIndex(where: { $0 === connection }) else { return }
+        private func ready(_ connection: NWConnection, of candidate: Candidate) {
+            guard let index = candidate.opening.firstIndex(where: { $0 === connection }) else { return }
             guard matches(connection.currentPath?.localEndpoint, local),
                   matches(connection.currentPath?.remoteEndpoint, peer) else {
-                return finish(.failure(Failure.endpoint))
+                return fail(candidate, Failure.endpoint)
             }
             guard host || client.presented,
                   let metadata = connection.metadata(definition: NWProtocolQUIC.definition) as? NWProtocolQUIC.Metadata,
                   metadata.negotiatedALPN == Self.alpn,
                   !sec_protocol_metadata_get_early_data_accepted(metadata.securityProtocolMetadata) else {
-                return finish(.failure(Failure.authentication))
+                return fail(candidate, Failure.authentication)
             }
             var leaf: Data?
             let found = sec_protocol_metadata_access_peer_certificate_chain(metadata.securityProtocolMetadata) { item in
                 if leaf == nil { leaf = Self.digest(sec_certificate_copy_ref(item).takeRetainedValue()) }
             }
-            guard found, leaf == pin else { return finish(.failure(Failure.authentication)) }
-            opening.remove(at: index)
-            if datagrams !== connection {
+            guard found, leaf == pin else { return fail(candidate, Failure.authentication) }
+            candidate.opening.remove(at: index)
+            if candidate.datagrams !== connection {
                 // Callbacks can arrive in either order. Never use the group's
                 // implicit stream (0) as the application control stream (4),
                 // and never reset it: the client could open no other stream.
                 if host && metadata.streamIdentifier == DirectTransport.implicitStream {
                     connection.stateUpdateHandler = nil
-                    implicit.append(connection)
+                    candidate.implicit.append(connection)
                     return
                 }
-                guard metadata.streamIdentifier == DirectTransport.controlStream, pending == nil else {
-                    return finish(.failure(Failure.authentication))
+                guard metadata.streamIdentifier == DirectTransport.controlStream, candidate.control == nil else {
+                    return fail(candidate, Failure.authentication)
                 }
-                pending = connection
+                candidate.control = connection
                 let options = NWProtocolQUIC.Options()
                 options.isDatagram = true
-                guard let flow = group?.extract(using: options) else { return finish(.failure(Failure.closed)) }
-                datagrams = flow
-                return attach(flow)
+                guard let flow = candidate.group.extract(using: options) else {
+                    return fail(candidate, Failure.closed)
+                }
+                candidate.datagrams = flow
+                return attach(flow, to: candidate)
             }
             guard metadata.usableDatagramFrameSize >= DirectTransport.maximumDatagramSize else {
-                return finish(.failure(Failure.endpoint))
+                return fail(candidate, Failure.endpoint)
             }
             // A remote QUIC stream becomes visible upon its first write.
             // Require a reply so a rejected client cannot return success.
-            if host { receive(Self.hello) } else { send(Self.hello) }
+            if host { receive(Self.hello, from: candidate) } else { send(Self.hello, to: candidate) }
         }
 
-        private func send(_ bytes: Data) {
-            pending?.send(content: bytes, completion: .contentProcessed { [weak self] error in
-                guard let self, !self.finished else { return }
-                if let error { return self.finish(.failure(error)) }
-                if self.host { self.succeed() } else { self.receive(Self.accepted) }
+        private func send(_ bytes: Data, to candidate: Candidate) {
+            candidate.control?.send(content: bytes, completion: .contentProcessed { [weak self, weak candidate] error in
+                guard let self, let candidate, self.isOpening(candidate) else { return }
+                if let error { return self.fail(candidate, error) }
+                if self.host { self.succeed(candidate) } else { self.receive(Self.accepted, from: candidate) }
             })
         }
 
-        private func receive(_ expected: Data) {
-            pending?.receive(minimumIncompleteLength: expected.count, maximumLength: expected.count) {
-                [weak self] data, _, end, error in
-                guard let self, !self.finished else { return }
-                if let error { return self.finish(.failure(error)) }
-                guard !end, data == expected else { return self.finish(.failure(Failure.preface)) }
-                if self.host { self.send(Self.accepted) } else { self.succeed() }
+        private func receive(_ expected: Data, from candidate: Candidate) {
+            candidate.control?.receive(minimumIncompleteLength: expected.count, maximumLength: expected.count) {
+                [weak self, weak candidate] data, _, end, error in
+                guard let self, let candidate, self.isOpening(candidate) else { return }
+                if let error { return self.fail(candidate, error) }
+                guard !end, data == expected else { return self.fail(candidate, Failure.preface) }
+                if self.host { self.send(Self.accepted, to: candidate) } else { self.succeed(candidate) }
             }
         }
 
-        private func succeed() {
-            guard let connection = pending, let group, let datagrams,
+        private func succeed(_ candidate: Candidate) {
+            guard let connection = candidate.control, let datagrams = candidate.datagrams,
                   connection.state == .ready, datagrams.state == .ready else {
-                return finish(.failure(Failure.closed))
+                return fail(candidate, Failure.closed)
             }
             connection.stateUpdateHandler = nil
             datagrams.stateUpdateHandler = nil
-            pending = nil
-            self.datagrams = nil
-            self.group = nil
             // The transport keeps the group's own stream, even one still opening.
-            opening.forEach { $0.stateUpdateHandler = nil }
-            let streams = Streams(retaining: implicit + opening)
-            implicit.removeAll()
-            opening.removeAll()
+            candidate.opening.forEach { $0.stateUpdateHandler = nil }
+            let streams = Streams(retaining: candidate.implicit + candidate.opening)
             // Setup no longer owns the group. Only a host takes a peer's stream.
+            let group = candidate.group
             group.newConnectionHandler = { [host] stream in
                 if host { streams.arrived(stream) } else { stream.cancel() }
             }
+            candidates.removeAll { $0 === candidate }
             finish(.success(DirectTransport(connection, datagrams: datagrams, group: group, queue: queue,
                                             host: host, streams: streams)))
         }
@@ -596,12 +673,8 @@ final class DirectTransport: @unchecked Sendable {
             guard !finished else { return }
             finished = true
             listener?.cancel()
-            (opening + implicit).forEach { $0.forceCancel() }
-            opening.removeAll()
-            implicit.removeAll()
-            pending?.forceCancel()
-            datagrams?.forceCancel()
-            group?.cancel()
+            candidates.forEach { $0.cancel() }
+            candidates.removeAll()
             completion?.resume(with: result)
             completion = nil
         }

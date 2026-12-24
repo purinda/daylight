@@ -274,6 +274,158 @@ final class DirectTransportTests: XCTestCase {
         }
     }
 
+    func testAHostOnAnyPortSaysOnceWhereToConnectAndOpensWithItsPeer() async throws {
+        let peers = try DirectLoopbackPeers()
+        let (ports, announce) = AsyncStream.makeStream(of: NWEndpoint.Port.self)
+        let incoming = Task {
+            defer { announce.finish() }
+            return try await peers.open(hosting: true, at: .hostPort(host: .ipv4(.loopback), port: .any)) {
+                announce.yield($0)
+            }
+        }
+        var announced = ports.makeAsyncIterator()
+        let first = await announced.next()
+        let port = try XCTUnwrap(first, "The host never said where it listens")
+        XCTAssertNotEqual(port, .any)
+        let client = try await peers.open(hosting: false, peer: .hostPort(host: .ipv4(.loopback), port: port))
+        let host = try await incoming.value
+        defer { host.stop(); client.stop() }
+        guard case .hostPort(_, let used) = host.connection.currentPath?.localEndpoint else {
+            return XCTFail("The host's connection has no local port")
+        }
+        XCTAssertEqual(used, port)
+        let extra = await announced.next()
+        XCTAssertNil(extra, "The host announced its port more than once")
+    }
+
+    func testAHostOnAnyPortRefusesThePairedClientFromAnotherAddress() async throws {
+        let peers = try DirectLoopbackPeers()
+        let elsewhere = try DirectLoopbackPeers()
+        let (ports, announce) = AsyncStream.makeStream(of: NWEndpoint.Port.self)
+        let incoming = Task {
+            defer { announce.finish() }
+            return try await peers.open(hosting: true, at: .hostPort(host: .ipv4(.loopback), port: .any),
+                                        timeout: .seconds(5)) { announce.yield($0) }
+        }
+        var announced = ports.makeAsyncIterator()
+        let first = await announced.next()
+        let port = try XCTUnwrap(first, "The host never said where it listens")
+        let listening = NWEndpoint.hostPort(host: .ipv4(.loopback), port: port)
+        // The right certificate from the wrong port gets nowhere.
+        let hostDER = try ClientCredentials.certificateDER(peers.host.certificate)
+        do {
+            let stray = try await DirectTransport.open(
+                host: false, local: elsewhere.right, peer: listening, identity: peers.client.identity(),
+                expectedPeerSHA256: Data(SHA256.hash(data: hostDER)), timeout: .seconds(1))
+            stray.stop()
+            XCTFail("A client on another port opened the host's link")
+        } catch DirectTransport.Failure.timeout {
+        } catch is NWError {}
+        // The host is still waiting for its peer, which then gets in.
+        let client = try await peers.open(hosting: false, peer: listening)
+        let host = try await incoming.value
+        host.stop()
+        client.stop()
+    }
+
+    func testAHostForAnyPortWaitsPastStrangersForThePeerWithTheRightCertificate() async throws {
+        let peers = try DirectLoopbackPeers()
+        let (ports, announce) = AsyncStream.makeStream(of: NWEndpoint.Port.self)
+        let any = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+        let incoming = Task {
+            defer { announce.finish() }
+            return try await peers.open(hosting: true, at: any, peer: any, timeout: .seconds(10)) { announce.yield($0) }
+        }
+        var announced = ports.makeAsyncIterator()
+        let first = await announced.next()
+        let port = try XCTUnwrap(first, "The host never said where it listens")
+        let listening = NWEndpoint.hostPort(host: .ipv4(.loopback), port: port)
+        // At the peer's address, one with another certificate comes first.
+        do {
+            try await peers.open(hosting: false, mismatch: true, peer: listening, timeout: .seconds(1)).stop()
+            XCTFail("The client accepted another host")
+        } catch DirectTransport.Failure.timeout {
+        } catch is NWError {
+        } catch DirectTransport.Failure.authentication {}
+        let stranger = try DirectLoopbackPeers()
+        let hostDER = try ClientCredentials.certificateDER(peers.host.certificate)
+        do {
+            try await DirectTransport.open(
+                host: false, local: stranger.right, peer: listening, identity: stranger.client.identity(),
+                expectedPeerSHA256: Data(SHA256.hash(data: hostDER)), timeout: .seconds(1)).stop()
+            XCTFail("A stranger opened the host's link")
+        } catch is DirectTransport.Failure {
+        } catch is NWError {}
+        // Then more than the host tries at once each start and never finish.
+        var stalled = [StalledClient]()
+        defer { stalled.forEach { $0.stop() } }
+        for _ in 0..<12 {
+            let next = StalledClient(to: listening)
+            stalled.append(next)
+            try await until(.seconds(2), "A stranger never reached the host") { next.isStalled }
+        }
+
+        // From a port the host was never told about.
+        let client = try await peers.open(hosting: false, peer: listening)
+        let host = try await incoming.value
+        defer { host.stop(); client.stop() }
+        try await write(Data("hello".utf8), to: client.connection)
+        let heard = try await read(5, from: host.connection)
+        XCTAssertEqual(heard, Data("hello".utf8))
+    }
+
+    func testAPairOpensALinkWithItsPairingCertificatesAndNoOtherDeviceDoes() async throws {
+        let peers = try DirectLoopbackPeers()
+        let stranger = try ClientCredentials.generate()
+        func identity(_ local: ClientCredentials, of peer: ClientCredentials,
+                      _ role: DirectPeerIdentity.Role) throws -> DirectPeerIdentity {
+            try DirectPeerIdentity(local: local, peerDER: ClientCredentials.certificateDER(peer.certificate), role: role)
+        }
+        @Sendable func open(_ end: DirectPeerIdentity, timeout: Duration = .seconds(3)) async throws -> DirectTransport {
+            let host = end.role == .host
+            return try await DirectTransport.open(host: host, local: host ? peers.left : peers.right,
+                                                  peer: host ? peers.right : peers.left, identity: end.credentials,
+                                                  expectedPeerSHA256: end.peerFingerprint, timeout: timeout)
+        }
+        let host = try identity(peers.host, of: peers.client, .host)
+        let client = try identity(peers.client, of: peers.host, .client)
+        // Another device that trusts this host, and a host this device doesn't know.
+        let otherClient = try identity(stranger, of: peers.host, .client)
+        let otherHost = try identity(stranger, of: peers.client, .host)
+        for (left, right) in [(host, otherClient), (otherHost, client)] {
+            let incoming = Task { try await open(left, timeout: .seconds(1)) }
+            try await Task.sleep(for: .milliseconds(100))
+            let outgoing = Task { try await open(right, timeout: .seconds(1)) }
+            for attempt in [incoming, outgoing] {
+                do {
+                    try await attempt.value.stop()
+                    XCTFail("A link opened outside its pair")
+                } catch is DirectTransport.Failure {
+                } catch is NWError {}
+            }
+        }
+        async let incoming = open(host)
+        try await Task.sleep(for: .milliseconds(100))
+        async let outgoing = open(client)
+        let (left, right) = try await (incoming, outgoing)
+        left.stop()
+        right.stop()
+    }
+
+    func testOnlyAHostThatSaysWhereItListensMayLetTheSystemChooseItsPort() async throws {
+        let peers = try DirectLoopbackPeers()
+        let any = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+        // Without the hook nobody could learn the port, and a client never listens.
+        do {
+            _ = try await peers.open(hosting: true, at: any)
+            XCTFail("A host on any port opened without saying where")
+        } catch DirectTransport.Failure.endpoint {}
+        do {
+            _ = try await peers.open(hosting: false) { _ in }
+            XCTFail("A client accepted a listening hook")
+        } catch DirectTransport.Failure.endpoint {}
+    }
+
     func testOpeningIsCancellableAndTimesOutWithoutAPeer() async throws {
         let peers = try DirectLoopbackPeers()
         let pending = Task { try await peers.open(hosting: true) }
@@ -288,6 +440,28 @@ final class DirectTransportTests: XCTestCase {
             XCTFail("Expired attempt opened")
         } catch DirectTransport.Failure.timeout {}
     }
+}
+
+/// A client that starts a handshake and never decides whether to trust the
+/// host, so the host waits for the rest of it.
+private final class StalledClient: Sendable {
+    private let connection: NWConnection
+    private let deciding = OSAllocatedUnfairLock<sec_protocol_verify_complete_t?>(uncheckedState: nil)
+
+    init(to host: NWEndpoint) {
+        let quic = NWProtocolQUIC.Options(alpn: ["daylight-direct/1"])
+        let queue = DispatchQueue(label: "test.daylight.direct.stalled")
+        sec_protocol_options_set_verify_block(quic.securityProtocolOptions, { [deciding] _, _, complete in
+            deciding.withLockUnchecked { $0 = complete }
+        }, queue)
+        connection = NWConnection(to: host, using: NWParameters(quic: quic))
+        connection.start(queue: queue)
+    }
+
+    /// The host has answered and is waiting.
+    var isStalled: Bool { deciding.withLockUnchecked { $0 != nil } }
+
+    func stop() { connection.forceCancel() }
 }
 
 /// An open or accept running in its own task. It keeps how the call ended,

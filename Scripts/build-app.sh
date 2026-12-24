@@ -54,7 +54,7 @@ if [ "$configuration" = release ]; then
 fi
 mv "$executable" "$app/Contents/MacOS/Daylight"
 install -m 644 Packaging/Info.plist "$app/Contents/"
-if [ -n "${DAYLIGHT_PUBLIC_ORIGIN-}${DAYLIGHT_PUBLIC_RENDEZVOUS-}" ]; then
+if [ -n "${DAYLIGHT_PUBLIC_ORIGIN-}" ]; then
   python3 Scripts/account-config.py "$app/Contents/Info.plist"
 fi
 install -m 644 Packaging/Daylight.icns docs/mockups/alpine-dawn.png "$app/Contents/Resources/"

@@ -33,6 +33,21 @@ fn responses_match_the_swift_client_fixtures_byte_for_byte() {
 }
 
 #[test]
+fn every_peer_learns_that_this_is_a_daylight_host() {
+    let info = metadata();
+    let mut host = Host::default();
+    host.start().unwrap();
+    for peer in [None, Some(CLIENT)] {
+        let xml = info.server_info(&host, peer).unwrap();
+        let marker = "<DaylightHostVersion>1</DaylightHostVersion>";
+        assert_eq!(xml.matches(marker).count(), 1);
+        // The marker says what this host is, and nothing about who asked.
+        let paired = format!("<PairStatus>{}</PairStatus>", u8::from(peer.is_some()));
+        assert!(xml.contains(&paired));
+    }
+}
+
+#[test]
 fn hevc_main_is_additive_and_requires_a_stream_endpoint() {
     assert!(matches!(
         metadata().with_hevc(),

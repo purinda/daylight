@@ -83,7 +83,7 @@ final class SessionModel: ObservableObject {
 #if arch(arm64)
     @Published private(set) var sharing: ClientSharing?
     var makeSharing: @MainActor () -> ClientSharing? = { ClientSharing() }
-    /// Absent unless the build has an account directory and a rendezvous endpoint.
+    /// Absent unless the build has an account directory.
     var internet: (any InternetRoute)?
     /// A direct desktop carries input on its own link, encoded as on LAN.
     var makeDirectSurface: @MainActor (@escaping RemoteInputPayloadSender) -> any SessionSurface = {

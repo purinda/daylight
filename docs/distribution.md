@@ -48,17 +48,15 @@ and exchanges it over HTTPS with a locally generated verifier.
 
 ## Coordinator configuration
 
-An account-enabled build needs two public addresses at **build time**.
+An account-enabled build needs one public address at **build time**.
 Set `DAYLIGHT_PUBLIC_ORIGIN` to `https://daylight.nerdstorm.org` without
-a trailing slash. Set `DAYLIGHT_PUBLIC_RENDEZVOUS` to the router's stable
-public IPv4 address followed by `:47990`. The router forwards that UDP port
-to MetalLB. The Cloudflare addresses returned by DNS serve HTTPS only.
-The return URL registered with Apple must be the same origin followed by
+a trailing slash. The app never contains the server's own IP address.
+Internet connections also use Cloudflare's public STUN server, which needs no
+account or setting. The return URL registered with Apple must be the same origin followed by
 `/v1/auth/apple/callback`.
 
-The build writes only the two addresses to the app's Info.plist before
-signing. Omitting both leaves a local build without a public endpoint.
-Changing either requires rebuilding and signing the app. Keep the Apple
+The build writes only this address to the app's Info.plist before signing.
+Omitting it leaves a local build without a public endpoint. Changing it requires rebuilding and signing the app. Keep the Apple
 private key, operator credentials and per-device tokens out of the bundle.
 
 The standalone signing check is `./Scripts/build-app.sh release --distribution`.

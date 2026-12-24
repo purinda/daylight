@@ -86,7 +86,8 @@ final class ControlTests: XCTestCase {
             XCTAssertEqual(error as? SessionError, .unauthorized)
         }
         XCTAssertEqual(try response.appVersion(), "7.1.431.-1")
-        XCTAssertNil(response.fields["DaylightHostVersion"])
+        // It names the product before pairing, and proves nothing.
+        XCTAssertEqual(response.fields["DaylightHostVersion"], "1")
         XCTAssertEqual(response.fields["currentgame"], "0")
         XCTAssertEqual(response.fields["state"], "SUNSHINE_SERVER_FREE")
     }

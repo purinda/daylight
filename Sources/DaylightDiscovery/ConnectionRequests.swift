@@ -101,6 +101,49 @@ extension AccountDiscovery {
         _ = try await retrying { try await self.exchange(request, expecting: 204) }
     }
 
+    /// Answers a request that this device collected for `host`, which it
+    /// publishes. Only the device that sent the request can read the answer.
+    /// The first answer stands: a retry of it succeeds, and another is refused.
+    package func answerConnectionRequest(_ id: UUID, for host: UUID, payload: Data) async throws {
+        guard AccountHost.valid(id: host) else { throw Failure.invalidHost }
+        guard AccountHost.valid(id: id) else { throw Failure.invalidRequest }
+        guard Self.connectionPayloadSizes.contains(payload.count) else { throw Failure.invalidPayload }
+        var request = URLRequest(url: answerURL(to: id, from: host))
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        request.httpBody = try encoder.encode(["answer": payload.base64EncodedString()])
+        _ = try await retrying { try await self.exchange(request, expecting: 204) }
+    }
+
+    /// The host's answer to a request this device sent, collected by long
+    /// polling. Losing the directory, throttling and server errors only delay
+    /// the next poll, so cancel the task to stop waiting. A request that has
+    /// ended, or that the directory does not know, throws.
+    package func connectionAnswer(to id: UUID, from host: UUID) async throws -> Data {
+        guard AccountHost.valid(id: host) else { throw Failure.invalidHost }
+        guard AccountHost.valid(id: id) else { throw Failure.invalidRequest }
+        let url = answerURL(to: id, from: host)
+            .appending(queryItems: [URLQueryItem(name: "wait", value: String(Self.longestWait.components.seconds))])
+        var failures = 0
+        while true {
+            do {
+                return try Self.decodeAnswer(try await exchange(URLRequest(url: url), expecting: 200, over: poller))
+            } catch let refusal as Refusal where refusal.status == 204 {
+                // Nothing yet. The directory holds each poll open, and the
+                // pause spares one that does not.
+                failures = 0
+                try await pause(RetryPolicy.answer.backoff.base)
+            } catch {
+                failures += 1
+                guard let delay = RetryPolicy.answer.delay(after: error, attempt: failures, random: random())
+                else { throw Self.surfaced(error) }
+                try await pause(delay)
+            }
+        }
+    }
+
     /// One poll by the device that publishes `host`. Waits up to `wait` for a
     /// request. Pending requests repeat until a later poll passes this batch's
     /// cursor. Most hosts should iterate `connectionRequests(for:)` instead.
@@ -133,6 +176,10 @@ extension AccountDiscovery {
 
     private func requestsURL(for host: UUID) -> URL {
         endpoint.appending(path: host.uuidString.lowercased()).appending(path: "requests")
+    }
+
+    private func answerURL(to id: UUID, from host: UUID) -> URL {
+        requestsURL(for: host).appending(path: id.uuidString.lowercased()).appending(path: "answer")
     }
 
     private func retrying<T>(_ operation: () async throws -> T) async throws -> T {
@@ -193,6 +240,17 @@ extension AccountDiscovery {
             requests.append(ConnectionRequest(id: id, payload: payload))
         }
         return ConnectionRequestBatch(requests: requests, cursor: cursor)
+    }
+
+    private struct Answer: Decodable { let answer: String }
+
+    static func decodeAnswer(_ data: Data) throws -> Data {
+        guard data.count <= maximumBytes,
+              let answer = try? JSONDecoder().decode(Answer.self, from: data),
+              let payload = Data(base64Encoded: answer.answer),
+              connectionPayloadSizes.contains(payload.count)
+        else { throw Failure.invalidResponse }
+        return payload
     }
 }
 
@@ -287,6 +345,8 @@ struct RetryPolicy: Sendable {
 
     static let interactive = RetryPolicy(attempts: 3, backoff: Backoff(base: .milliseconds(250), cap: .seconds(2)),
                                          longestHint: .seconds(5))
+    /// Polls for an answer, which their caller's deadline bounds.
+    static let answer = RetryPolicy(attempts: .max, backoff: interactive.backoff, longestHint: interactive.longestHint)
 
     func delay(after error: Error, attempt: Int, random: Double) -> Duration? {
         let hint: Duration?

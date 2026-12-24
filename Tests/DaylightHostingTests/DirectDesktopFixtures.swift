@@ -5,9 +5,9 @@ import Network
 import os
 @testable import DaylightHosting
 
-/// Stands in for the rendezvous coordinator. Each meeting hands the host and
+/// Stands in for a meeting over the internet. Each hands the host and
 /// the client the two ends of one fresh authenticated loopback link, over a
-/// lossy path if asked. `Scripts/test-direct.py` runs the real coordinator.
+/// lossy path if asked. `LoopbackInternet` has the real one.
 actor DirectMeetingPoint {
     private struct Meeting {
         let peers: DirectLoopbackPeers
@@ -20,8 +20,8 @@ actor DirectMeetingPoint {
     /// Every path made so far, newest last.
     private(set) var paths = [DirectLossyPath]()
 
-    /// - Parameter wait: how long a client waits for its host, as a
-    ///   rendezvous claim would.
+    /// - Parameter wait: how long a client waits for its host, as its
+    ///   own attempt would.
     init(lossy: Bool = false, wait: Duration = .seconds(5)) {
         self.lossy = lossy
         self.wait = wait
@@ -35,8 +35,8 @@ actor DirectMeetingPoint {
         return try await peers.open(hosting: true, peer: path?.back, timeout: .seconds(5))
     }
 
-    /// Waits for the host to arrive, as the coordinator matches both claims
-    /// before either side dials.
+    /// Waits for the host to arrive, as both reach each other before either
+    /// side dials.
     func client() async throws -> DirectTransport {
         let deadline = ContinuousClock.now + wait
         while pending == nil {
@@ -102,6 +102,9 @@ final class DirectTestRelay: DirectWakeRelay, @unchecked Sendable {
         return id
     }
 
+    /// The two meet in memory, so the host's reply says nothing.
+    func answer(to id: UUID, from host: UUID) async throws -> Data { Data() }
+
     func withdraw(_ id: UUID, from host: UUID) async {
         state.withLock { $0.record.withdrawn.append(id) }
     }
@@ -114,6 +117,8 @@ final class DirectMediaTaps: @unchecked Sendable {
                                                              receivers: [DirectMediaReceiver]()))
     var sender: DirectMediaSender? { state.withLock { $0.senders.last } }
     var receiver: DirectMediaReceiver? { state.withLock { $0.receivers.last } }
+    /// How many desktops the host has sent.
+    var count: Int { state.withLock { $0.senders.count } }
 
     var host: DirectHostMediaFactory {
         { [state] configuration, desktop, transport, sendControl, failed in

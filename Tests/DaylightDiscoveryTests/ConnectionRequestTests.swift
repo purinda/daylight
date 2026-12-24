@@ -271,6 +271,100 @@ final class ConnectionRequestTests: XCTestCase {
         Requesting { [host, payload] in try await directory.requestConnection(to: host, payload: payload) }
     }
 
+    // MARK: Answers
+
+    func testAnswerPutsTheOpaquePayloadBesideTheRequestAndRetriesLikeASend() async throws {
+        let (host, id, payload) = (UUID(), UUID(), Data([0xFB, 0xFF, 0x00]))
+        let route = StubDirectory.route([.status(503), .status(204)], in: self)
+        let pauses = Recorder<Duration>()
+        let directory = try AccountDiscovery.stubbed(route, pauses: pauses)
+        try await directory.answerConnectionRequest(id, for: host, payload: payload)
+        XCTAssertEqual(route.requests.map(\.method), ["PUT", "PUT"])
+        let sent = try XCTUnwrap(route.requests.last)
+        XCTAssertEqual(sent.url.path, "/v1/hosts/\(host.uuidString.lowercased())/requests/" +
+                       "\(id.uuidString.lowercased())/answer")
+        XCTAssertNil(sent.url.query)
+        XCTAssertEqual(sent.headers["Content-Type"], "application/json")
+        XCTAssertEqual(String(decoding: sent.body, as: UTF8.self), #"{"answer":"+/8A"}"#)
+        XCTAssertEqual(pauses.values.count, 1)
+
+        // The first answer stands, and an ended request takes none.
+        for status in [404, 409] {
+            let route = StubDirectory.route([.status(status)], in: self)
+            try await expect(.httpStatus(status)) {
+                try await AccountDiscovery.stubbed(route).answerConnectionRequest(id, for: host, payload: payload)
+            }
+            XCTAssertEqual(route.requests.count, 1)
+        }
+    }
+
+    func testWaitingForAnAnswerOutlastsEmptyPollsAndABrokenDirectory() async throws {
+        let (host, id) = (UUID(), UUID())
+        let route = StubDirectory.route([
+            .status(204), .failure(.networkConnectionLost), .status(502), .status(429, headers: ["Retry-After": "2"]),
+            .status(204), .json(200, ["answer": "+/8A"])
+        ], in: self)
+        let pauses = Recorder<Duration>()
+        let answer = try await AccountDiscovery.stubbed(route, pauses: pauses).connectionAnswer(to: id, from: host)
+        XCTAssertEqual(answer, Data([0xFB, 0xFF, 0x00]))
+        XCTAssertEqual(route.requests.count, 6)
+        for sent in route.requests {
+            XCTAssertEqual(sent.method, "GET")
+            XCTAssertEqual(sent.url.path, "/v1/hosts/\(host.uuidString.lowercased())/requests/" +
+                           "\(id.uuidString.lowercased())/answer")
+            XCTAssertEqual(sent.query, ["wait": "25"])
+            XCTAssertTrue(sent.body.isEmpty)
+        }
+        XCTAssertEqual(pauses.values, [.milliseconds(250), .milliseconds(250), .milliseconds(500), .seconds(2),
+                                       .milliseconds(250)])
+    }
+
+    func testAnEndedRequestABadAnswerOrARejectedCredentialStopsTheWait() async throws {
+        let (host, id) = (UUID(), UUID())
+        let long = Data(count: 513).base64EncodedString()
+        for (reply, failure) in [
+            (StubDirectory.Reply.status(404), AccountDiscovery.Failure.httpStatus(404)), (.status(401), .httpStatus(401)),
+            (.status(409), .httpStatus(409)), (.json(200, ["answer": ""]), .invalidResponse),
+            (.json(200, ["answer": "not base64"]), .invalidResponse), (.json(200, ["answer": long]), .invalidResponse),
+            (.json(200, ["request": "+/8A"]), .invalidResponse)
+        ] {
+            let route = StubDirectory.route([reply], in: self)
+            try await expect(failure) {
+                _ = try await AccountDiscovery.stubbed(route).connectionAnswer(to: id, from: host)
+            }
+            XCTAssertEqual(route.requests.count, 1)
+        }
+    }
+
+    func testCancellingEndsTheWaitForAnAnswerAtOnce() async throws {
+        let route = StubDirectory.route([], in: self)
+        let directory = try AccountDiscovery.stubbed(route)
+        let waiting = Task { try await directory.connectionAnswer(to: UUID(), from: UUID()) }
+        try await waitUntil { route.requests.count == 1 }
+        waiting.cancel()
+        do {
+            _ = try await waiting.value
+            XCTFail("A cancelled wait returned an answer")
+        } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+        XCTAssertEqual(route.requests.count, 1)
+    }
+
+    func testAnswersRejectPayloadsAndIdentifiersBeforeSendingAnything() async throws {
+        let route = StubDirectory.route([], in: self)
+        let directory = try AccountDiscovery.stubbed(route)
+        let zero = try XCTUnwrap(UUID(uuidString: "00000000-0000-0000-0000-000000000000"))
+        for size in [0, 513] {
+            try await expect(.invalidPayload) {
+                try await directory.answerConnectionRequest(UUID(), for: UUID(), payload: Data(count: size))
+            }
+        }
+        try await expect(.invalidHost) { try await directory.answerConnectionRequest(UUID(), for: zero, payload: Data([1])) }
+        try await expect(.invalidRequest) { try await directory.answerConnectionRequest(zero, for: UUID(), payload: Data([1])) }
+        try await expect(.invalidHost) { _ = try await directory.connectionAnswer(to: UUID(), from: zero) }
+        try await expect(.invalidRequest) { _ = try await directory.connectionAnswer(to: zero, from: UUID()) }
+        XCTAssertTrue(route.requests.isEmpty)
+    }
+
     func testPollSendsWaitAndCursorOverTheLongPollSession() async throws {
         let cursor = try XCTUnwrap(ConnectionRequestCursor("00000000000000a1000000000000002a"))
         let next = "00000000000000a1000000000000002b"

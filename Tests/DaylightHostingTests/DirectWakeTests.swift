@@ -66,6 +66,28 @@ final class DirectWakeTests: XCTestCase {
         XCTAssertThrowsError(try DirectWakeRequest.make(by: pair.host, for: hostID, at: now))
     }
 
+    func testAnAnswerNamesItsRequestAndPortUnderTheHostsSignatureAlone() throws {
+        let pair = try Pair()
+        let request = try DirectWakeRequest(wire: DirectWakeRequest.make(by: pair.client, for: hostID, at: now))
+        let answer = try LocalWakeAnswer.make(to: request, port: 0xc0de, by: pair.host)
+        // Smaller than the request, so nobody can use the host to flood another address.
+        XCTAssertEqual(answer.count, 324)
+        XCTAssertLessThan(answer.count, DirectWakeRequest.size)
+        XCTAssertEqual(answer.prefix(4), Data("DLA1".utf8))
+        let body = Data(answer[4..<68]), signature = Data(answer[68...])
+        XCTAssertEqual(body, withUnsafeBytes(of: hostID.uuid) { Data($0) } + request.nonce
+                       + Data([0xc0, 0xde]) + Data(count: 30))
+        XCTAssertNoThrow(try pair.client.verify(body, signature: signature, for: .answer))
+        for purpose in [DirectPeerIdentity.Purpose.invitation, .acceptance, .wake] {
+            XCTAssertThrowsError(try pair.client.verify(body, signature: signature, for: purpose))
+        }
+        XCTAssertThrowsError(try Pair().client.verify(body, signature: signature, for: .answer))
+        // Only the host of the request's own pair can answer it, with a real port.
+        XCTAssertThrowsError(try LocalWakeAnswer.make(to: request, port: 0xc0de, by: pair.client))
+        XCTAssertThrowsError(try LocalWakeAnswer.make(to: request, port: 0xc0de, by: Pair().host))
+        XCTAssertThrowsError(try LocalWakeAnswer.make(to: request, port: .any, by: pair.host))
+    }
+
     func testMalformedRequestsAreRejectedBeforeAnySignatureCheck() throws {
         let wire = try DirectWakeRequest.make(by: Pair().client, for: hostID, at: now)
         for bad in [wire.dropLast(), wire + Data([0]), Data("DLW2".utf8) + wire.dropFirst(4)] {
@@ -129,6 +151,36 @@ final class DirectWakeTests: XCTestCase {
         XCTAssertThrowsError(try replay.admit(request, now: edge)) {
             XCTAssertEqual($0 as? DirectWakeRequest.Failure, .replayed)
         }
+    }
+
+    func testTheChecksNeedingNoKeyRefuseOtherHostsAndStaleRequests() throws {
+        let request = try DirectWakeRequest(wire: DirectWakeRequest.make(by: Pair().client, for: hostID, at: now))
+        XCTAssertNoThrow(try request.precheck(host: hostID,
+                                              now: request.issued.addingTimeInterval(DirectWakeRequest.window)))
+        XCTAssertThrowsError(try request.precheck(host: UUID(), now: request.issued)) {
+            XCTAssertEqual($0 as? DirectWakeRequest.Failure, .otherHost)
+        }
+        for skew in [-61.0, 61.0] {
+            XCTAssertThrowsError(try request.precheck(host: hostID, now: request.issued.addingTimeInterval(skew))) {
+                XCTAssertEqual($0 as? DirectWakeRequest.Failure, .expired)
+            }
+        }
+    }
+
+    func testTheReplayCacheAnswersFromThePairAndNonceWithoutAdmitting() throws {
+        let template = try DirectWakeRequest.make(by: Pair().client, for: hostID, at: now)
+        let request = try variant(template, nonce: 1)
+        var replay = DirectWakeReplay()
+        XCTAssertFalse(replay.contains(request, now: request.issued))
+        try replay.admit(request, now: request.issued)
+        XCTAssertTrue(replay.contains(request, now: request.issued.addingTimeInterval(DirectWakeRequest.window)))
+        // The same nonce from another pair, or another nonce, is not a replay.
+        XCTAssertFalse(replay.contains(try variant(template, nonce: 1, pair: 1), now: request.issued))
+        XCTAssertFalse(replay.contains(try variant(template, nonce: 2), now: request.issued))
+        // Forgotten once verification could no longer accept the request.
+        XCTAssertFalse(replay.contains(request, now: request.issued.addingTimeInterval(DirectWakeRequest.window + 1)))
+        // Asking admitted nothing.
+        XCTAssertNoThrow(try replay.admit(try variant(template, nonce: 2), now: request.issued))
     }
 
     /// The cache reads only the pair ID, nonce and time, so vary them in place.

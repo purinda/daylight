@@ -31,14 +31,14 @@ final class DirectInternetAccessTests: LoopbackTestCase {
     }
 
     /// `run` as a host whose local network admits only `allowed` runs it:
-    /// each rendezvous it issues carries that restricted LAN binding.
+    /// each lease it issues carries that restricted LAN binding.
     private func restricting(_ run: HostRun, to allowed: HostSource) -> HostRun {
         HostRun(id: run.id, address: run.address, port: run.port, securePort: run.securePort,
-                streamPort: run.streamPort, directPeer: { peer in
+                streamPort: run.streamPort, wakePort: run.wakePort, directPeer: { peer in
                     let (lease, lan) = try run.directPeer(peer)
                     return (lease, HostRoute.Binding(index: lan.index, local: lan.local, mask: lan.mask,
                                                      allowed: allowed))
-                }, acceptWake: run.acceptWake, approve: run.approve, pendingPairing: run.pendingPairing,
+                }, acceptWake: run.acceptWake, acceptInvitation: run.acceptInvitation, approve: run.approve, pendingPairing: run.pendingPairing,
                 pairWithAccess: run.pairWithAccess, updateAccess: run.updateAccess,
                 pairedCertificates: run.pairedCertificates, authorize: run.authorize, revoke: run.revoke,
                 serveDirect: run.serveDirect, sharing: run.sharing, activity: run.activity,
@@ -50,29 +50,15 @@ final class DirectInternetAccessTests: LoopbackTestCase {
         defer { hosting.host.stop() }
         let (client, peer) = try await pairDirectClient(hosting.run)
         let run = restricting(hosting.run, to: lanDevice)
-        // The LAN binding the restricted host hands each rendezvous.
+        // The LAN binding the restricted host hands each meeting.
         let (unused, lan) = try run.directPeer(peer)
         unused.revoke()
-        let coordinator = try LoopbackRendezvous()
-        let accepting = Task { [endpoint = coordinator.endpoint] in
-            try await DirectSession.accept(on: run, peer: peer, coordinator: endpoint, timeout: .seconds(9))
-        }
-        let connecting = Task { [endpoint = coordinator.endpoint] in
-            try await DirectSession.connect(to: run.id, using: client, coordinator: endpoint, timeout: .seconds(9))
-        }
+        let internet = try LoopbackInternet()
+        let (hostSide, clientSide) = try await meetOverInternet(run, client, stun: internet.stun)
         defer {
-            accepting.cancel()
-            connecting.cancel()
+            hostSide.stop()
+            clientSide.stop()
         }
-        let hostSide: DirectSession
-        do {
-            hostSide = try await accepting.value
-        } catch {
-            return XCTFail("The host refused its paired device over the internet: \(error)")
-        }
-        defer { hostSide.stop() }
-        let clientSide = try await connecting.value
-        defer { clientSide.stop() }
         // The host's local network would refuse this device at its address.
         let remote = try XCTUnwrap(hostSide.connection.currentPath?.remoteEndpoint)
         XCTAssertNotNil(HostRoute.loopback.binding.source(of: remote))
@@ -101,25 +87,33 @@ final class DirectInternetAccessTests: LoopbackTestCase {
         let blockedLease = try await blockedClient.beginDirectConnection(to: run.id)
         let forgottenLease = try await forgottenClient.beginDirectConnection(to: run.id)
         try run.revoke(forgotten)
-        let coordinator = try LoopbackRendezvous()
+        let internet = try LoopbackInternet()
+        func invitation(_ lease: DirectPeerLease) throws -> DirectInvitation {
+            try DirectInvitation(wire: .invitation(by: lease.identity, to: run.id))
+        }
 
         for (lease, peer) in [(blockedLease, blocked), (forgottenLease, forgotten)] {
-            // A signed request goes unanswered, and no rendezvous starts.
-            XCTAssertThrowsError(try run.acceptWake(DirectWakeRequest.make(by: lease.identity, for: run.id))) {
+            // A signed invitation goes unanswered, and no meeting starts.
+            let invitation = try invitation(lease)
+            XCTAssertThrowsError(try run.acceptInvitation(invitation.wire)) {
                 XCTAssertEqual($0 as? DirectWakeRequest.Failure, .unknownPeer)
             }
             XCTAssertThrowsError(try run.directPeer(peer))
             do {
-                let link = try await DirectSession.accept(on: run, peer: peer, coordinator: coordinator.endpoint,
-                                                          timeout: .seconds(2))
+                let link = try await DirectSession.accept(invitation, on: run, peer: peer, stun: internet.stun,
+                                                          timeout: .seconds(2)) { _ in
+                    XCTFail("The host answered a device without connection access")
+                }
                 link.stop()
                 XCTFail("A device without connection access met the host")
             } catch {}
         }
 
+        XCTAssertEqual(internet.devices, 0, "The host asked for its address on behalf of a refused device")
+
         // Allowing connections again lets the device meet the host.
         try await saveAccess(.all, for: blocked, on: run)
-        XCTAssertEqual(try run.acceptWake(DirectWakeRequest.make(by: blockedLease.identity, for: run.id)), blocked)
+        XCTAssertEqual(try run.acceptInvitation(invitation(blockedLease).wire).peer, blocked)
         XCTAssertNoThrow(try run.directPeer(blocked))
         XCTAssertTrue(hosting.media.media.isEmpty)
     }

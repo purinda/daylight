@@ -6,7 +6,7 @@ import os
 @testable import DaylightHosting
 @testable import DaylightPairing
 
-/// Stands in for the account directory and the rendezvous coordinator. Each
+/// Stands in for the account directory and the internet. Each
 /// answer the host starts collects requests from an inbox of its own, which
 /// records how collection ended. Devices meet the host in memory.
 final class InternetStandIn: DirectWakeRelay, Sendable {
@@ -15,7 +15,7 @@ final class InternetStandIn: DirectWakeRelay, Sendable {
     /// One answer the host started, for one run.
     struct Answer: Sendable {
         let run: UUID
-        let coordinator: DirectEndpoint
+        let stun: StunServer
         fileprivate let inbox: AsyncStream<ConnectionRequest>.Continuation
         fileprivate let ending: OSAllocatedUnfairLock<Ending?>
 
@@ -30,15 +30,15 @@ final class InternetStandIn: DirectWakeRelay, Sendable {
     var answers: [Answer] { started.withLock { $0 } }
 
     @MainActor var source: HostInternetSource {
-        HostInternetSource(answer: { [started, meeting] run, _, coordinator in
+        HostInternetSource(answer: { [started, meeting] run, _, stun in
             let (requests, inbox) = AsyncStream.makeStream(of: ConnectionRequest.self)
             let ending = OSAllocatedUnfairLock<Ending?>(initialState: nil)
             inbox.onTermination = { reason in ending.withLock { $0 = reason } }
             started.withLock {
-                $0.append(Answer(run: run.id, coordinator: coordinator, inbox: inbox, ending: ending))
+                $0.append(Answer(run: run.id, stun: stun, inbox: inbox, ending: ending))
             }
-            return DirectWakeService(run: run, requests: requests) { run, peer in
-                let (lease, _) = try run.directPeer(peer)
+            return DirectWakeService(run: run, requests: requests) { run, caller in
+                let (lease, _) = try run.directPeer(caller.peer)
                 do {
                     return try await DirectSession.attach(lease, meeting.host())
                 } catch {
@@ -51,10 +51,10 @@ final class InternetStandIn: DirectWakeRelay, Sendable {
 
     /// Opens desktops as a paired device away from the host's network does.
     func connector(_ client: SunshineSessionClient, media: @escaping DirectClientMediaFactory) -> DirectConnector {
-        DirectConnector(relay: self, media: media) { [meeting] host, wake in
+        DirectConnector(relay: self, media: media) { [meeting] host, exchange in
             let lease = try await client.beginDirectConnection(to: host)
             do {
-                try await wake(lease.identity)
+                _ = try await exchange(.invitation(by: lease.identity, to: host))
                 return try await DirectSession.attach(lease, meeting.client())
             } catch {
                 lease.revoke()
@@ -73,7 +73,18 @@ final class InternetStandIn: DirectWakeRelay, Sendable {
         return id
     }
 
+    /// The two meet in memory, so the host's reply says nothing.
+    func answer(to id: UUID, from host: UUID) async throws -> Data { Data() }
+
     func withdraw(_ id: UUID, from host: UUID) async {}
+}
+
+extension Data {
+    /// A signed invitation from an address where nothing listens.
+    static func invitation(by identity: DirectPeerIdentity, to host: UUID, at now: Date = Date()) throws -> Data {
+        try DirectInvitation(by: identity, to: host, at: DirectEndpoint(.loopback, 40_000),
+                             fingerprint: Data((0..<32).map { _ in UInt8.random(in: .min ... .max) }), now: now).wire
+    }
 }
 
 @MainActor
@@ -142,10 +153,10 @@ final class InternetHostingTests: LoopbackTestCase {
         let model = await fixture.makeModel(internet: standIn.source)
         defer { model.stop() }
         let account = try directory()
-        let coordinator = try DirectEndpoint(.loopback, 47_995)
+        let stun = try StunServer.loopback()
 
         // Configuring the account before hosting answers nothing yet.
-        model.configureDirectory(account, coordinator: coordinator)
+        model.configureDirectory(account, stun: stun)
         XCTAssertTrue(model.internetConnections)
         XCTAssertTrue(standIn.answers.isEmpty)
         model.start()
@@ -153,37 +164,37 @@ final class InternetHostingTests: LoopbackTestCase {
         let first = try XCTUnwrap(standIn.answers.first)
         XCTAssertEqual(standIn.answers.count, 1)
         XCTAssertEqual(first.run, model.run?.id)
-        XCTAssertEqual(first.coordinator, coordinator)
+        XCTAssertEqual(first.stun, stun)
         XCTAssertTrue(first.collecting)
 
         // The same configuration again changes nothing.
-        model.configureDirectory(account, coordinator: coordinator)
+        model.configureDirectory(account, stun: stun)
         XCTAssertEqual(standIn.answers.count, 1)
         XCTAssertTrue(first.collecting)
 
-        // A new coordinator, or new credentials, replace the answer at once.
-        let moved = try DirectEndpoint(.loopback, 47_996)
-        model.configureDirectory(account, coordinator: moved)
-        try await until(.seconds(1), "The previous coordinator's answer kept collecting") { first.cancelled }
+        // A new STUN server, or new credentials, replace the answer at once.
+        let moved = try StunServer.loopback(47_996)
+        model.configureDirectory(account, stun: moved)
+        try await until(.seconds(1), "The previous server's answer kept collecting") { first.cancelled }
         let second = try XCTUnwrap(standIn.answers.last)
-        XCTAssertEqual(second.coordinator, moved)
-        model.configureDirectory(try directory("1"), coordinator: moved)
+        XCTAssertEqual(second.stun, moved)
+        model.configureDirectory(try directory("1"), stun: moved)
         try await until(.seconds(1), "The previous credentials' answer kept collecting") { second.cancelled }
         XCTAssertEqual(standIn.answers.count, 3)
 
-        // A directory without a coordinator lists this Mac and answers nothing.
+        // A directory without a STUN server lists this Mac and answers nothing.
         model.configureDirectory(account)
         XCTAssertFalse(model.internetConnections)
         let third = standIn.answers[2]
         try await until(.seconds(1), "Signing out of internet connections kept collecting") { third.cancelled }
         XCTAssertEqual(standIn.answers.count, 3)
         XCTAssertTrue(model.hosting, "Hosting on the local network continues")
-        model.configureDirectory(nil, coordinator: coordinator)
+        model.configureDirectory(nil, stun: stun)
         XCTAssertFalse(model.internetConnections)
         XCTAssertEqual(standIn.answers.count, 3)
 
         // Stop Hosting ends the answer. Starting again answers the new run only.
-        model.configureDirectory(account, coordinator: coordinator)
+        model.configureDirectory(account, stun: stun)
         let fourth = try XCTUnwrap(standIn.answers.last)
         XCTAssertEqual(standIn.answers.count, 4)
         model.stop()
@@ -200,7 +211,7 @@ final class InternetHostingTests: LoopbackTestCase {
         let fixture = try HostPanelFixture()
         let model = await fixture.makeModel(internet: standIn.source)
         defer { model.stop() }
-        try model.configureDirectory(directory(), coordinator: DirectEndpoint(.loopback, 47_995))
+        try model.configureDirectory(directory(), stun: .loopback())
         model.start()
         try await fixture.wait { model.hosting }
         let asleep = try XCTUnwrap(standIn.answers.last)
@@ -236,7 +247,7 @@ final class InternetHostingTests: LoopbackTestCase {
         }]
         let model = await fixture.makeModel(internet: standIn.source)
         defer { model.stop() }
-        try model.configureDirectory(directory(), coordinator: DirectEndpoint(.loopback, 47_995))
+        try model.configureDirectory(directory(), stun: .loopback())
         XCTAssertEqual(model.peer, "192.168.1.42")
         model.start()
         try await fixture.wait { model.hosting }
@@ -289,7 +300,7 @@ final class InternetHostingTests: LoopbackTestCase {
         XCTAssertEqual(model.allowedAddressTitle, "Allowed Device IP")
         XCTAssertEqual(model.setupHint, local)
 
-        try model.configureDirectory(directory(), coordinator: DirectEndpoint(.loopback, 47_995))
+        try model.configureDirectory(directory(), stun: .loopback())
         let internet = "Allowed devices on your account can connect over the internet from any IP address."
         XCTAssertEqual(model.allowedAddressTitle, "Allowed Local IP")
         XCTAssertEqual(model.setupHint, "Only 192.168.1.42 can pair or connect locally. " + internet)

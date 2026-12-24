@@ -494,6 +494,11 @@ final class DirectClientSessionTests: LoopbackTestCase {
         try await wait { hosting.media.media.first?.calls.started == 1 }
         // The same assertions the LAN input path passes, through the client's encoder.
         try await hosting.input.exercise { event in event.gameStreamPayload.map { session.send(input: $0) } ?? true }
+
+        // The most text one input message carries.
+        let typed = String(repeating: "é", count: 124)
+        XCTAssertTrue(session.send(input: Data([0, 0, 0, 252, 0x17, 0, 0, 0]) + Data(typed.utf8)))
+        try await wait { hosting.input.text == typed }
     }
 
     func testDirectDesktopSharesClipboardAndFilesOnItsOwnConnection() async throws {
@@ -575,17 +580,20 @@ final class DirectClientSessionTests: LoopbackTestCase {
         let (requests, deliver) = AsyncStream<ConnectionRequest>.makeStream()
         let devices = OSAllocatedUnfairLock(initialState: [DirectTransport]())
         let connected = OSAllocatedUnfairLock(initialState: [Data]())
-        let service = DirectWakeService(run: hosting.run, requests: requests) { run, peer in
-            connected.withLock { $0.append(peer) }
-            let (lease, _) = try run.directPeer(peer)
+        let service = DirectWakeService(run: hosting.run, requests: requests) { run, caller in
+            connected.withLock { $0.append(caller.peer) }
+            let (lease, _) = try run.directPeer(caller.peer)
             let (host, device) = try await DirectLoopbackPeers().connect()
             devices.withLock { $0.append(device) }
             return try DirectSession.attach(lease, host)
         }
         defer { service.stop() }
         let lease = try await client.beginDirectConnection(to: hosting.run.id)
-        let wake = try DirectWakeRequest.make(by: lease.identity, for: hosting.run.id)
+        let wake = try Data.invitation(by: lease.identity, to: hosting.run.id)
         deliver.yield(ConnectionRequest(id: UUID(), payload: Data(repeating: 1, count: 64)))
+        // A request for the host's own network means nothing here.
+        deliver.yield(ConnectionRequest(id: UUID(), payload: try DirectWakeRequest.make(by: lease.identity,
+                                                                                         for: hosting.run.id)))
         deliver.yield(ConnectionRequest(id: UUID(), payload: wake))
         deliver.yield(ConnectionRequest(id: UUID(), payload: wake))
         try await wait { devices.withLock { $0.count } == 1 }
@@ -597,10 +605,9 @@ final class DirectClientSessionTests: LoopbackTestCase {
                                                            media: FakeClientMediaFactory().factory)
         XCTAssertEqual(session.reply.media.height, 2160)
         try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(connected.withLock { $0 }.count, 1, "A replayed request started another rendezvous")
+        XCTAssertEqual(connected.withLock { $0 }.count, 1, "A replayed request started another meeting")
         service.stop()
-        deliver.yield(ConnectionRequest(id: UUID(), payload: try DirectWakeRequest.make(by: lease.identity,
-                                                                                         for: hosting.run.id)))
+        deliver.yield(ConnectionRequest(id: UUID(), payload: try .invitation(by: lease.identity, to: hosting.run.id)))
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(connected.withLock { $0 }.count, 1)
         session.stop()

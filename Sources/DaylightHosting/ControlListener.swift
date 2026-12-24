@@ -25,6 +25,16 @@ final class ControlListener: @unchecked Sendable {
     }
 
     private enum Failure: Error { case identity, oversized }
+    /// TLS 1.3, and the TLS 1.2 suites in which the pairing key only signs.
+    /// Left out is RSA key transport, on by default, in which that key would
+    /// decrypt what any stranger sends. The key's signatures also open
+    /// direct connections, so no port may offer a way to forge them.
+    private static let suites: [tls_ciphersuite_t] = [
+        .AES_128_GCM_SHA256, .AES_256_GCM_SHA384, .CHACHA20_POLY1305_SHA256,
+        .ECDHE_RSA_WITH_AES_128_GCM_SHA256, .ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+        .ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+        .ECDHE_RSA_WITH_AES_128_CBC_SHA, .ECDHE_RSA_WITH_AES_256_CBC_SHA
+    ]
     private let listener: HostRequestListener
 
     init(queue: DispatchQueue, network: HostNetwork = .init(), identity: SecIdentity?, verify: @escaping (Data) -> Bool,
@@ -39,6 +49,7 @@ final class ControlListener: @unchecked Sendable {
             let security = options.securityProtocolOptions
             sec_protocol_options_set_local_identity(security, local)
             sec_protocol_options_set_min_tls_protocol_version(security, .TLSv12)
+            Self.suites.forEach { sec_protocol_options_append_tls_ciphersuite(security, $0) }
             sec_protocol_options_set_tls_resumption_enabled(security, false)
             sec_protocol_options_set_tls_tickets_enabled(security, false)
             sec_protocol_options_set_peer_authentication_required(security, true)

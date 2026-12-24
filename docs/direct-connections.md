@@ -2,7 +2,7 @@
 
 Account-enabled builds let you find your own Macs with Sign in with Apple.
 Two paired Apple silicon Macs can open a direct desktop. After a signed
-wake request, the host checks the device's saved access. The Macs carry
+invitation, the host checks the device's saved access. The Macs carry
 video, audio, input, clipboard and files on one authenticated QUIC
 connection. So far this has run only between two endpoints on one Mac.
 **Connect always tries the local network first.** When a saved Mac is
@@ -12,7 +12,7 @@ permissions and pairing keys are unchanged.
 
 ## How a client device reaches a Mac
 
-![Network diagram of a client device and a Mac on different networks. Each sends out through its own router to the Daylight coordinator, which passes on a request to connect and swaps their addresses. The two then open one encrypted link straight between them.](assets/direct-connection.svg)
+![Network diagram of a client device and a Mac on different networks. Each sends out through its own router. A public STUN server tells each its own public address, and the Daylight coordinator passes a signed request and the reply between them over HTTPS. The two then open one encrypted link straight between them.](assets/direct-connection.svg)
 
 A client device is whatever you connect from: a Mac, an iPad or an iPhone.
 Only a Mac can use this route today. iPad and iPhone are to follow.
@@ -26,7 +26,20 @@ only between two endpoints on one Mac, not across real routers.
 | Part | What it has to allow |
 | --- | --- |
 | The client's network and the Mac's | Outgoing HTTPS and outgoing UDP. |
-| The coordinator | Incoming HTTPS and incoming UDP on port 47990. Whoever runs it sets this up once, for everyone. |
+| The coordinator | Incoming HTTPS, on its own domain name. Whoever runs it sets this up once, for everyone. |
+| The STUN server | Nothing to set up. Daylight uses Cloudflare's public one, `stun.cloudflare.com`, which is free and needs no account. |
+
+A router gives each device a temporary public address and port, which the
+device can't see for itself. [STUN](https://www.rfc-editor.org/rfc/rfc8489) is
+the standard way to ask. Each side sends one small UDP packet and the answer
+says where it came from. It has to be UDP, from the same socket the link will
+use, because the router gives every socket a port of its own. The two signed
+messages that swap the addresses go over HTTPS.
+
+Cloudflare's STUN server sees the two public addresses and nothing about the
+account, the pairing or the other side. The coordinator passes the addresses
+on, so it can see them too, but it can't change them unnoticed because each
+side signs its own.
 
 The Mac is still the end that accepts the link and decides what the client
 device may do. It accepts only through the opening made for that one attempt,
@@ -42,8 +55,8 @@ destination. The current path is IPv4 only. See the
 
 **Add Computer** sits below your saved computers. **Sign in with Apple**
 appears at the bottom of the sidebar on an Apple silicon build with
-[both coordinator addresses configured](distribution.md#coordinator-configuration).
-These addresses are part of the signed app. A runtime environment variable
+[the coordinator's address configured](distribution.md#coordinator-configuration).
+This address is part of the signed app. A runtime environment variable
 cannot redirect an account-enabled app to another sign-in service.
 
 1. Sign in on each Mac with the same Apple Account. Daylight opens Apple's
@@ -84,7 +97,7 @@ Daylight's embedded host still runs only while the app is open.
 | Start Hosting enables the selected local interface and optional Bonjour advertising. | After a successful start, Daylight also publishes this Mac’s name and host UUID to its account. This works independently of Bonjour. |
 | Saved computers stay in the sidebar. Add Computer can discover local hosts. | The same list marks saved Macs **Online** by UUID and shows additional online Macs under **On your account**. A host’s name from the directory never replaces the saved name or address. |
 | First pairing uses the existing PIN flow. | **Pair on Local Network…** opens Add Computer. Select the intended local Mac, add it and pair by PIN. An account listing grants no permissions. |
-| The local address does not answer. | With a rendezvous endpoint configured, a paired Daylight Mac online on this account can offer **Try Over the Internet**. **Cancel** leaves the saved address and pairing unchanged. |
+| The local address does not answer. | A paired Daylight Mac online on this account can offer **Try Over the Internet**. **Cancel** leaves the saved address and pairing unchanged. |
 | The account directory is unavailable. | Online status clears and **Retry** refreshes the list. Adding, pairing and connecting over the LAN continue to work. |
 
 Each device uses a different temporary token. The server resolves that
@@ -93,6 +106,53 @@ Publishing runs about every ten seconds. Stop Hosting asks the directory to
 remove the listing. A failed withdrawal, crash or abrupt quit leaves at most
 a 30-second lease from the last update. Clients refresh while the picker is
 visible, so an expired entry can remain on screen until their next refresh.
+
+## Connect on the same network
+
+While hosting, a Mac also answers paired devices on its own network with no
+account, directory or coordinator. The Mac client doesn't use this yet. Its
+local connections still use GameStream.
+
+1. The device signs a wake request with its pairing key, in a context used
+   only for waking. The request names the host and carries a timestamp and a
+   random nonce. The device sends it straight to UDP port 47989 on the
+   host's address. That is the number of the GameStream HTTP port,
+   so a device that knows only the address or the existing Bonjour service
+   needs nothing else. There is no separate Bonjour service.
+2. The host reads requests only on the interface and address chosen for
+   hosting, and applies **Allowed Local IP** first. It then makes the same
+   checks as for an [invitation](#direct-connection-lifecycle), and drops
+   anything that fails without a reply. It accepts each request once.
+3. The host listens on a new UDP port for that device alone, for six
+   seconds. It answers with that port, signed with its pairing key in a
+   context used only for answers.
+   `LocalWakeAnswer` documents the format. The answer is shorter than the
+   request, so a forged source address can't turn the host on someone else.
+4. A device that hears nothing sends the same bytes again from the same
+   port, and gets the same answer while the host still listens.
+5. The device opens the QUIC link from the address it asked from, on any
+   port. iOS doesn't always let an app choose the port, and no router
+   between them depends on it. Both ends present their pairing certificates
+   and pin each other's, in place of the one-off certificates and signed
+   messages of the internet route. Session keys are new for every link.
+6. Anyone at that address can reach the new port, but only the device's
+   certificate opens the link. A connection that fails is dropped, and the
+   host waits on for the device. It has at most eight unproven at once, and
+   a new one replaces the oldest, so connections held open can't keep the
+   device out.
+
+From there it is the same link as one opened over the internet, from step 6
+of the [lifecycle below](#direct-connection-lifecycle), with the same saved
+access and one-controller rule. The host shows the device's local address.
+GameStream can't resume or cancel a desktop that is on a direct link.
+
+Requests are signed but not encrypted. Someone on the same network can see
+which pairing asks and when, though not its name, and someone in the path
+can block an attempt. Neither can connect or read the session. Networks that
+keep devices apart, such as many guest networks, block local connections.
+
+If another program has UDP port 47989, hosting doesn't start and reports
+the port as in use.
 
 ## Retry a connection
 
@@ -132,8 +192,9 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 
 The runner builds the two projects, creates synthetic device credentials
 in a temporary private directory and starts the coordinator on ephemeral
-loopback ports with the dashboard disabled. It runs the optional Swift tests
-and stops the service. Override `DAYLIGHT_COORDINATOR_DIR` if the sibling
+loopback ports with the dashboard disabled. `Scripts/loopback-stun.py` stands
+in for the public STUN server, so no test leaves this Mac. The runner runs the
+optional Swift tests and stops both servers. Override `DAYLIGHT_COORDINATOR_DIR` if the sibling
 project is elsewhere. With `--apple` the runner generates a throwaway test
 key with OpenSSL and starts the real coordinator in Apple mode. The Mac
 checks the authorization URL, posts a simulated cancellation and verifies
@@ -155,59 +216,58 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
   IFS= read -rs DAYLIGHT_DEVICE_TOKEN
   printf '\\n'
   export DAYLIGHT_DEVICE_TOKEN DAYLIGHT_DISCOVERY_URL=http://127.0.0.1:47992
-  # For internet retry, set this on both Macs to the same reachable UDP
-  # endpoint. The example works only for tests on one Mac.
-  export DAYLIGHT_RENDEZVOUS=127.0.0.1:47990
+  # For internet retry, both Macs need a STUN server.
+  export DAYLIGHT_STUN=stun.cloudflare.com:3478
   .build/daylight-host-app/debug/Daylight.app/Contents/MacOS/Daylight
 )
 ```
 
 Start Hosting on one Mac and check the other Mac’s sidebar. Stop Hosting and
-check that the indicator disappears. For a test across networks, use the
-coordinator's public IPv4 address and UDP port instead of the loopback
-example. The UDP listener must be reachable from both Macs. An SSH tunnel
-for the directory does not forward UDP. Start hosting again, pair on the
-LAN, then move the client off that LAN, check the saved Mac is online
+check that the indicator disappears. For a test on one Mac, run
+`./Scripts/loopback-stun.py` and set `DAYLIGHT_STUN=127.0.0.1:3478` instead.
+A build that uses a loopback server connects only over loopback. Start hosting
+again, pair on the LAN, then move the client off that LAN, check the saved Mac is online
 and choose **Connect**. Verify that **Cancel** returns to the picker. Repeat
 and choose **Try Over the Internet**. The host should show the direct
 connection, and ending it should leave hosting available.
 
-Omitting `DAYLIGHT_RENDEZVOUS` keeps account discovery only. Omitting the
+Omitting `DAYLIGHT_STUN` keeps account discovery only. Omitting the
 directory credentials returns to local-only mode. This test path is available
-only in debug builds with no signed account endpoints. It accepts HTTPS origins or HTTP
+only in debug builds with no signed account address. It accepts HTTPS origins or HTTP
 on an explicit unprivileged port at 127.0.0.1. It refuses redirects.
 
 ## Direct connection lifecycle
 
-1. The client signs a wake request with its pairing key, in a context used
-   only for waking. The request names the host and carries a timestamp and a
-   random nonce. The account directory queues it for that host without
-   reading it. The host verifies it against its own pairing records, so only
-   a paired device with connection access can make the host act. It checks
-   only the device the request names, using that device's certificate, and
-   loads no key of its own for a request it has not verified. Requests
-   more than 60 seconds from the host's clock, replayed, meant for another
-   host or from an unknown device are dropped without a reply. The host
-   remembers each accepted nonce for its whole window, holding at most 16
-   per device so that one device cannot crowd out the others. At most four
-   rendezvous attempts run at once and further requests are dropped until the
-   client retries. A newer request from the same device replaces its older one.
-2. A paired client and active host each acquire a cancellable lease. The
-   host checks its current pairing and connection permission. The local
-   address filter applies only to the LAN path. The coordinator cannot
-   enroll or approve a device. The client
-   takes its lease and starts the attempt's 12-second deadline before it
-   sends the wake request. The deadline, forgetting the host, a newer attempt
-   or cancelling the attempt ends it at once, without waiting for the wake
-   request, and a wake request that arrives late goes no further. A request
-   the directory queued for an attempt that ended is withdrawn exactly once.
-3. The peers use the existing pairing certificates to derive a shared
-   lookup identifier. They sign their observed IPv4 address and UDP port,
-   timestamp, random attempt ID and fresh TLS certificate fingerprint.
-   The host and client have different signature contexts.
-4. The coordinator supplies address hints. Each peer checks the signature
-   with the pinned key before probing the address. Both peers must exchange
-   matching probes before the socket hands its local port to QUIC.
+1. The client acquires a cancellable lease on the pairing and starts the
+   attempt's 12-second deadline. It makes a certificate for this attempt only,
+   opens one UDP socket and asks the STUN server for that socket's public IPv4
+   address and port. The deadline, forgetting the host, a newer attempt or
+   cancelling the attempt ends it at once, whatever it is waiting for, and a
+   reply that arrives late goes no further.
+2. The client signs an invitation with its pairing key, in a context used only
+   for invitations. It names the host, the time, the client's public address
+   and the fingerprint of the new certificate. `DirectInvitation` documents
+   the format. The account directory queues it for that host without
+   verifying it, and withdraws it exactly once if the attempt ends.
+3. The host, which waits for requests over HTTPS, verifies the invitation
+   against its own pairing records, so only a paired device with connection
+   access can make the host act. It checks only the device the invitation
+   names, using that device's certificate, and loads no key of its own for one
+   it has not verified. Invitations more than 60 seconds from the host's
+   clock, replayed, meant for another host or from an unknown device are
+   dropped without a reply. The host remembers each accepted one for its whole
+   window, holding at most 16 per device so that one device cannot crowd out
+   the others. At most four attempts run at once and further invitations are
+   dropped until the client retries. A newer one from the same device replaces
+   its older one. The coordinator cannot enroll or approve a device, and the
+   local address filter applies only to the LAN path.
+4. The host takes its own lease, socket and certificate, asks the STUN server
+   for its own public address and signs an acceptance, which names the
+   invitation it answers. The client collects it from the directory over HTTPS
+   and checks it with the host's pinned key. Nobody sends to an address before
+   checking the signature on it. Both then send to each other from the sockets
+   they asked with, which opens both routers, until each has heard the other
+   name this meeting. The socket then hands its local port to QUIC.
 5. Network.framework checks both certificate fingerprints on one TLS 1.3
    connection. Reliable control and up to 1,152 bytes per media datagram
    share the path. The coordinator sees timing, addresses and a stable pair
@@ -328,7 +388,7 @@ every picture keeping parity. Without loss it kept 150 Mbps.
 ## Loopback results
 
 `DirectDesktopTests` run the whole path on one Apple M4 Pro with macOS 27.3:
-a relay delivers the signed wake request, the embedded host admits the device
+a relay delivers the signed invitation, the embedded host admits the device
 with saved access, and its encoder, pacer and parity feed the client's
 hardware decoder over loopback QUIC. Grey noise keeps the encoder at its full
 bitrate. A lossy UDP path stands in for the network. **None of these figures
@@ -338,7 +398,7 @@ crossed a real network or router.**
 | --- | --- |
 | 1440p H.264, 35 Mb/s | 59.9–60.0 fps decoded, 41 Mb/s on the wire, first picture 0.46–0.50 s after Connect |
 | 4K HEVC, 60 Mb/s | 53–54 fps decoded (48 with builds running), 79–82 Mb/s on the wire, first picture 0.64–0.72 s |
-| 1440p with the real directory and UDP coordinator | 59.8–60.0 fps, first picture 0.98–1.79 s from the direct attempt, excluding the local lookup and prompt |
+| 1440p with the real directory and a local STUN server, while other work ran on the Mac | 43–58.5 fps, first picture 0.49–0.88 s from the direct attempt, excluding the local lookup and prompt |
 | 2% random loss each way, 1440p at 20 Mb/s | 60 fps; parity rebuilt 156–177 packets in 3 s with no keyframe request |
 | 3 s of silence | Desktop kept; pictures resumed 1.1 s after the path returned, after one keyframe request |
 | Network lost | Client ended with a lost link after 5.2 s, the host after 11.5–11.7 s; a new connection then opened normally |
@@ -377,8 +437,11 @@ opens a view-only desktop without changing the saved local endpoint.
 - [ ] Stop one device from exhausting the host core's launch-key history.
   After 65,536 launches in one app run, LAN or direct, every launch fails
   until the app restarts. The fix awaits a decision.
-- [x] Apply **Allowed Local IP** only on the LAN. A blocked device's wake
-  request gets no response, so the device sees an unreachable host.
+- [x] Apply **Allowed Local IP** only on the LAN. A blocked device's
+  invitation gets no response, so the device sees an unreachable host.
+- [ ] Check a connection on the same network between two devices. So far it
+  has run only on loopback, not through a real network interface, the macOS
+  firewall or Local Network access.
 - [ ] Test separate Macs and routers, blocked UDP, port-dependent NATs and
   the oldest supported macOS. The current IPv4 path has no relay fallback.
 - [ ] Measure sustained frame rate and latency across real networks.

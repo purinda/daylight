@@ -50,13 +50,18 @@ sources on routed networks. Entering a single numeric IPv4 address limits
 local connections to that source. Invalid entries prevent hosting from starting.
 The [direct internet path](direct-connections.md#retry-a-connection) uses
 the paired device identity and its saved access regardless of public IP.
-HTTP uses port 47989 on that interface. HTTPS and RTSP use ephemeral
+HTTP uses TCP port 47989 on that interface. [Direct connections on the same
+network](direct-connections.md#connect-on-the-same-network) are requested on
+UDP port 47989 and get a temporary port each. HTTPS and RTSP use ephemeral
 ports on the same address. Sharing uses a temporary port per ticket.
 The launch URL, server metadata and SDP origin use only those local
 settings.
 
 Network.framework restricts each TCP listener to the selected interface
 and address. Daylight applies the optional IP filter before reading requests.
+HTTPS offers TLS 1.3 and the TLS 1.2 suites with forward secrecy. RSA key
+transport is off, so no connection can make the pairing key decrypt
+something. That key also authenticates direct connections.
 Each pairing exchange stays bound to the initiating connection's source.
 The authenticated launch fixes the peer address for RTSP, cancellation,
 sharing and media for that session. Pairing and device authorization still
@@ -122,8 +127,11 @@ A refusal, timeout, cancellation or later loss ends the host run.
 Stopping withdraws the record before closing the ports. Tests inject an
 in-memory registrar and keep system advertising off.
 
-Discovery supplies a name, never proof of identity. Only the paired
-`/serverinfo` reply carries `DaylightHostVersion=1`. After verifying the
+Discovery supplies a name, never proof of identity. Every `/serverinfo`
+reply carries `DaylightHostVersion=1`, so a device that hasn’t paired can
+show the steps for a Daylight host rather than for Sunshine. Hosts up to
+1.3.0 send it only once paired. Any computer can send it, so before
+pairing it chooses wording and nothing else. After verifying the
 certificate, UUID, HTTPS port and pairing, the client compares `LocalIP`
 with the address of that TLS connection. A `.local` name must lead to
 a private IPv4 address. An explicit numeric address must match exactly,
@@ -564,8 +572,8 @@ remains open.
 A control message must first pass authentication and the replay window.
 Only after the encrypted stream startup does the host pass input payloads
 to the [Rust parser](../Rust/daylight-host/src/input.rs). It accepts key
-transitions, absolute and relative motion, five mouse buttons and both
-scroll axes. Unsupported controllers and malformed messages cannot create
+transitions, absolute and relative motion, five mouse buttons, both
+scroll axes and typed text. Unsupported controllers and malformed messages cannot create
 events. The host creates an input device only for controllers with input
 enabled. The media queue owns the device and
 releases held input on every teardown, including resume and sleep.
@@ -586,6 +594,19 @@ host aspect fitting, a display with a negative origin, a held drag and
 key release after disconnect and revocation. Keyboard input on a real
 display affects the system’s focused app.
 Selecting one display does not isolate system audio or keyboard focus.
+
+A phone sends characters rather than key positions. A text payload uses
+GameStream’s UTF-8 text type, `0x17`, and carries up to 248 bytes. The
+parser refuses control characters and AppKit’s function-key codes, so
+Return, Tab, Escape and arrows must be sent as keys. The Mac types each
+character as itself, whatever layout is selected. It names the key that
+types the character in the [selected layout](../Sources/DaylightHosting/KeyboardLayout.swift),
+if there is one, for apps that read key codes. While a modifier is held, a
+character stands for its key instead, so C with Command is Copy on every
+layout. Letters ignore their case there, because a phone capitalizes by
+itself. A character without a key presses nothing. No release has shipped
+the [direct connection](direct-connections.md) without text, so its version
+stays 1. Earlier hosts ignore text on a LAN stream.
 
 ## Two independent sharing features
 

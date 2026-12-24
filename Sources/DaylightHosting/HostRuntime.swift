@@ -41,13 +41,18 @@ struct HostRun: Sendable {
     let port: UInt16
     let securePort: UInt16
     let streamPort: UInt16?
-    /// A lease for one rendezvous with a paired device that has connection
-    /// access, and the LAN binding whose local address the rendezvous uses.
+    /// The UDP port where paired devices on this network ask for a direct
+    /// connection. Nil if this run serves none.
+    let wakePort: UInt16?
+    /// A lease for one meeting with a paired device that has connection
+    /// access, and the LAN binding whose local address the meeting uses.
     /// The binding's Allowed Local IP applies to the local network only.
     let directPeer: @Sendable (Data) throws -> (DirectPeerLease, HostRoute.Binding)
-    /// Authenticate a relayed wake request and return the paired, allowed
-    /// peer that signed it. Each request is accepted once.
+    /// Authenticate a wake request from this network and return the paired,
+    /// allowed peer that signed it. Each request is accepted once.
     let acceptWake: @Sendable (Data) throws -> Data
+    /// The same for an invitation that the account directory relayed.
+    let acceptInvitation: @Sendable (Data) throws -> (peer: Data, invitation: DirectInvitation)
     let approve: @Sendable (String) throws -> Void
     let pendingPairing: @Sendable () -> HostPairingRequest?
     let pairWithAccess: @Sendable (UUID, String?, HostAccess) throws -> Void
@@ -130,7 +135,7 @@ final class HostRuntime: @unchecked Sendable {
         var hevc: HEVCOffer?
         var authorization: Authorization?
         var savedHosting: SavedHosting?
-        /// One rendezvous at a time per peer. A newer request replaces it.
+        /// One attempt at a time per peer. A newer request replaces it.
         var pendingDirectPeers = [Data: DirectPeerLease]()
         /// The served link per peer. Only a successful new link replaces it,
         /// so a stale or repeated request cannot interrupt a working desktop.
@@ -149,6 +154,7 @@ final class HostRuntime: @unchecked Sendable {
         let publication: HostPublication?
         var transport: HostedStream?
         var waitingForPlay = false
+        var localWakes: LocalWakeService?
         /// Work that serves only this run. Each handler runs once, as it stops.
         var stopHandlers = [@Sendable () -> Void]()
 
@@ -175,7 +181,7 @@ final class HostRuntime: @unchecked Sendable {
         }
 
         /// End the matching direct desktops with `reason`, then revoke the
-        /// remaining links and rendezvous attempts, or all of them.
+        /// remaining links and attempts, or all of them.
         func retireDirectPeers(_ peer: Data? = nil, ending reason: DirectEndReason) {
             endDirectSessions(of: peer, reason)
             for leases in [pendingDirectPeers, directPeers] {
@@ -358,6 +364,10 @@ final class HostRuntime: @unchecked Sendable {
             let streamPort = try await run.rtsp?.start()
             let securePort = try await run.https.start()
             let port = try await run.http.start()
+            // The same port number as HTTP, over UDP, so a device that knows
+            // only this Mac's address can find it. Closed if starting fails.
+            let wakes = savedHosting?.directMedia == nil ? nil : try LocalWakeSocket(
+                binding: route.binding, port: route.interface == nil ? 0 : HostNetwork.lanPort.rawValue)
             try Task.checkCancellation()
             let result = try queue.sync {
                 guard service === run else { throw CancellationError() }
@@ -371,7 +381,7 @@ final class HostRuntime: @unchecked Sendable {
                 }
                 guard configured else { throw Failure.invalidConfiguration }
                 return HostRun(id: id, address: route.local, port: port, securePort: securePort,
-                               streamPort: streamPort, directPeer: { [weak self] peer in
+                               streamPort: streamPort, wakePort: wakes?.port, directPeer: { [weak self] peer in
                     guard let self else { throw CancellationError() }
                     return try self.queue.sync {
                         guard let service = self.service, service.generation == generation,
@@ -382,7 +392,11 @@ final class HostRuntime: @unchecked Sendable {
                     }
                 }, acceptWake: { [weak self] wire in
                     guard let self else { throw CancellationError() }
-                    return try self.acceptWake(wire, generation: generation)
+                    return try self.accept(DirectWakeRequest(wire: wire), generation: generation)
+                }, acceptInvitation: { [weak self] wire in
+                    guard let self else { throw CancellationError() }
+                    let invitation = try DirectInvitation(wire: wire)
+                    return (try self.accept(invitation, generation: generation), invitation)
                 }, approve: { [weak self] pin in
                     guard let self else { throw CancellationError() }
                     try self.queue.sync {
@@ -460,6 +474,13 @@ final class HostRuntime: @unchecked Sendable {
                 try await publication.start(record)
                 try queue.sync {
                     guard service === run, route.available else { throw Failure.unavailable }
+                }
+            }
+            if let wakes {
+                let local = LocalWakeService(run: result, route: route, socket: wakes)
+                try queue.sync {
+                    guard service === run else { throw CancellationError() }
+                    run.localWakes = local
                 }
             }
             try Task.checkCancellation()
@@ -551,7 +572,7 @@ final class HostRuntime: @unchecked Sendable {
         do {
             try queue.sync {
                 // Only the live lease this run issued for this peer's latest
-                // rendezvous can serve it.
+                // attempt can serve it.
                 guard let service, service.generation == generation, service.savedHosting != nil,
                       let lease = service.pendingDirectPeers[peer], lease === link.lease, !lease.isRevoked
                 else { throw CancellationError() }
@@ -582,17 +603,21 @@ final class HostRuntime: @unchecked Sendable {
         })
     }
 
-    private func acceptWake(_ wire: Data, generation: UUID) throws -> Data {
-        let request = try DirectWakeRequest(wire: wire)
-        return try queue.sync {
+    private func accept(_ request: some DirectSignedRequest, generation: UUID) throws -> Data {
+        try queue.sync {
             guard let service, service.generation == generation, service.savedHosting != nil,
                   service.route.available else { throw CancellationError() }
+            // The request's own bytes are checked first, so one for another
+            // host, a stale one or a replay costs no certificate hashing or
+            // signature check.
+            let now = Date()
+            try request.precheck(host: service.pairing.id, now: now)
+            guard !wakes.contains(request, now: now) else { throw DirectWakeRequest.Failure.replayed }
             // Directory membership never authenticates: only a saved pairing
             // with connection access can sign an acceptable request. Only the
             // device the request names is checked, against its certificate.
             guard let signer = try? service.pairing.directSigner(pairID: request.pairID)
             else { throw DirectWakeRequest.Failure.unknownPeer }
-            let now = Date()
             try request.verify(host: service.pairing.id, now: now, signer: signer.verifier)
             try wakes.admit(request, now: now)
             return signer.peer
@@ -642,7 +667,8 @@ final class HostRuntime: @unchecked Sendable {
         // Nothing a previous desktop left behind carries over to this one.
         service.endStream()
         let id = UUID()
-        service.current = HostActivity.Session(id: id, peer: peer, phase: .starting, source: nil, overInternet: true)
+        service.current = HostActivity.Session(id: id, peer: peer, phase: .starting, source: session.source,
+                                               overInternet: session.source == nil)
         service.direct = session
         // As on LAN, the host offers its saved grants and the session binds
         // only the directions both devices allow.
@@ -705,7 +731,7 @@ final class HostRuntime: @unchecked Sendable {
             return .init(#"<root status_code="200"><paired>0</paired></root>"#)
         }
         if let peer, !pairing.isTrusted(peer) { return .init(#"<root status_code="401"/>"#) }
-        if path == "/cancel", let current = service.current, current.source != source {
+        if path == "/cancel", let current = service.current, service.direct != nil || current.source != source {
             return .init(#"<root status_code="403"/>"#)
         }
         // Only the verified HTTPS handler can start a ticket request.
@@ -729,8 +755,8 @@ final class HostRuntime: @unchecked Sendable {
                     service.blockedAttempt = UUID()
                     return .init(#"<root status_code="403"/>"#)
                 }
-                if let current = service.current,
-                   current.peer != peer || current.source != source || path != "/resume" {
+                if let current = service.current, service.direct != nil
+                    || current.peer != peer || current.source != source || path != "/resume" {
                     return .init(#"<root status_code="409"/>"#)
                 }
                 approvalID = UUID()

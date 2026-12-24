@@ -1,17 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 748" role="img" aria-labelledby="title desc">
   <title id="title">How a client device connects to a Mac from another network</title>
-  <desc id="desc">A client device, such as a Mac, iPad or iPhone, and the Mac it connects to are on different networks. Each sends to the Daylight coordinator through its own router, which needs no set-up. The coordinator’s directory, over HTTPS, passes on a request to connect. Its address exchange, over UDP port 47990, gives each the other’s address. Both then send to each other at once and open one encrypted link straight between them. The desktop never passes through the coordinator.</desc>
+  <desc id="desc">A client device, such as a Mac, iPad or iPhone, and the Mac it connects to are on different networks. Each sends out through its own router, which needs no set-up. First, each asks a public STUN server, over UDP, which address and port the internet sees it at. Then the Daylight coordinator, over HTTPS, passes the client’s signed request to the Mac and the Mac’s signed reply back, so each has the other’s address. Both then send to each other at once and open one encrypted link straight between them. The desktop never passes through either server.</desc>
   <style>
     svg {
       --paper: #fff; --panel: #f7f7f8; --line: #dedee1; --text: #202124; --detail: #55565c;
-      --ask: #0063cb; --swap: #b04a12; --link: #087644; --on: #fff;
+      --message: #0063cb; --stun: #b04a12; --link: #087644; --on: #fff;
       font-family: -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", Helvetica, Arial, sans-serif;
       font-size: 15px;
     }
     @media (prefers-color-scheme: dark) {
       svg {
         --paper: #212124; --panel: #303033; --line: #505054; --text: #f5f5f6; --detail: #cdced2;
-        --ask: #62adff; --swap: #ffa066; --link: #55d293; --on: #212124;
+        --message: #62adff; --stun: #ffa066; --link: #55d293; --on: #212124;
       }
     }
     text { fill: var(--detail) }
@@ -25,11 +25,11 @@
     .network { fill: var(--panel); stroke: var(--detail); stroke-width: 1.5; stroke-dasharray: 6 6 }
     .device { fill: none; stroke: var(--text); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round }
     .path { fill: none; stroke-width: 2.5; stroke-linejoin: round }
-    .ask { stroke: var(--ask) }
-    .swap { stroke: var(--swap); stroke-dasharray: 9 5 }
+    .message { stroke: var(--message) }
+    .stun { stroke: var(--stun); stroke-dasharray: 9 5 }
     .link { stroke: var(--link); stroke-width: 6 }
-    .tip-ask { fill: var(--ask) }
-    .tip-swap { fill: var(--swap) }
+    .tip-message { fill: var(--message) }
+    .tip-stun { fill: var(--stun) }
     .tip-link { fill: var(--link) }
     .step { fill: var(--on); font-size: 15px; font-weight: 700; text-anchor: middle }
     .ends { fill: var(--link); font-size: 18px; font-weight: 600; text-anchor: middle }
@@ -37,19 +37,19 @@
 
   <rect class="page" width="1100" height="748" rx="16"/>
 
-  <!-- The coordinator -->
-  <rect class="server" x="390" y="24" width="320" height="224" rx="14"/>
-  <text class="name middle" x="550" y="54">Daylight coordinator</text>
-  <text class="middle" x="550" y="76">The only part with open ports</text>
-  <rect class="card" x="404" y="92" width="292" height="66" rx="9"/>
-  <text class="part" x="418" y="119">Directory</text>
-  <text class="end" x="682" y="119">HTTPS</text>
-  <text x="418" y="142">Who is online, and who is asking</text>
-  <rect class="card" x="404" y="168" width="292" height="66" rx="9"/>
-  <text class="part" x="418" y="195">Address exchange</text>
-  <text class="end" x="682" y="195">UDP 47990</text>
-  <text x="418" y="218">Swaps the two addresses</text>
-  <text class="middle" x="550" y="276">No relay: the desktop never passes through</text>
+  <!-- The two servers -->
+  <rect class="server" x="390" y="24" width="320" height="96" rx="14"/>
+  <text class="name" x="410" y="54">Public STUN server</text>
+  <text class="end" x="690" y="54">UDP</text>
+  <text x="410" y="79">Tells each its own public address</text>
+  <text x="410" y="101">Cloudflare’s: free, with no account</text>
+  <rect class="server" x="390" y="140" width="320" height="96" rx="14"/>
+  <text class="name" x="410" y="170">Daylight coordinator</text>
+  <text class="end" x="690" y="170">HTTPS</text>
+  <text x="410" y="195">Knows which Macs are online</text>
+  <text x="410" y="217">Passes on the signed messages</text>
+  <text class="middle" x="550" y="270">No relay: the desktop passes</text>
+  <text class="middle" x="550" y="291">through neither of them</text>
 
   <!-- The two networks -->
   <rect class="network" x="24" y="326" width="386" height="236" rx="14"/>
@@ -79,13 +79,13 @@
   <text x="872" y="486">Shares its desktop</text>
   <text x="872" y="508">Checks the pairing</text>
 
-  <!-- 1 and 2: each sends out to the coordinator, through its router -->
-  <path class="path ask" d="M250 400H318V125H394"/>
-  <path class="path swap" d="M250 428H354V201H394"/>
-  <path class="path ask" d="M850 400H782V125H706"/>
-  <path class="path swap" d="M850 428H746V201H706"/>
-  <path class="tip-ask" d="M392 118l12 7-12 7zM708 118l-12 7 12 7z"/>
-  <path class="tip-swap" d="M392 194l12 7-12 7zM708 194l-12 7 12 7z"/>
+  <!-- 1 and 2: each sends out to the servers, through its router -->
+  <path class="path stun" d="M250 400H318V72H380"/>
+  <path class="path message" d="M250 428H354V188H380"/>
+  <path class="path stun" d="M850 400H782V72H720"/>
+  <path class="path message" d="M850 428H746V188H720"/>
+  <path class="tip-stun" d="M378 65l12 7-12 7zM722 65l-12 7 12 7z"/>
+  <path class="tip-message" d="M378 181l12 7-12 7zM722 181l-12 7 12 7z"/>
 
   <!-- 3 and 4: straight between them -->
   <path class="path link" d="M264 482H836"/>
@@ -96,25 +96,24 @@
   <text class="middle" x="550" y="562">clipboard and files</text>
 
   <!-- Where each step happens -->
-  <circle class="tip-ask" cx="318" cy="292" r="13"/><text class="step" x="318" y="297">1</text>
-  <circle class="tip-swap" cx="354" cy="292" r="13"/><text class="step" x="354" y="297">2</text>
-  <circle class="tip-swap" cx="746" cy="292" r="13"/><text class="step" x="746" y="297">2</text>
-  <circle class="tip-ask" cx="782" cy="292" r="13"/><text class="step" x="782" y="297">1</text>
+  <circle class="tip-stun" cx="318" cy="292" r="13"/><text class="step" x="318" y="297">1</text>
+  <circle class="tip-message" cx="354" cy="292" r="13"/><text class="step" x="354" y="297">2</text>
+  <circle class="tip-message" cx="746" cy="292" r="13"/><text class="step" x="746" y="297">2</text>
+  <circle class="tip-stun" cx="782" cy="292" r="13"/><text class="step" x="782" y="297">1</text>
   <circle class="tip-link" cx="530" cy="482" r="14"/><text class="step" x="530" y="487">3</text>
   <circle class="tip-link" cx="570" cy="482" r="14"/><text class="step" x="570" y="487">4</text>
 
   <!-- The steps -->
-  <circle class="tip-ask" cx="38" cy="600" r="13"/><text class="step" x="38" y="605">1</text>
-  <text class="part" x="60" y="606">Find and ask</text>
-  <text x="25" y="634">The Mac says it’s online.</text>
-  <text x="25" y="655">The client leaves it a signed</text>
-  <text x="25" y="676">request to connect.</text>
+  <circle class="tip-stun" cx="38" cy="600" r="13"/><text class="step" x="38" y="605">1</text>
+  <text class="part" x="60" y="606">Learn your address</text>
+  <text x="25" y="634">Each asks which address and</text>
+  <text x="25" y="655">port the internet sees it at.</text>
 
-  <circle class="tip-swap" cx="307" cy="600" r="13"/><text class="step" x="307" y="605">2</text>
+  <circle class="tip-message" cx="307" cy="600" r="13"/><text class="step" x="307" y="605">2</text>
   <text class="part" x="329" y="606">Swap addresses</text>
-  <text x="294" y="634">Each learns its public address,</text>
-  <text x="294" y="655">signs it and is given the</text>
-  <text x="294" y="676">other’s.</text>
+  <text x="294" y="634">The client sends the Mac a</text>
+  <text x="294" y="655">signed request with its own.</text>
+  <text x="294" y="676">The Mac signs its reply.</text>
 
   <circle class="tip-link" cx="576" cy="600" r="13"/><text class="step" x="576" y="605">3</text>
   <text class="part" x="598" y="606">Open the way</text>

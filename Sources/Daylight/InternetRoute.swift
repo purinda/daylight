@@ -5,9 +5,8 @@ import Foundation
 import VideoToolbox
 
 /// Reaches a paired Daylight Mac over the internet when it does not answer
-/// on the local network. Only a development build configured with an account
-/// directory and a rendezvous endpoint has one, and Connect never uses it
-/// without the user's explicit choice.
+/// on the local network. Only a build configured with an account directory has
+/// one, and Connect never uses it without the user's explicit choice.
 @MainActor
 protocol InternetRoute: AnyObject {
     /// Whether this device's account lists the host online now. The list
