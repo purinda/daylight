@@ -1,4 +1,6 @@
+import AppKit
 import CDaylightHost
+import DaylightClipboard
 import Foundation
 import XCTest
 @testable import DaylightHosting
@@ -18,8 +20,13 @@ import XCTest
 ///     done        from the client, to end this. It ends by itself after
 ///                 `DAYLIGHT_OTHER_CLIENT_SECONDS`, or a minute.
 ///
+/// With `DAYLIGHT_OTHER_CLIENT_SHARING=1`, the client sends a copy and
+/// file first. This test writes `sharing-received` after checking both
+/// and `sharing-sent` once the return file is acknowledged. Both markers
+/// are empty. All text and file contents travel on the sharing stream.
+///
 /// Every key, picture and event is synthetic. No display, input device,
-/// Keychain or other network is touched.
+/// general pasteboard, Keychain or other network is touched.
 @MainActor
 final class OtherClientTests: LoopbackTestCase {
     private struct Meeting: Encodable {
@@ -29,6 +36,69 @@ final class OtherClientTests: LoopbackTestCase {
 
     private struct Media: Encodable {
         let desktops, bitrateKbps, pictures, heldBack, reports, keyframeRequests, sendErrors: Int
+    }
+
+    /// Exercise the Mac's automatic clipboard observer and download handling
+    /// with a private pasteboard and a fresh directory inside the meeting.
+    @MainActor
+    private final class SharingCheck {
+        enum Stage { case waiting, receiving, copying, sending, complete }
+        enum Failure: Error { case missingPermissions, wrongClipboard, wrongFile, transferFailed }
+
+        private let directory: URL
+        private let folder: URL
+        private let pasteboard: NSPasteboard
+        private let board: SharingPasteboard
+        private let model: HostSharingModel
+        private(set) var stage = Stage.waiting
+
+        init(in directory: URL) throws {
+            self.directory = directory
+            folder = directory.appending(component: "Mac-fixtures", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            pasteboard = NSPasteboard.withUniqueName()
+            board = SharingPasteboard(pasteboard)
+            model = HostSharingModel(board: board, downloads: folder)
+        }
+
+        func stop() {
+            model.detach()
+            pasteboard.releaseGlobally()
+        }
+
+        func advance(_ run: HostRun) async throws {
+            if case .error = model.notice { throw Failure.transferFailed }
+            switch stage {
+            case .waiting:
+                guard let session = run.sharing() else { return }
+                model.attach(session)
+                guard model.permissions == HostAccess.all.sharing else { throw Failure.missingPermissions }
+                stage = .receiving
+            case .receiving:
+                guard let file = model.incoming, file.state != .active else { return }
+                guard file.state == .saved, let download = file.download,
+                      download.savedName == "From-iOS.bin", file.size == 262_145,
+                      try Data(contentsOf: download.folder.appending(component: "From-iOS.bin"))
+                        == Data(repeating: 0x5a, count: 262_145) else { throw Failure.wrongFile }
+                guard board.isRemoteCopy, try await board.read().1.utf8.elementsEqual("Hello from iOS 🌏".utf8)
+                else { throw Failure.wrongClipboard }
+                try Data().write(to: directory.appending(component: "sharing-received"), options: .withoutOverwriting)
+                _ = try board.write("Hello from Mac ☀️", ifUnchanged: board.changeCount)
+                stage = .copying
+            case .copying:
+                guard model.notice == .textSent else { return }
+                let source = folder.appending(component: "From-Mac.bin")
+                try Data(repeating: 0xc3, count: 262_147).write(to: source, options: .withoutOverwriting)
+                model.sendFile(source)
+                stage = .sending
+            case .sending:
+                guard let file = model.outgoing, file.state != .active else { return }
+                guard file.state == .sent else { throw Failure.transferFailed }
+                try Data().write(to: directory.appending(component: "sharing-sent"), options: .withoutOverwriting)
+                stage = .complete
+            case .complete: break
+            }
+        }
     }
 
     /// Writes down what a client does, in place of doing it.
@@ -64,6 +134,8 @@ final class OtherClientTests: LoopbackTestCase {
         }
         let directory = URL(fileURLWithPath: path, isDirectory: true)
         let seconds = environment["DAYLIGHT_OTHER_CLIENT_SECONDS"].flatMap(Int.init) ?? 60
+        let sharing = environment["DAYLIGHT_OTHER_CLIENT_SHARING"] == "1" ? try SharingCheck(in: directory) : nil
+        defer { sharing?.stop() }
         let input = try WrittenInput(directory.appendingPathComponent("input"))
         let media = DirectMediaTaps()
         let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter(),
@@ -91,6 +163,7 @@ final class OtherClientTests: LoopbackTestCase {
                 try run.decidePairing(request.id, digits)
                 isApproved = true
             }
+            try await sharing?.advance(run)
             let sent = media.sender?.statistics
             let state = Media(desktops: media.count, bitrateKbps: sent?.bitrateKbps ?? 0,
                               pictures: sent?.pictures ?? 0, heldBack: sent?.skippedTicks ?? 0,
@@ -100,5 +173,6 @@ final class OtherClientTests: LoopbackTestCase {
             try await Task.sleep(for: .milliseconds(isApproved ? 500 : 50))
         }
         XCTAssertTrue(isApproved, "No client came")
+        if let sharing { XCTAssertEqual(sharing.stage, .complete, "Sharing did not complete in both directions") }
     }
 }
