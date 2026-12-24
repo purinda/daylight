@@ -20,6 +20,12 @@ import XCTest
 ///     done        from the client, to end this. It ends by itself after
 ///                 `DAYLIGHT_OTHER_CLIENT_SECONDS`, or a minute.
 ///
+/// With `DAYLIGHT_OTHER_CLIENT_INTERNET=1`, `host.json` also gives the
+/// loopback STUN server's `stunPort`. After pairing, the client publishes
+/// one signed `invitation` and this host writes its signed `acceptance`.
+/// Both are raw wire bytes written atomically. The files stand in for the
+/// directory. The two routers translate ports and require outbound traffic.
+///
 /// With `DAYLIGHT_OTHER_CLIENT_SHARING=1`, the client sends a copy and
 /// file first. This test writes `sharing-received` after checking both
 /// and `sharing-sent` once the return file is acknowledged. Both markers
@@ -32,6 +38,7 @@ final class OtherClientTests: LoopbackTestCase {
     private struct Meeting: Encodable {
         let id: UUID
         let port, wakePort: UInt16
+        let stunPort: UInt16?
     }
 
     private struct Media: Encodable {
@@ -150,18 +157,34 @@ final class OtherClientTests: LoopbackTestCase {
         }
         let run = try await host.start(name: "Harbor", on: .loopback, streaming: true, sharing: true,
                                        allowHEVC: true, savedHosting: settings)
-        let meeting = Meeting(id: run.id, port: run.port, wakePort: try XCTUnwrap(run.wakePort))
+        let internet = environment["DAYLIGHT_OTHER_CLIENT_INTERNET"] == "1" ? try LoopbackInternet() : nil
+        let meeting = Meeting(id: run.id, port: run.port, wakePort: try XCTUnwrap(run.wakePort),
+                              stunPort: internet?.stun.port)
         try JSONEncoder().encode(meeting).write(to: directory.appendingPathComponent("host.json"), options: .atomic)
 
         let pin = directory.appendingPathComponent("pin"), done = directory.appendingPathComponent("done")
+        let invitation = directory.appending(component: "invitation")
         let end = ContinuousClock.now + .seconds(seconds)
         var isApproved = false
+        var servedInternetLink = false
         while ContinuousClock.now < end, !FileManager.default.fileExists(atPath: done.path) {
             // As the Mac's owner does with Pair & Allow, once the client asks.
             if !isApproved, let digits = try? String(contentsOf: pin, encoding: .utf8),
                let request = run.pendingPairing() {
                 try run.decidePairing(request.id, digits)
                 isApproved = true
+            }
+            if let internet, isApproved, !servedInternetLink, FileManager.default.fileExists(atPath: invitation.path) {
+                // Check the paired signer, host, timestamp, replay and access
+                // in the same admission path used for a directory delivery.
+                let caller = try run.acceptInvitation(Data(contentsOf: invitation))
+                let remaining = ContinuousClock.now.duration(to: end)
+                let link = try await DirectSession.accept(caller.invitation, on: run, peer: caller.peer,
+                                                          stun: internet.stun, timeout: min(.seconds(20), remaining)) {
+                    try $0.write(to: directory.appending(component: "acceptance"), options: .atomic)
+                }
+                try run.serveDirect(link, caller.peer)
+                servedInternetLink = true
             }
             try await sharing?.advance(run)
             let sent = media.sender?.statistics
@@ -173,6 +196,10 @@ final class OtherClientTests: LoopbackTestCase {
             try await Task.sleep(for: .milliseconds(isApproved ? 500 : 50))
         }
         XCTAssertTrue(isApproved, "No client came")
+        if let internet {
+            XCTAssertTrue(servedInternetLink, "The host did not serve an authenticated Internet link")
+            XCTAssertEqual(internet.devices, 2, "Both ends must discover their translated port")
+        }
         if let sharing { XCTAssertEqual(sharing.stage, .complete, "Sharing did not complete in both directions") }
     }
 }
