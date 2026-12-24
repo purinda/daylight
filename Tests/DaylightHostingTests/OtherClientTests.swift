@@ -31,6 +31,10 @@ import XCTest
 /// and `sharing-sent` once the return file is acknowledged. Both markers
 /// are empty. All text and file contents travel on the sharing stream.
 ///
+/// The made-up desktop has a pointer for a client that asks where it is. It
+/// starts in the middle of the picture, moves a point for each step of a
+/// relative event, stops at the edges, and goes where an absolute one says.
+///
 /// Every key, picture and event is synthetic. No display, input device,
 /// general pasteboard, Keychain or other network is touched.
 @MainActor
@@ -113,6 +117,9 @@ final class OtherClientTests: LoopbackTestCase {
         let isAuthorized = true
         private let file: FileHandle
         private let lock = NSLock()
+        /// Where the pointer is, as a fraction of the picture.
+        private var pointer = CGPoint(x: 0.5, y: 0.5)
+        private var picture = CGSize(width: 1, height: 1)
 
         init(_ url: URL) throws {
             FileManager.default.createFile(atPath: url.path, contents: nil)
@@ -123,11 +130,30 @@ final class OtherClientTests: LoopbackTestCase {
             let fields = [event.kind, event.code, event.modifiers, event.flags].map(Int.init)
                 + [event.x, event.y, event.max_x, event.max_y].map(Int.init)
             write(fields.map(String.init).joined(separator: " "))
+            lock.withLock {
+                switch Int32(event.kind) {
+                case DL_INPUT_RELATIVE:
+                    pointer.x += CGFloat(event.x) / picture.width
+                    pointer.y += CGFloat(event.y) / picture.height
+                case DL_INPUT_ABSOLUTE where event.max_x > 0 && event.max_y > 0:
+                    pointer = CGPoint(x: CGFloat(event.x) / CGFloat(event.max_x),
+                                      y: CGFloat(event.y) / CGFloat(event.max_y))
+                default: return
+                }
+                pointer = CGPoint(x: min(max(pointer.x, 0), 1), y: min(max(pointer.y, 0), 1))
+            }
         }
 
         func type(_ text: String) { write("text " + text) }
 
         func releaseAll() { write("release") }
+
+        func place(width: Int, height: Int) -> HostPointerPlace {
+            lock.withLock {
+                picture = CGSize(width: width, height: height)
+                return HostPointerPlace(pointer, on: CGSize(width: 1, height: 1), in: CGSize(width: 1, height: 1))
+            }
+        }
 
         private func write(_ line: String) {
             lock.withLock { file.write(Data((line + "\n").utf8)) }
@@ -151,7 +177,7 @@ final class OtherClientTests: LoopbackTestCase {
         let settings = HostRuntime.SavedHosting(inputReady: true, directMedia: media.host) { access in
             let factory: HostInputFactory?
             if access.input { factory = { _, _ in input } } else { factory = nil }
-            return HostDesktop(input: factory, open: { width, height, _, _ in
+            return HostDesktop(input: factory, pointer: { input.place(width: $0, height: $1) }, open: { width, height, _, _ in
                 try DirectMediaNoiseSource(width: width, height: height)
             })
         }
