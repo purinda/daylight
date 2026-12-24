@@ -391,6 +391,37 @@ over a simulated link losing 1% of datagrams, a 4K session at 150 Mbps lost
 its first keyframe, dropped once to 65.5 Mbps and then decoded 60 fps with
 every picture keeping parity. Without loss it kept 150 Mbps.
 
+### Sound on the wire
+
+The host sends sound only if the client asked for it at launch and its saved
+access allows it. Each packet is one datagram on the audio channel, after the
+media envelope. Numbers are big-endian. Sound is 48 kHz stereo Opus at a
+constant 192 kb/s, 5 ms to a packet.
+
+| Packet | Bytes |
+| --- | --- |
+| Data, 140 bytes | `80 61`, sequence (2), timestamp in milliseconds (4), four zeros, then 128 bytes of payload |
+| Repair, 152 bytes | `80 7f`, sequence (2), the block's timestamp (4), four zeros, then the repair header and 128 bytes of repair |
+| Repair header, 12 bytes | which of the two it is, 0 or 1 (1), `61`, the block's first sequence (2), the block's timestamp (4), four zeros |
+
+A payload is the Opus packet and then padding: each padding byte holds the
+number of padding bytes, from 1 to 127. The timestamp grows by 5 a packet.
+
+Four data packets make a block, whose first sequence is divisible by four. Two
+repair packets follow it, and any two of the six can be lost. A repair packet
+borrows the sequence of one of the next two data packets, so tell them apart by
+the second byte. Each repair byte is the sum of the same byte of the four
+payloads, padding included, each multiplied by its number here:
+
+| Repair | Payload 0 | Payload 1 | Payload 2 | Payload 3 |
+| --- | --- | --- | --- | --- |
+| 0 | `77` | `40` | `38` | `0e` |
+| 1 | `c7` | `a7` | `0d` | `6c` |
+
+Sums and products are in GF(2⁸) with the polynomial `11d`, so a sum is an
+exclusive or. These numbers are GameStream's for sound. Video's differ.
+`Tests/DaylightHostingTests/Fixtures/audio-repair-v1.json` has a whole block.
+
 ## Loopback results
 
 `DirectDesktopTests` run the whole path on one Apple M4 Pro with macOS 27.3:

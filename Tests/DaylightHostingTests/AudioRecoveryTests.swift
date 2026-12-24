@@ -1,5 +1,6 @@
 import CDaylightHost
 import XCTest
+@testable import DaylightHosting
 
 final class AudioRecoveryTests: XCTestCase {
     func testBothDurationsProduceGameStreamParityOverOnlyThePayload() throws {
@@ -24,6 +25,44 @@ final class AudioRecoveryTests: XCTestCase {
                 XCTAssertEqual(out[start + 13], 97)
                 let payload = out[(start + 24)..<(start + 24 + stride)]
                 XCTAssertEqual(Array(payload), (0..<stride).map { expected[index][$0 % 4] })
+            }
+        }
+    }
+
+    /// The example block in `audio-repair-v1.json`, which other clients' tests
+    /// share. Its repair was worked out apart from this code, by the
+    /// arithmetic in docs/direct-connections.md.
+    func testTheDocumentedBlockIsWhatTheHostSendsAndRepairsAnyTwoLosses() throws {
+        struct Block: Decodable { let opusLengths: [Int], data, repair: [String] }
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "audio-repair-v1", withExtension: "json",
+                                                  subdirectory: "Fixtures"))
+        let block = try JSONDecoder().decode(Block.self, from: Data(contentsOf: url))
+        func bytes(_ text: String) -> [UInt8] {
+            let digits = Array(text)
+            return stride(from: 0, to: digits.count, by: 2).compactMap { UInt8(String(digits[$0...$0 + 1]), radix: 16) }
+        }
+        let data = block.data.map(bytes), repair = block.repair.map(bytes)
+        XCTAssertEqual(data.map { DirectAudioPacket.opus(fromPayload: Data($0.dropFirst(12)))?.count }, block.opusLengths)
+
+        let codec = try XCTUnwrap(dl_audio_recovery_create(5, dl_audio_fec_encode))
+        defer { dl_audio_recovery_destroy(codec) }
+        var out = [UInt8](repeating: 0, count: 304)
+        for (index, packet) in data.enumerated() {
+            XCTAssertEqual(dl_audio_recovery_push(codec, packet, packet.count, &out, 304), index == 3 ? 152 : 0)
+        }
+        XCTAssertEqual(out, repair.flatMap { $0 })
+
+        let whole = data.flatMap { $0.dropFirst(12) } + repair.flatMap { $0.dropFirst(24) }
+        for first in 0..<6 {
+            for second in first..<6 {
+                var shards = whole
+                var missing = [UInt8](repeating: 0, count: 6)
+                for lost in [first, second] {
+                    missing[lost] = 1
+                    shards.replaceSubrange((lost * 128)..<((lost + 1) * 128), with: repeatElement(0, count: 128))
+                }
+                XCTAssertTrue(dl_audio_fec_reconstruct(&shards, shards.count, missing, 6))
+                XCTAssertEqual(shards.prefix(512), whole.prefix(512), "Lost \(first) and \(second)")
             }
         }
     }
