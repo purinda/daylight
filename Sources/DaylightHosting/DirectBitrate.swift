@@ -278,6 +278,20 @@ struct DirectBitrateController {
         capacityKbps.map { max($0, Self.pacingHeadroom * (releasedKbps ?? 0)) }
     }
 
+    /// Recent delivery can justify a short, separately bounded keyframe
+    /// probe. Never infer spare capacity from an empty queue alone, stale
+    /// reports, or a receiver claiming more traffic than we sent.
+    func keyframeKbps(at now: UInt64) -> Double? {
+        guard capacityKbps == nil, parityCeiling == nil, probe == nil,
+              let calmSince, now &- calmSince >= 300_000_000,
+              now &- lastReport <= 2 * DirectMediaFeedback.reportInterval,
+              let newest = samples.last, now &- newest.time <= 500_000_000,
+              queueDelayMilliseconds < Self.congestionQueue,
+              let loss = recent.loss, max(loss, newest.sample.loss) < 0.005,
+              let releasedKbps else { return nil }
+        return min(80_000, 4 * min(newest.sample.wireKbps, releasedKbps))
+    }
+
     /// Take one report and the sender's totals when it arrived. Returns the
     /// new target when it changed.
     mutating func receive(_ report: DirectReceiverReport, sent: DirectSentTotals, at now: UInt64) -> Int? {

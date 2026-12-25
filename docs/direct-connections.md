@@ -341,6 +341,24 @@ waits for a keyframe after an unrecoverable gap. Tests use generated frames
 and synthetic input and sharing peers. No user display, input, clipboard or
 file is touched.
 
+The direct host asks VideoToolbox for a maximum keyframe interval of two
+minutes. The first picture and explicit recovery requests still force a
+keyframe. On a still desktop the host checks for fresh capture at the
+negotiated rate. After a new surface it allows three refinement passes
+spaced at least 30, 60 and 120 ms apart, then refreshes every 250 ms on
+the next available tick. This keeps the decoder active with audio off.
+A new capture or recovery request can use the very next tick, subject to
+encoder and network backpressure.
+
+The sender normally paces datagrams at up to 2.5 times the target bitrate.
+A large keyframe can briefly refill the pacing bucket faster when recent
+delivery was steady and both loss and queueing stayed low. The probe lasts
+at most 60 ms, doubles the normal rate at most and adds at most 64 KiB of
+credit per second. It ends with that picture or sooner if conditions worsen.
+The initial burst and number of outstanding sends stay bounded as before.
+Audio still goes first. At startup or after the path shows a capacity
+limit, keyframes use the normal rate.
+
 Video bitrate adapts to the path. Every 100 ms the client reports on the
 control stream the newest datagram sequence, the datagrams and bytes received
 so far, and the standing queue: how far the interval's least one-way delay

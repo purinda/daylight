@@ -14,6 +14,7 @@ final class DirectMediaSender: @unchecked Sendable {
     struct Statistics: Equatable, Sendable {
         var pictures = 0
         var keyframes = 0
+        var acceleratedKeyframes = 0
         /// Opus packets sent, parity excluded.
         var audioPackets = 0
         var keyframeRequests = 0
@@ -318,6 +319,7 @@ final class DirectMediaSender: @unchecked Sendable {
         #endif
         var frame: UInt32?
         var parity = true
+        let previous = videoQueued
         do {
             try packetizer.packetize(bytes, keyframe: keyframe, ticks: ticks) { packet in
                 if frame == nil {
@@ -342,11 +344,16 @@ final class DirectMediaSender: @unchecked Sendable {
         // Video leaves in the order it was queued.
         if keyframe, firstKeyframeEnd == nil { firstKeyframeEnd = videoQueued }
         if keyframe, let frame { keyframeEnd = (frame, videoQueued) }
+        let time = now
+        let accelerated = keyframe && pacer.beginKeyframe(datagrams: videoQueued - previous,
+                                                         fps: configuration.fps,
+                                                         keyframeKbps: bitrate?.keyframeKbps(at: time), at: time)
         encodedBytes += UInt64(bytes.count)
         let queued = pacer.queuedDatagrams, unprotected = !parity
         counters.withLock {
             $0.pictures += 1
             if keyframe { $0.keyframes += 1 }
+            if accelerated { $0.acceleratedKeyframes += 1 }
             if unprotected { $0.unprotectedPictures += 1 }
             $0.peakQueuedDatagrams = max($0.peakQueuedDatagrams, queued)
         }
@@ -422,7 +429,8 @@ final class DirectMediaSender: @unchecked Sendable {
         let changed = bitrate.receive(report, sent: sent, at: now)
         self.bitrate = bitrate
         pictureLog.reported(highestSequence: report.highestSequence, receivedDatagrams: report.receivedDatagrams)
-        pacer.setRate(videoKbps: bitrate.kbps, capacityKbps: bitrate.pacingKbps)
+        pacer.setRate(videoKbps: bitrate.kbps, capacityKbps: bitrate.pacingKbps,
+                      keyframeKbps: bitrate.keyframeKbps(at: now))
         let loss = Int(((bitrate.recentLoss ?? 0) * 100).rounded()), queue = bitrate.queueDelayMilliseconds
         let ceiling = bitrate.parityCeilingKbps ?? 0
         counters.withLock {
@@ -567,7 +575,7 @@ final class DirectMediaSender: @unchecked Sendable {
 
     private func completed(_ error: NWError?) {
         guard phase == .running else { return }
-        pacer.completed()
+        pacer.completed(failed: error != nil)
         if let error {
             counters.withLock { $0.sendErrors += 1 }
             consecutiveSendErrors += 1

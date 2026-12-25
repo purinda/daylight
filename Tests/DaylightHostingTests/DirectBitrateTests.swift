@@ -189,6 +189,24 @@ final class DirectBitrateTests: XCTestCase {
 
     // MARK: Controller on a simulated path
 
+    func testKeyframeHeadroomNeedsFreshSustainedDeliveryWithoutLossOrQueue() {
+        var controller = DirectBitrateController(startKbps: 8_000, maximumKbps: 8_000, at: 0)
+        var ledger = Ledger()
+        for index in 1...5 {
+            let (report, sent, time) = ledger.next(size: 1_000, milliseconds: 100)
+            _ = controller.receive(report, sent: sent, at: time)
+            if index < 5 { XCTAssertNil(controller.keyframeKbps(at: time)) }
+        }
+        XCTAssertEqual(controller.keyframeKbps(at: ledger.time), 32_000)
+        XCTAssertNil(controller.keyframeKbps(at: ledger.time + 300 * Self.millisecond))
+        for (lost, queue) in [(1, 0), (0, 5), (0, 45)] {
+            var affected = controller, next = ledger
+            let (report, sent, time) = next.next(lost: lost, size: 1_000, queue: queue, milliseconds: 100)
+            _ = affected.receive(report, sent: sent, at: time)
+            XCTAssertNil(affected.keyframeKbps(at: time))
+        }
+    }
+
     func testCleanBusyPathGrowsEightPercentASecondAfterTwoCalmSeconds() {
         var path = Simulation(start: 10_000, maximum: 20_000)
         let targets = path.run(seconds: 14)

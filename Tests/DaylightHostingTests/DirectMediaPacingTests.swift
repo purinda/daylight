@@ -4,10 +4,11 @@ import XCTest
 final class DirectMediaPacingTests: XCTestCase {
     private let ms: UInt64 = 1_000_000
 
-    private func drain(_ pacer: inout DirectPacer, until end: UInt64, completeImmediately: Bool = true)
+    private func drain(_ pacer: inout DirectPacer, from start: UInt64 = 0, until end: UInt64,
+                       completeImmediately: Bool = true)
         -> [(time: UInt64, size: Int, priority: DirectPacer.Priority)] {
         var released = [(time: UInt64, size: Int, priority: DirectPacer.Priority)]()
-        var now: UInt64 = 0
+        var now = start
         while now <= end {
             switch pacer.next(now: now) {
             case .send(let datagram, let priority):
@@ -21,6 +22,58 @@ final class DirectMediaPacingTests: XCTestCase {
             }
         }
         return released
+    }
+
+    func testCleanRecoveryDrainsEarlierWithoutIncreasingBurstOrSpeedingTheFollowingFrame() throws {
+        var normal = DirectPacer(videoKbps: 5_000)
+        for _ in 0..<100 { normal.enqueue(Data(count: 1_000), .video) }
+        var fast = normal
+        XCTAssertTrue(fast.beginKeyframe(datagrams: 100, fps: 60, keyframeKbps: 25_000, at: 0))
+        XCTAssertEqual(fast.maximumInFlight, normal.maximumInFlight)
+        for _ in 0..<50 { fast.enqueue(Data(count: 1_000), .video) }
+        let baseline = drain(&normal, until: 100 * ms)
+        let accelerated = drain(&fast, until: 100 * ms)
+        XCTAssertEqual(baseline.count, 100)
+        XCTAssertEqual(accelerated.count, 150)
+        XCTAssertEqual(baseline.prefix { $0.time == 0 }.count, accelerated.prefix { $0.time == 0 }.count)
+        let finish = try XCTUnwrap(accelerated.prefix(100).last?.time)
+        XCTAssertEqual(Double(finish) / 1e6, 30.68, accuracy: 0.01)
+        XCTAssertEqual(Double(try XCTUnwrap(baseline.last?.time)) / 1e6, 61.36, accuracy: 0.01)
+        XCTAssertEqual(Double(try XCTUnwrap(accelerated.last?.time) - finish) / 1e6, 32, accuracy: 0.01)
+        for _ in 0..<100 { fast.enqueue(Data(count: 1_000), .video) }
+        XCTAssertFalse(fast.beginKeyframe(datagrams: 100, fps: 60, keyframeKbps: 25_000, at: 500 * ms))
+        XCTAssertTrue(fast.beginKeyframe(datagrams: 100, fps: 60, keyframeKbps: 25_000, at: 1_000 * ms))
+    }
+
+    func testNoKeyframeAccelerationWithoutHeadroomOrWithEarlierVideoStillQueued() {
+        var pacer = DirectPacer(videoKbps: 5_000)
+        for _ in 0..<100 { pacer.enqueue(Data(count: 1_000), .video) }
+        XCTAssertFalse(pacer.beginKeyframe(datagrams: 100, fps: 60, keyframeKbps: nil, at: 0))
+        XCTAssertFalse(pacer.beginKeyframe(datagrams: 100, fps: 60, keyframeKbps: 12_000, at: 0))
+        XCTAssertFalse(pacer.beginKeyframe(datagrams: 99, fps: 60, keyframeKbps: 25_000, at: 0))
+        pacer.setRate(videoKbps: 5_000, capacityKbps: 6_000)
+        XCTAssertFalse(pacer.beginKeyframe(datagrams: 100, fps: 60, keyframeKbps: 25_000, at: 0))
+    }
+
+    func testKeyframeBudgetAndCongestionRetreatPreserveAudioPriority() {
+        var pacer = DirectPacer(videoKbps: 5_000)
+        for _ in 0..<500 { pacer.enqueue(Data(count: 1_000), .video) }
+        var normal = pacer
+        XCTAssertTrue(pacer.beginKeyframe(datagrams: 500, fps: 60, keyframeKbps: 80_000, at: 0))
+        var large = pacer
+        let extra = drain(&large, until: 100 * ms).count - drain(&normal, until: 100 * ms).count
+        XCTAssertTrue((63...66).contains(extra))
+        _ = drain(&pacer, until: 10 * ms)
+        pacer.enqueue(Data(count: 150), .audio)
+        XCTAssertEqual(pacer.next(now: 10 * ms), .send(Data(count: 150), .audio))
+        var failure = pacer
+        failure.completed(failed: true)
+        pacer.completed()
+        pacer.setRate(videoKbps: 5_000, capacityKbps: 6_000)
+        let afterCapacity = drain(&pacer, from: 10 * ms, until: 30 * ms)
+        XCTAssertTrue((14...16).contains(afterCapacity.count))
+        let afterError = drain(&failure, from: 10 * ms, until: 30 * ms)
+        XCTAssertTrue((30...32).contains(afterError.count))
     }
 
     func testKeyframeLeavesAtTheHeadroomRateAfterAShortBurst() {

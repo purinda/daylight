@@ -37,6 +37,9 @@ struct DirectPacer {
     private var refilled: UInt64?
     private var audio = DatagramQueue()
     private var video = DatagramQueue()
+    private var limited = false
+    private var keyframe: (remaining: Int, rate: Double, until: UInt64)?
+    private var nextProbe: UInt64 = 0
 
     init(videoKbps: Int, datagramLength: Int = DirectTransport.maximumDatagramSize) {
         self.datagramLength = datagramLength
@@ -46,16 +49,38 @@ struct DirectPacer {
 
     var queuedDatagrams: Int { audio.count + video.count }
 
-    /// Time to release the queued video at the current rate.
+    /// Admit new pictures against the base rate, even during a probe.
     var videoBacklogSeconds: Double { Double(queuedVideoBytes) / bytesPerSecond }
 
     /// The capacity is in wire kilobits per second, every datagram included.
-    mutating func setRate(videoKbps: Int, capacityKbps: Double? = nil) {
+    mutating func setRate(videoKbps: Int, capacityKbps: Double? = nil, keyframeKbps: Double? = nil) {
         let kbps = min(Double(max(1, videoKbps)) * Self.headroom, capacityKbps.map { max(1, $0) } ?? .infinity)
+        limited = capacityKbps != nil
+        if let active = keyframe, limited || active.rate > min(2 * kbps, keyframeKbps ?? 0) * 125 {
+            keyframe = nil
+        }
         bytesPerSecond = kbps * 1000 / 8
         burstBytes = max(Double(2 * datagramLength), bytesPerSecond * Self.burstSeconds)
         tokens = min(tokens, burstBytes)
         maximumInFlight = max(8, min(64, Int(bytesPerSecond * Self.stackSeconds) / datagramLength))
+    }
+
+    /// Aim to drain a large recovery picture in one interval on a clean
+    /// path. Double the refill rate at most, without adding any initial
+    /// tokens or stack slots. Limit extra traffic to 64 KiB over normal
+    /// pacing once per second. Never accelerate earlier or later pictures.
+    mutating func beginKeyframe(datagrams: Int, fps: Int, keyframeKbps: Double?, at now: UInt64) -> Bool {
+        guard let keyframeKbps, !limited, now >= nextProbe, inFlight < maximumInFlight,
+              datagrams > 0, datagrams == video.count else { return false }
+        let demand = Double(queuedVideoBytes) * Double(fps)
+        let rate = min(demand, 2 * bytesPerSecond, keyframeKbps * 125)
+        guard rate > bytesPerSecond else { return false }
+        // Time before the probe earns only the usual credit.
+        refill(now: now, rate: bytesPerSecond)
+        let duration = min(0.06, 65_536 / (rate - bytesPerSecond))
+        keyframe = (datagrams, rate, now + UInt64(duration * 1e9))
+        nextProbe = now + 1_000_000_000
+        return true
     }
 
     mutating func enqueue(_ datagram: Data, _ priority: Priority) {
@@ -67,11 +92,19 @@ struct DirectPacer {
         }
     }
 
-    mutating func next(now: UInt64) -> Decision {
+    private mutating func refill(now: UInt64, rate: Double) {
         if let refilled, now > refilled {
-            tokens = min(burstBytes, tokens + Double(now - refilled) * bytesPerSecond / 1e9)
+            tokens = min(burstBytes, tokens + Double(now - refilled) * rate / 1e9)
         }
         refilled = max(refilled ?? now, now)
+    }
+
+    mutating func next(now: UInt64) -> Decision {
+        if let active = keyframe, now >= active.until || inFlight >= maximumInFlight {
+            keyframe = nil
+        }
+        let rate = keyframe?.rate ?? bytesPerSecond
+        refill(now: now, rate: rate)
         guard !audio.isEmpty || !video.isEmpty else { return .idle }
         guard inFlight < maximumInFlight else { return .blocked }
         if let datagram = audio.popFirst() {
@@ -81,19 +114,24 @@ struct DirectPacer {
         }
         // A positive balance releases one datagram. Debt delays the next one.
         guard tokens > 0, let datagram = video.popFirst() else {
-            let nanoseconds = UInt64(((1 - tokens) / bytesPerSecond * 1e9).rounded(.up))
+            let nanoseconds = UInt64(((1 - tokens) / rate * 1e9).rounded(.up))
             return .wait(until: now + max(1, nanoseconds))
         }
         tokens -= Double(datagram.count)
         queuedVideoBytes -= datagram.count
+        if var active = keyframe {
+            active.remaining -= 1
+            keyframe = active.remaining > 0 ? active : nil
+        }
         inFlight += 1
         return .send(datagram, .video)
     }
 
     /// The stack consumed one released datagram, successfully or not.
-    mutating func completed() {
+    mutating func completed(failed: Bool = false) {
         precondition(inFlight > 0, "Completion without a released datagram")
         inFlight -= 1
+        if failed { keyframe = nil }
     }
 
     /// Discard everything not yet released. Released datagrams stay counted
@@ -102,6 +140,7 @@ struct DirectPacer {
         audio = DatagramQueue()
         video = DatagramQueue()
         queuedVideoBytes = 0
+        keyframe = nil
     }
 }
 
