@@ -6,6 +6,9 @@ import Foundation
 protocol HostInputSink: AnyObject {
     /// A lost permission or a changed target retires this device permanently.
     var isAuthorized: Bool { get }
+    /// Synchronise relative motion with the sampled system pointer. A device
+    /// that posts motion asynchronously can return its pending position.
+    func reconcileCursor(_ observed: CGPoint?, at now: ContinuousClock.Instant) -> CGPoint?
     func handle(_ event: DLInput)
     /// Types the characters, or presses their keys while a modifier is held.
     func type(_ text: String)
@@ -15,6 +18,8 @@ protocol HostInputSink: AnyObject {
 typealias HostInputFactory = @Sendable (_ width: Int, _ height: Int) -> HostInputSink?
 
 extension HostInputSink {
+    func reconcileCursor(_ observed: CGPoint?, at now: ContinuousClock.Instant) -> CGPoint? { observed }
+
     /// Only authenticated GameStream input payloads reach this boundary.
     /// Unsupported messages, including controller capability announcements,
     /// do not create native input.

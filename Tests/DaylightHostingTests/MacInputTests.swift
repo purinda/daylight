@@ -159,6 +159,38 @@ final class MacInputTests: XCTestCase {
         XCTAssertEqual(recorder.events.last?.location, CGPoint(x: -1920, y: 879))
     }
 
+    func testIndependentCursorStartsAtTheRealPointerAndRejectsStaleSamplesAfterPosting() throws {
+        let recorder = Recorder()
+        let input = try XCTUnwrap(recorder.make())
+        let origin = CGPoint(x: -120, y: 17)
+        let before = ContinuousClock.now
+        XCTAssertEqual(input.reconcileCursor(origin, at: before), origin)
+        input.handle(packet(DL_INPUT_RELATIVE, x: 1, y: 2))
+        let moved = CGPoint(x: -119, y: 19)
+        XCTAssertEqual(recorder.events.last?.location, moved)
+        XCTAssertEqual(input.reconcileCursor(origin, at: before), moved)
+        XCTAssertEqual(input.reconcileCursor(moved, at: .now), moved)
+
+        // An external movement becomes the new origin immediately once
+        // WindowServer has caught up, even if the next event follows it.
+        XCTAssertEqual(input.reconcileCursor(origin, at: .now), origin)
+        input.handle(packet(DL_INPUT_RELATIVE, x: -2, y: 7))
+        XCTAssertEqual(recorder.events.last?.location, CGPoint(x: -122, y: 24))
+        XCTAssertEqual(input.reconcileCursor(origin, at: .now + .milliseconds(40)), origin)
+        XCTAssertNil(input.reconcileCursor(nil, at: .now))
+    }
+
+    func testIndependentCursorDoesNotReenableClicksOnLetterboxBars() throws {
+        let recorder = Recorder()
+        let input = try XCTUnwrap(recorder.make())
+        let origin = CGPoint(x: -120, y: 17)
+        _ = input.reconcileCursor(origin, at: .now)
+        input.handle(packet(DL_INPUT_ABSOLUTE, y: 95))
+        _ = input.reconcileCursor(origin, at: .now)
+        input.handle(packet(DL_INPUT_BUTTON_DOWN, 1))
+        XCTAssertTrue(recorder.events.isEmpty)
+    }
+
     func testRelativeMovementAndAuxiliaryButtonsStayOnDisplay() throws {
         let recorder = Recorder()
         let input = try XCTUnwrap(recorder.make())

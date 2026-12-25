@@ -20,6 +20,8 @@ final class MacInput: HostInputSink {
     private var keys = [CGKeyCode]()
     private var buttons = [Int64]()
     private var point: CGPoint
+    private var lastMotion: ContinuousClock.Instant?
+    private var cursorSampled = false
     private var inside = false
     private var scrollX: Int32 = 0
     private var scrollY: Int32 = 0
@@ -66,6 +68,28 @@ final class MacInput: HostInputSink {
         // The media clock checks even if the remote user is holding a key.
         if gate?.paused == true { releaseHeld() }
         return true
+    }
+
+    /// Only used when drawing the cursor separately. Match the first
+    /// relative move to the visible pointer, then follow physical mouse
+    /// moves as well. WindowServer applies a posted event asynchronously,
+    /// so don't pair an acknowledgement with a stale sample of its origin.
+    func reconcileCursor(_ observed: CGPoint?, at now: ContinuousClock.Instant) -> CGPoint? {
+        if let lastMotion, observed != point, now - lastMotion < .milliseconds(32), gate?.paused != true {
+            return point
+        }
+        lastMotion = nil
+        guard let observed, display.contains(observed) else {
+            inside = false
+            cursorSampled = false
+            return observed
+        }
+        if !cursorSampled || point != observed {
+            cursorSampled = true
+            point = observed
+            inside = true
+        }
+        return point
     }
 
     func handle(_ event: DLInput) {
@@ -198,6 +222,7 @@ final class MacInput: HostInputSink {
         event.setIntegerValueField(.mouseEventDeltaX, value: Int64(point.x - last.x))
         event.setIntegerValueField(.mouseEventDeltaY, value: Int64(point.y - last.y))
         post(event)
+        lastMotion = .now
     }
 
     private func mouse(_ type: CGEventType, number: Int64) -> CGEvent? {
