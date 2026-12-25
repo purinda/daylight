@@ -99,6 +99,32 @@ enum DirectMediaControl: Equatable, Sendable {
     }
 }
 
+extension HostCursor {
+    /// A client sends this optional media message immediately before PLAY.
+    /// A host that ignores it continues to draw its cursor in the pictures.
+    static let request = Data([DirectMediaProtocol.version, 6])
+
+    /// The same hot spot as pointerPlace, followed by the standard shape,
+    /// count of ordered input messages and the display size in Mac points.
+    /// Bit 0 means on display, bit 1 visible. Omit the shape off-display.
+    func wire(acknowledging inputs: UInt32) -> Data {
+        var data = Data([DirectMediaProtocol.version, 7])
+        switch place {
+        case .shown(let x, let y):
+            data.append(appearance.visible ? 3 : 1)
+            data.appendBig(x)
+            data.appendBig(y)
+            data.append(appearance.shape.rawValue)
+        case .elsewhere:
+            data.append(contentsOf: [0, 0, 0, 0, 0, 0])
+        }
+        data.appendBig(inputs)
+        data.appendBig(UInt16(display.width))
+        data.appendBig(UInt16(display.height))
+        return data
+    }
+}
+
 /// Cumulative counters let the host compare any two reports, even after a
 /// delay. Counters wrap, and the host compares them with modular arithmetic.
 struct DirectReceiverReport: Equatable, Sendable {

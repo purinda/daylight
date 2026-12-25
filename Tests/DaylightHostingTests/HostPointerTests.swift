@@ -1,3 +1,4 @@
+import AppKit
 import os
 import XCTest
 @testable import DaylightHosting
@@ -6,6 +7,34 @@ import XCTest
 /// the kit's, so that a change on either side which the other can't read
 /// fails here. No display or real pointer is read.
 final class HostPointerTests: XCTestCase {
+    func testCursorRecordUsesTheKitWireFormatAndNormalisedHotSpot() {
+        var cursor = HostCursor(place: .shown(x: 0, y: .max), display: CGSize(width: 1920, height: 1080),
+                                appearance: .init(shape: .pointingHand))
+        XCTAssertEqual(HostCursor.request, Data([1, 6]))
+        XCTAssertEqual(cursor.wire(acknowledging: 0x12345678),
+                       Data([1, 7, 3, 0, 0, 255, 255, 2, 0x12, 0x34, 0x56, 0x78, 7, 128, 4, 56]))
+        cursor.appearance.visible = false
+        XCTAssertEqual(cursor.wire(acknowledging: 0)[2], 1)
+        XCTAssertFalse(HostCursor.canDescribe(.infinite))
+        XCTAssertFalse(HostCursor.canDescribe(.zero))
+        XCTAssertFalse(HostCursor.canDescribe(CGRect(x: 0, y: 0, width: 65536, height: 4)))
+    }
+
+    @MainActor func testSystemCursorCopiesAreRecognisedWithoutSendingImages() {
+        _ = NSApplication.shared
+        let examples: [(NSCursor, HostCursor.Shape)] = [
+            (.arrow, .arrow), (.iBeam, .iBeam), (.pointingHand, .pointingHand),
+            (.crosshair, .crosshair), (.openHand, .openHand), (.closedHand, .closedHand),
+            (.resizeLeftRight, .resizeHorizontal), (.resizeUpDown, .resizeVertical),
+            (.operationNotAllowed, .notAllowed)
+        ]
+        for (example, expected) in examples {
+            let copy = NSCursor(image: example.image, hotSpot: example.hotSpot)
+            XCTAssertEqual(HostCursor.Appearance.read(copy), .init(shape: expected))
+        }
+        XCTAssertEqual(HostCursor.Appearance.read(nil), .init(shape: .arrow))
+    }
+
     private struct Vectors: Decodable {
         struct Message: Decodable { let name, bytes: String }
         struct Place: Decodable {

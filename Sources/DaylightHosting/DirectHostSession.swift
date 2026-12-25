@@ -80,6 +80,11 @@ final class DirectHostSession: @unchecked Sendable {
     private var media: DirectHostMedia?
     private var input: HostInputSink?
     private var pointer: HostPointerReporter?
+    private var wantsCursor = false
+    private var processedInputs: UInt32 = 0
+    // Chosen once on the session queue before starting capture. Only the
+    // media queue reads it afterwards, when opening this desktop's source.
+    private let separateCursor = OSAllocatedUnfairLock(initialState: false)
     private var timers = [DispatchSourceTimer]()
     private var streaming: Streaming?
     private var ended: Ended?
@@ -154,20 +159,28 @@ final class DirectHostSession: @unchecked Sendable {
             }
         case .success(.play) where phase == .awaitingPlay:
             play()
-        case .success(.input(let payload)) where phase == .running:
-            guard let sink = input else { return }
+        case .success(.media(let message)) where phase == .awaitingPlay:
+            if message == HostCursor.request { wantsCursor = true }
+        case .success(.input(let payload)) where phase == .starting || phase == .running:
+            // Count every message after PLAY, including keys, unsupported
+            // inputs and motion suppressed before the first picture. This
+            // counts processed messages, not events posted to WindowServer.
+            processedInputs &+= 1
+            guard phase == .running, let sink = input else { return }
             // A lost macOS permission or local takeover retires the device.
             guard sink.isAuthorized else { return retireInput() }
             sink.receive(payload)
-        case .success(.input) where phase == .awaitingPlay || phase == .starting,
-             .success(.media) where phase == .awaitingPlay:
+        case .success(.input) where phase == .awaitingPlay:
             // A client may send these as soon as it presents. As on LAN,
             // nothing reaches the desktop before the first keyframe has left,
             // and nothing is kept to replay later.
             break
         case .success(.media(let message)) where phase == .starting || phase == .running:
-            if case .pointerPlaces(let wanted)? = DirectMediaControl(wire: message) { pointer?.request(wanted) }
-            else { media?.receiveControl(message) }
+            if case .pointerPlaces(let wanted)? = DirectMediaControl(wire: message) {
+                // Zoom may stop following, but an independent cursor is
+                // required throughout playback once omitted from capture.
+                if !separateCursor.withLock({ $0 }) { pointer?.request(wanted) }
+            } else if message != HostCursor.request { media?.receiveControl(message) }
         case .success(.end):
             finish(.disconnected, notify: false)
         case .success:
@@ -196,18 +209,20 @@ final class DirectHostSession: @unchecked Sendable {
     private func launch(_ granted: DirectAdmission) {
         admission = granted
         let configuration = granted.reply.media
+        var desktop = granted.desktop
+        if let cursor = desktop.cursor, granted.reply.inputAllowed, desktop.input != nil {
+            let standard = desktop.open
+            desktop.open = { [separateCursor] width, height, fps, failed in
+                let open = separateCursor.withLock { $0 } ? cursor.open : standard
+                return try open(width, height, fps, failed)
+            }
+        }
         do {
-            media = try granted.media(configuration, granted.desktop, link.transport, { [weak self] message in
+            media = try granted.media(configuration, desktop, link.transport, { [weak self] message in
                 self?.channel.send(.media(message))
             }, { [weak self] _ in self?.fail(.mediaFailed) })
         } catch {
             return finish(.mediaFailed, notify: true)
-        }
-        if let place = granted.desktop.pointer {
-            pointer = HostPointerReporter(queue: queue, place: { place(configuration.width, configuration.height) },
-                                          send: { [channel] message, sent in
-                channel.send(.media(message)) { _ in sent() }
-            })
         }
         phase = .awaitingPlay
         channel.send(.launched(granted.reply))
@@ -220,6 +235,23 @@ final class DirectHostSession: @unchecked Sendable {
     private func play() {
         guard let granted = admission, let media else { return finish(.protocolError, notify: true) }
         phase = .starting
+        let configuration = granted.reply.media
+        let send: HostPointerReporter.Send = { [channel] message, sent in
+            channel.send(.media(message)) { _ in sent() }
+        }
+        if wantsCursor, granted.reply.inputAllowed, granted.desktop.input != nil,
+           let sample = granted.desktop.cursor?.begin() {
+            separateCursor.withLock { $0 = true }
+            pointer = HostPointerReporter(queue: queue, record: { [weak self] in
+                let cursor = sample(configuration.width, configuration.height, self?.input)
+                return cursor.wire(acknowledging: self?.processedInputs ?? 0)
+            }, send: send)
+            pointer?.request(true)
+        } else if let place = granted.desktop.pointer {
+            pointer = HostPointerReporter(queue: queue, place: {
+                place(configuration.width, configuration.height)
+            }, send: send)
+        }
         let id = granted.id
         // A first picture that never leaves would otherwise hold the desktop
         // and its link indefinitely, since keepalives continue.

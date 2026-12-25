@@ -313,6 +313,23 @@ on an explicit unprivileged port at 127.0.0.1. It refuses redirects.
    times a second and never with more than one on its way. It sends none
    until asked, and says only that the pointer is elsewhere while it is on a
    display that isn't shared.
+
+   Clients able to render a cursor locally may send media message `01 06`
+   immediately before PLAY. A host with input permission and a compatible
+   display switches off cursor capture for this session only. Its first
+   `01 07` record confirms this choice. The client must wait for that record
+   before drawing an overlay. An older host or a view-only session keeps the
+   cursor in the video. The choice cannot change during playback.
+
+   Each record carries the click point relative to the whole picture, a
+   standard shape, visibility, display dimensions in Mac points and the
+   number of ordered input messages processed since PLAY, including keys.
+   The client can apply only movement still in flight. This also lets an
+   external mouse move the pointer without waiting for another picture.
+   Custom cursor artwork stays on the host. Unrecognised cursors use an
+   arrow and the host hides the overlay on other displays. macOS does not
+   expose all cursor-hiding states through supported public APIs.
+
    Clipboard and files use one more stream of the same connection, bound by
    the same gate and Rust grant check as on LAN, and only in directions both
    Macs allow. Cancelling a wait for that stream ends only that wait, and a

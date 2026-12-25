@@ -24,6 +24,7 @@ final class DirectHostStartupTests: LoopbackTestCase {
         let controller: DirectTestController
         let media: FakeDirectMediaFactory
         let input: RecordingInput
+        let openCapture: HostDesktop.Open
         /// Input devices the desktop opened.
         let opened: OSAllocatedUnfairLock<Int>
         let streamed: OSAllocatedUnfairLock<Int>
@@ -31,6 +32,7 @@ final class DirectHostStartupTests: LoopbackTestCase {
     }
 
     private func startSession(gate: DirectStartGate, timeouts: DirectHostSession.Timeouts,
+                              cursor: HostCursorSource? = nil, inputAllowed: Bool = true,
                               pointer: HostDesktop.Pointer? = nil) async throws -> Started {
         let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter(),
                                               store: HostIdentityStore(storage: MemoryHostIdentityStorage())))
@@ -47,13 +49,17 @@ final class DirectHostStartupTests: LoopbackTestCase {
         let desktop = HostDesktop(input: { _, _ in
             opened.withLock { $0 += 1 }
             return input
-        }, pointer: pointer, open: HostDesktop.synthetic.open)
+        }, pointer: pointer, cursor: cursor, open: HostDesktop.synthetic.open)
         let configuration = try XCTUnwrap(DirectMediaConfiguration(
             width: 1280, height: 720, fps: 60, codec: .h264, startBitrateKbps: 10_000,
             maximumBitrateKbps: 10_000, audio: false))
-        let admission = DirectAdmission(id: UUID(), reply: DirectLaunchReply(media: configuration, inputAllowed: true,
+        let capture = OSAllocatedUnfairLock<HostDesktop.Open?>(initialState: nil)
+        let admission = DirectAdmission(id: UUID(), reply: DirectLaunchReply(media: configuration, inputAllowed: inputAllowed,
                                                                              sharing: []),
-                                        desktop: desktop, media: media.factory)
+                                        desktop: desktop, media: { config, source, transport, send, fail in
+            capture.withLock { $0 = source.open }
+            return try media.factory(config, source, transport, send, fail)
+        })
         let session = DirectHostSession(link: link, peer: peer, timeouts: timeouts)
         let streamed = OSAllocatedUnfairLock(initialState: 0)
         let ended = OSAllocatedUnfairLock(initialState: [DirectEndReason]())
@@ -66,7 +72,8 @@ final class DirectHostStartupTests: LoopbackTestCase {
             throw CancellationError()
         }
         return Started(host: host, session: session, link: link, controller: controller, media: media,
-                       input: input, opened: opened, streamed: streamed, ended: ended)
+                       input: input, openCapture: try XCTUnwrap(capture.withLock { $0 }),
+                       opened: opened, streamed: streamed, ended: ended)
     }
 
     /// Play, then wait until capture has begun to start.
@@ -101,6 +108,71 @@ final class DirectHostStartupTests: LoopbackTestCase {
         started.controller.channel.send(.input(keyA))
         try await until { started.input.count == 1 }
         XCTAssertEqual(started.ended.withLock { $0 }, [])
+    }
+
+    func testIndependentCursorMatchesCaptureAndCountsInputEvenDuringStartup() async throws {
+        let gate = DirectStartGate()
+        let opened = OSAllocatedUnfairLock(initialState: false)
+        let cursor = OSAllocatedUnfairLock(initialState: HostCursor(place: .shown(x: 0, y: .max),
+            display: CGSize(width: 1920, height: 1080), appearance: .init(shape: .pointingHand)))
+        let source = HostCursorSource(open: { width, height, rate, failed in
+            opened.withLock { $0 = true }
+            return try HostDesktop.synthetic.open(width, height, rate, failed)
+        }, begin: {
+            { _, _, _ in cursor.withLock { $0 } }
+        })
+        let started = try await startSession(gate: gate, timeouts: .standard, cursor: source)
+        defer { started.controller.close(); started.host.stop() }
+        let channel = started.controller.channel
+        channel.send(.media(Data([1, 6])))
+        let media = try await play(started)
+        try started.openCapture(320, 180, 60, {}).stop()
+        XCTAssertTrue(opened.withLock { $0 })
+        try await sendInputAndSettle(started, media, marker: 1)
+        XCTAssertEqual(started.input.count, 0)
+        gate.release()
+        let first = try await started.controller.message()
+        XCTAssertEqual(first, .media(Data([1, 7, 3, 0, 0, 255, 255, 2, 0, 0, 0, 1, 7, 128, 4, 56])))
+        // Stopping zoom following must not disable the only cursor.
+        channel.send(.media(DirectMediaControl.pointerPlaces(wanted: false).wire))
+        try await sendInputAndSettle(started, media, marker: 2)
+        let second = try await started.controller.message()
+        XCTAssertEqual(second, .media(cursor.withLock { $0.wire(acknowledging: 2) }))
+        XCTAssertEqual(started.input.count, 1)
+        // A shape-only change and an external movement require no input.
+        cursor.withLock { $0.appearance.shape = .iBeam }
+        let changed = try await started.controller.message()
+        XCTAssertEqual(changed, .media(cursor.withLock { $0.wire(acknowledging: 2) }))
+        cursor.withLock { $0 = HostCursor(place: .elsewhere, display: $0.display) }
+        let gone = try await started.controller.message()
+        XCTAssertEqual(gone, .media(Data([1, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 7, 128, 4, 56])))
+    }
+
+    func testReadOnlyLateAndUnsupportedCursorRequestsLeaveTheCursorInCapture() async throws {
+        for (allowed, early, supported) in [(false, true, true), (true, false, true), (true, true, false)] {
+            let gate = DirectStartGate()
+            let source = HostCursorSource(open: { _, _, _, _ in
+                XCTFail("Removed a cursor from capture without negotiating it")
+                throw CancellationError()
+            }, begin: {
+                if supported { XCTFail("Started tracking a cursor without permission or before opt-in") }
+                return nil
+            })
+            let started = try await startSession(gate: gate, timeouts: .standard, cursor: source,
+                                                 inputAllowed: allowed)
+            defer { started.controller.close(); started.host.stop() }
+            let channel = started.controller.channel
+            channel.send(.media(early ? HostCursor.request : Data([1, 6, 0])))
+            let media = try await play(started)
+            channel.send(.media(HostCursor.request))
+            try await sendInputAndSettle(started, media, marker: 1)
+            try started.openCapture(320, 180, 60, {}).stop()
+            gate.release()
+            try await until { started.streamed.withLock { $0 } == 1 }
+            started.session.end(.endedByHost)
+            let last = try await started.controller.message()
+            XCTAssertEqual(last, .end(.endedByHost))
+        }
     }
 
     func testThePointersPlaceGoesOnlyToADeviceThatAsksAndOnlyOnceCaptureRuns() async throws {

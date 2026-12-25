@@ -57,19 +57,23 @@ final class HostPointerReporter: @unchecked Sendable {
     static let interval = DispatchTimeInterval.nanoseconds(1_000_000_000 / 60)
 
     private let queue: DispatchQueue
-    private let place: () -> HostPointerPlace
+    private let record: () -> Data
     private let send: Send
     private var wanted = false
     private var open = false
     private var sending = false
     /// The last place sent since the device last asked to begin.
-    private var last: HostPointerPlace?
+    private var last: Data?
     private var timer: DispatchSourceTimer?
 
     /// - Parameter send: calls `sent` on `queue` once the message has left.
-    init(queue: DispatchQueue, place: @escaping () -> HostPointerPlace, send: @escaping Send) {
+    convenience init(queue: DispatchQueue, place: @escaping () -> HostPointerPlace, send: @escaping Send) {
+        self.init(queue: queue, record: { DirectMediaControl.pointerPlace(place()).wire }, send: send)
+    }
+
+    init(queue: DispatchQueue, record: @escaping () -> Data, send: @escaping Send) {
         self.queue = queue
-        self.place = place
+        self.record = record
         self.send = send
     }
 
@@ -116,10 +120,10 @@ final class HostPointerReporter: @unchecked Sendable {
     private func report() {
         // Whatever the pointer does meanwhile, the next turn sends where it is then.
         guard timer != nil, !sending else { return }
-        let place = place()
-        guard place != last else { return }
-        last = place
+        let current = record()
+        guard current != last else { return }
+        last = current
         sending = true
-        send(DirectMediaControl.pointerPlace(place).wire) { [weak self] in self?.sending = false }
+        send(current) { [weak self] in self?.sending = false }
     }
 }

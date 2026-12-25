@@ -28,7 +28,8 @@ struct HostDesktop: Sendable {
     let input: HostInputFactory?
     /// Nil for a desktop that can't say.
     let pointer: Pointer?
-    let open: Open
+    let cursor: HostCursorSource?
+    var open: Open
 
     // The datagram boundary sees sealed packets only. Exercising loss here
     // leaves encoding, sequencing, parity and the client's decoder intact.
@@ -48,9 +49,11 @@ struct HostDesktop: Sendable {
         }
     }
 
-    init(input: HostInputFactory? = nil, pointer: Pointer? = nil, open: @escaping Open) {
+    init(input: HostInputFactory? = nil, pointer: Pointer? = nil, cursor: HostCursorSource? = nil,
+         open: @escaping Open) {
         self.input = input
         self.pointer = pointer
+        self.cursor = cursor
         self.open = open
     }
 
@@ -60,12 +63,16 @@ struct HostDesktop: Sendable {
         if remoteInput {
             input = { width, height in MacInput(displayID: id, width: width, height: height, gate: gate) }
         } else { input = nil }
+        func capture(showsCursor: Bool) -> Open {
+            { width, height, fps, failed in
+                DisplayCapture(displayID: id, width: width, height: height, fps: fps,
+                               systemAudio: systemAudio, showsCursor: showsCursor, failed: failed)
+            }
+        }
+        let cursor = HostCursorSource.display(id, open: capture(showsCursor: false))
         return HostDesktop(input: input, pointer: {
             HostPointerPlace.current(on: id, width: $0, height: $1)
-        }) { width, height, fps, failed in
-            DisplayCapture(displayID: id, width: width, height: height, fps: fps,
-                           systemAudio: systemAudio, failed: failed)
-        }
+        }, cursor: cursor, open: capture(showsCursor: true))
     }
 
     static let synthetic = HostDesktop { width, height, _, _ in

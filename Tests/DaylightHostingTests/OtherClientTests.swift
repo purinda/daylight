@@ -177,9 +177,16 @@ final class OtherClientTests: LoopbackTestCase {
         let settings = HostRuntime.SavedHosting(inputReady: true, directMedia: media.host) { access in
             let factory: HostInputFactory?
             if access.input { factory = { _, _ in input } } else { factory = nil }
-            return HostDesktop(input: factory, pointer: { input.place(width: $0, height: $1) }, open: { width, height, _, _ in
+            let open: HostDesktop.Open = { width, height, _, _ in
                 try DirectMediaNoiseSource(width: width, height: height)
-            })
+            }
+            let cursor = HostCursorSource(open: open) {
+                { width, height, _ in
+                    HostCursor(place: input.place(width: width, height: height),
+                               display: CGSize(width: width, height: height))
+                }
+            }
+            return HostDesktop(input: factory, pointer: { input.place(width: $0, height: $1) }, cursor: cursor, open: open)
         }
         let run = try await host.start(name: "Harbor", on: .loopback, streaming: true, sharing: true,
                                        allowHEVC: true, savedHosting: settings)
