@@ -19,6 +19,7 @@ final class DisplayCapture: HostMediaSource, @unchecked Sendable {
     private let height: Int
     private let fps: Int
     private let systemAudio: Bool
+    private let showsCursor: Bool
     private let failed: @Sendable () -> Void
     private let open: Open
     private let control = DispatchQueue(label: "app.daylight.host.capture.control", qos: .userInitiated)
@@ -34,13 +35,14 @@ final class DisplayCapture: HostMediaSource, @unchecked Sendable {
     private var audio = StereoRing()
 
     init(displayID: CGDirectDisplayID, width: Int, height: Int, fps: Int, systemAudio: Bool,
-         open: @escaping Open = { try await NativeSession.open($0, $1, $2) },
+         showsCursor: Bool = true, open: @escaping Open = { try await NativeSession.open($0, $1, $2) },
          failed: @escaping @Sendable () -> Void) {
         self.displayID = displayID
         self.width = width
         self.height = height
         self.fps = fps
         self.systemAudio = systemAudio
+        self.showsCursor = showsCursor
         self.failed = failed
         self.open = open
     }
@@ -117,17 +119,27 @@ final class DisplayCapture: HostMediaSource, @unchecked Sendable {
         lock.withLock { audio.drain(into: buffer) }
     }
 
+    /// A faster negotiated clock cannot make a slower display produce more
+    /// surfaces. Zero denotes unknown or variable refresh. Keep the requested
+    /// rate then, and round fractional modes such as 59.94 Hz up to 60.
+    static func captureRate(requested: Int, refresh: Double) -> Int {
+        guard requested > 60, refresh >= 1, refresh < Double(requested) else { return requested }
+        return Int(refresh.rounded(.up))
+    }
+
     private func configuration() -> SCStreamConfiguration {
         let config = SCStreamConfiguration()
         config.width = width
         config.height = height
-        config.minimumFrameInterval = CMTime(value: 1, timescale: Int32(fps))
+        let refresh = fps > 60 ? CGDisplayCopyDisplayMode(displayID)?.refreshRate ?? 0 : 0
+        let rate = Self.captureRate(requested: fps, refresh: refresh)
+        config.minimumFrameInterval = CMTime(value: 1, timescale: Int32(rate))
         config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         config.colorMatrix = kCVImageBufferYCbCrMatrix_ITU_R_709_2
         config.colorSpaceName = CGColorSpace.itur_709
         config.backgroundColor = CGColor.black
         config.preservesAspectRatio = true
-        config.showsCursor = true
+        config.showsCursor = showsCursor
         // Three surfaces in VideoToolbox, the newest frame and a free slot.
         config.queueDepth = 5
         config.capturesAudio = systemAudio

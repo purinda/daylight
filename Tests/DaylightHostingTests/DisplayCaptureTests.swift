@@ -57,6 +57,25 @@ final class DisplayCaptureTests: XCTestCase {
         }
     }
 
+    func testCursorFreeCaptureMustBeRequestedExplicitly() async throws {
+        let capture = DisplayCapture(displayID: 42, width: 320, height: 180, fps: 60, systemAudio: false,
+                                     showsCursor: false, open: { _, config, _ in
+            XCTAssertFalse(config.showsCursor)
+            return Session()
+        }, failed: { XCTFail("Unexpected capture failure") })
+        try await capture.start()
+        capture.stop()
+    }
+
+    func testOnlyHighRateCaptureIsBoundedByAKnownDisplayRefresh() {
+        XCTAssertEqual(DisplayCapture.captureRate(requested: 120, refresh: 59.94), 60)
+        XCTAssertEqual(DisplayCapture.captureRate(requested: 120, refresh: 90), 90)
+        XCTAssertEqual(DisplayCapture.captureRate(requested: 120, refresh: 144), 120)
+        XCTAssertEqual(DisplayCapture.captureRate(requested: 120, refresh: 0), 120)
+        XCTAssertEqual(DisplayCapture.captureRate(requested: 120, refresh: .nan), 120)
+        XCTAssertEqual(DisplayCapture.captureRate(requested: 60, refresh: 50), 60)
+    }
+
     func testNewestSurfaceSurvivesIdleAndIsClearedOnStop() async throws {
         let capture = makeCapture()
         let first = try CaptureSamples.video(.started)
