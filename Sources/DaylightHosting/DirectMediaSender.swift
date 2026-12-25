@@ -20,6 +20,8 @@ final class DirectMediaSender: @unchecked Sendable {
         var forcedKeyframes = 0
         /// Picture intervals skipped because the pacer still held video.
         var skippedTicks = 0
+        /// Picture intervals intentionally idle because capture hasn't changed.
+        var idleTicks = 0
         var datagrams = 0
         var bytes = 0
         var sendErrors = 0
@@ -76,6 +78,7 @@ final class DirectMediaSender: @unchecked Sendable {
     private var pacingDeadline: UInt64?
     private var keyframeTimer: DispatchSourceTimer?
     private var lastVideoTick: UInt64?
+    private var cadence = DirectVideoCadence()
     private var preparingVideo = false
     private var forceKeyframe = true
     private var sequence: UInt32 = 0
@@ -262,6 +265,15 @@ final class DirectMediaSender: @unchecked Sendable {
     private func prepareLatestVideo() {
         guard phase == .running, !preparingVideo, let tick = lastVideoTick, let source, let encoder,
               source.hasVideo else { return }
+        // The worker may see a newer surface. Recording this earlier generation
+        // can repeat a picture but never hides an update between the two reads.
+        let generation = (source as? VersionedVideoSource)?.videoGeneration
+        let time = now
+        let urgent = forceKeyframe || !firstKeyframeSent
+        guard cadence.shouldSubmit(generation, forced: urgent, at: time) else {
+            counters.withLock { $0.idleTicks += 1 }
+            return
+        }
         // Never let video wait in the pacer for more than one picture interval.
         guard pacer.videoBacklogSeconds <= 1 / Double(configuration.fps) else {
             counters.withLock { $0.skippedTicks += 1 }
@@ -291,6 +303,7 @@ final class DirectMediaSender: @unchecked Sendable {
             self?.queue.async {
                 guard let self, self.encoder === encoder else { return }
                 self.preparingVideo = false
+                if submitted { self.cadence.submitted(generation, forced: urgent, at: time) }
                 if force && !submitted { self.forceKeyframe = true }
                 if self.lastVideoTick != tick { self.prepareLatestVideo() }
             }

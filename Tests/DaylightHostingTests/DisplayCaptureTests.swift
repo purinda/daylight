@@ -85,14 +85,45 @@ final class DisplayCaptureTests: XCTestCase {
         try await capture.start()
         capture.receive(try CaptureSamples.attach(.started, to: CaptureSamples.pcm([0], planar: true)), type: .screen)
         XCTAssertNil(capture.latestVideo())
+        XCTAssertEqual(capture.videoGeneration, 0)
         capture.receive(first, type: .screen)
         XCTAssertTrue(capture.latestVideo() === first.imageBuffer)
+        XCTAssertEqual(capture.videoGeneration, 1)
         capture.receive(second, type: .screen)
         capture.receive(try CaptureSamples.video(.idle), type: .screen)
         XCTAssertTrue(capture.latestVideo() === second.imageBuffer)
+        XCTAssertEqual(capture.videoGeneration, 2)
         capture.stop()
         capture.receive(second, type: .screen)
         XCTAssertNil(capture.latestVideo())
+        XCTAssertEqual(capture.videoGeneration, 2)
+    }
+
+    func testDirectIdleDisplayRefinesThenKeepsDecoderAliveAndAnswersRecovery() async throws {
+        let capture = makeCapture(audio: false, open: { _, _, capture in
+            Session(begin: { [weak capture] started in
+                do {
+                    capture?.receive(try CaptureSamples.video(.complete), type: .screen)
+                    started(nil)
+                } catch { started(error) }
+            })
+        })
+        let desktop = HostDesktop { _, _, _, _ in capture }
+        let (host, client) = DirectMediaTestLink.pair()
+        let session = try DirectMediaTestSession(.test(width: 320, height: 180), desktop: desktop,
+                                                 host: host, client: client)
+        defer { session.stop() }
+        try await session.start()
+        try await eventually { session.decoder.accepted > 0 }
+        capture.receive(try CaptureSamples.video(.idle), type: .screen)
+        try await Task.sleep(for: .milliseconds(1_300))
+        XCTAssertTrue((5...11).contains(session.decoder.accepted), "\(session.decoder.accepted) pictures")
+        XCTAssertGreaterThan(session.sender.statistics.idleTicks, 40)
+        XCTAssertEqual(session.sender.statistics.keyframeRequests, 0)
+        session.sender.receiveControl(DirectMediaControl.keyframeRequest(newestFrame: nil).wire)
+        try await eventually { session.sender.statistics.keyframes >= 2 }
+        XCTAssertEqual(session.sender.statistics.forcedKeyframes, 1)
+        session.assertNoFailures()
     }
 
     func testTerminalVideoStatusOrInvalidSizeEndsCaptureAndPurgesBothQueues() async throws {

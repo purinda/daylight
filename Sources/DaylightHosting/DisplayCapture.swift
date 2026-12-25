@@ -4,7 +4,7 @@ import ScreenCaptureKit
 
 /// A single authenticated launch owns one capture. Opening or closing the
 /// stream never blocks the media clock, even if ScreenCaptureKit is busy.
-final class DisplayCapture: HostMediaSource, @unchecked Sendable {
+final class DisplayCapture: VersionedVideoSource, @unchecked Sendable {
     enum Failure: Error { case invalidConfiguration, permissionDenied, displayUnavailable, invalidAudio }
 
     protocol Session: AnyObject, Sendable {
@@ -32,6 +32,7 @@ final class DisplayCapture: HostMediaSource, @unchecked Sendable {
     private var session: (any Session)?
     private var pending: CheckedContinuation<Void, Error>?
     private var latest: CVPixelBuffer?
+    private var generation: UInt64 = 0
     private var audio = StereoRing()
 
     init(displayID: CGDirectDisplayID, width: Int, height: Int, fps: Int, systemAudio: Bool,
@@ -110,6 +111,7 @@ final class DisplayCapture: HostMediaSource, @unchecked Sendable {
     }
 
     var hasVideo: Bool { lock.withLock { latest != nil } }
+    var videoGeneration: UInt64 { lock.withLock { generation } }
 
     func latestVideo() -> CVPixelBuffer? {
         lock.withLock { latest }
@@ -165,7 +167,10 @@ final class DisplayCapture: HostMediaSource, @unchecked Sendable {
                   CVPixelBufferGetPixelFormatType(pixels) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
             else { return finish(reportFailure: true) }
             lock.withLock {
-                if !stopped { latest = pixels }
+                if !stopped {
+                    latest = pixels
+                    generation &+= 1
+                }
             }
         } else if type == .audio, systemAudio {
             do { try receiveAudio(sample) }
