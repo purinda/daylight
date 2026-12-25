@@ -121,10 +121,12 @@ final class DirectMediaSender: @unchecked Sendable {
         counters.withLock { $0.bitrateKbps = configuration.startBitrateKbps }
         queue.setSpecific(key: key, value: true)
         audio = try configuration.audio ? DirectAudioSender() : nil
-        // The first submitted picture is a keyframe.
+        // The direct receiver explicitly requests recovery. Keep a periodic
+        // safety net without a large picture interrupting motion every GOP.
         encoder = try HostVideoEncoder(width: configuration.width, height: configuration.height,
                                        fps: configuration.fps, bitrateKbps: configuration.startBitrateKbps,
-                                       codec: configuration.codec) { [weak self] bytes, keyframe, ticks in
+                                       codec: configuration.codec, maximumKeyframeSeconds: 120) {
+            [weak self] bytes, keyframe, ticks in
             self?.queue.async { self?.send(bytes, keyframe: keyframe, ticks: ticks) }
         }
     }

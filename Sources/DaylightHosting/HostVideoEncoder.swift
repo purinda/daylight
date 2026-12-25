@@ -49,8 +49,10 @@ final class HostVideoEncoder: @unchecked Sendable {
     private let output: @Sendable (Data, Bool, UInt32) -> Void
 
     init(width: Int, height: Int, fps: Int, bitrateKbps: Int, codec: HostVideoCodec = .h264,
+         maximumKeyframeSeconds: Int? = nil,
          output: @escaping @Sendable (Data, Bool, UInt32) -> Void) throws {
         guard Self.validSize(width, height), (1...240).contains(fps),
+              maximumKeyframeSeconds.map({ (1...Int(Int32.max) / fps).contains($0) }) ?? true,
               (1...500_000).contains(bitrateKbps) else { throw Failure.configuration }
         self.width = width
         self.height = height
@@ -76,6 +78,10 @@ final class HostVideoEncoder: @unchecked Sendable {
             kVTCompressionPropertyKey_ExpectedFrameRate: fps,
             kVTCompressionPropertyKey_AverageBitRate: bitrateKbps * 1000
         ]
+        if let maximumKeyframeSeconds {
+            settings[kVTCompressionPropertyKey_MaxKeyFrameInterval] = maximumKeyframeSeconds * fps
+            settings[kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration] = maximumKeyframeSeconds
+        }
         if codec == .hevc {
             // No lookahead or references spanning a forced random-access frame.
             settings[kVTCompressionPropertyKey_ProfileLevel] = kVTProfileLevel_HEVC_Main_AutoLevel

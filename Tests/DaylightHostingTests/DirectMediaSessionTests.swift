@@ -16,6 +16,25 @@ final class DirectMediaSessionTests: XCTestCase {
         return datagram.payload.withUnsafeBytes { DirectVideoSender.frame(of: $0) }
     }
 
+    func testDirectHEVCAvoidsPeriodicKeyframeBurstsAndStillAnswersRecovery() async throws {
+        let (host, client) = DirectMediaTestLink.pair()
+        let config = DirectMediaConfiguration.test(width: 1920, height: 1080, codec: .hevc, start: 5_000)
+        let session = try DirectMediaTestSession(config, host: host, client: client)
+        defer { session.stop() }
+        try await session.start()
+        try await eventually { session.decoder.accepted >= 75 }
+        let before = session.decoder.offered
+        XCTAssertEqual(session.sender.statistics.keyframes, 1)
+        session.sender.receiveControl(DirectMediaControl.keyframeRequest(newestFrame: nil).wire)
+        try await eventually {
+            session.decoder.offers.dropFirst(before).contains {
+                $0.accepted && DirectMediaTestDecoder.isKeyframe($0.bytes, codec: .hevc)
+            }
+        }
+        XCTAssertEqual(session.sender.statistics.forcedKeyframes, 1)
+        session.assertNoFailures()
+    }
+
     func testLostPicturesBringAKeyframeAndDecodingResumes() async throws {
         var path = DirectMediaTestLink.Path()
         path.drop = { DirectMediaSessionTests.frame(of: $0).map { (20...22).contains($0) } ?? false }
