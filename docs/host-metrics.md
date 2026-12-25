@@ -43,6 +43,14 @@ file stays on this Mac. The recorder sends no new network traffic.
   surface read until the encoder output reaches the sender queue. This
   excludes acquisition of the displayed screen, transmission, decoding
   and presentation. A frame dropped before output has no duration sample.
+- **idleTicks** counts checks that intentionally skipped encoding an unchanged
+  display. A stationary desktop should have many of these. **pacerSkippedTicks**
+  counts checks deferred because queued video exceeded a frame interval.
+  Neither counter measures missing packets or what the client presented.
+- **keyframeSendMS** measures time from queuing a complete keyframe until
+  the host hands its last datagram to the transport. Only completed samples
+  after the initial picture count. **acceleratedKeyframes** counts keyframes
+  that started with extra pacing headroom, including probes cut short.
 - **missing** counts media datagram gaps through the highest sequence seen
   in the last report. Divide by **datagrams** for the estimated loss fraction.
   Late arrivals can fill gaps. The count excludes outstanding datagrams

@@ -273,11 +273,17 @@ final class DirectMediaSender: @unchecked Sendable {
         let urgent = forceKeyframe || !firstKeyframeSent
         guard cadence.shouldSubmit(generation, forced: urgent, at: time) else {
             counters.withLock { $0.idleTicks += 1 }
+            #if DEBUG || DAYLIGHT_HOST_METRICS
+            metrics?.deferred(.idle)
+            #endif
             return
         }
         // Never let video wait in the pacer for more than one picture interval.
         guard pacer.videoBacklogSeconds <= 1 / Double(configuration.fps) else {
             counters.withLock { $0.skippedTicks += 1 }
+            #if DEBUG || DAYLIGHT_HOST_METRICS
+            metrics?.deferred(.backlog)
+            #endif
             return
         }
         preparingVideo = true
@@ -348,6 +354,9 @@ final class DirectMediaSender: @unchecked Sendable {
         let accelerated = keyframe && pacer.beginKeyframe(datagrams: videoQueued - previous,
                                                          fps: configuration.fps,
                                                          keyframeKbps: bitrate?.keyframeKbps(at: time), at: time)
+        #if DEBUG || DAYLIGHT_HOST_METRICS
+        if keyframe, frame != nil { metrics?.queuedKeyframe(at: time, accelerated: accelerated) }
+        #endif
         encodedBytes += UInt64(bytes.count)
         let queued = pacer.queuedDatagrams, unprotected = !parity
         counters.withLock {
@@ -548,6 +557,9 @@ final class DirectMediaSender: @unchecked Sendable {
                     if let keyframe = keyframeEnd, videoReleased >= keyframe.end {
                         keyframeEnd = nil
                         keyframes.sent(keyframe: keyframe.frame, at: time)
+                        #if DEBUG || DAYLIGHT_HOST_METRICS
+                        metrics?.releasedKeyframe(at: now)
+                        #endif
                     }
                 }
             case .blocked, .idle:

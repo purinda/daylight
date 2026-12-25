@@ -10,6 +10,8 @@ final class DirectHostMetrics: Sendable {
     static let enabled = ProcessInfo.processInfo.environment["DAYLIGHT_HOST_METRICS"] == "1"
     private static let output = DispatchQueue(label: "app.daylight.host.metrics", qos: .utility)
 
+    enum DeferredVideo { case idle, backlog }
+
     struct Distribution: Encodable, Equatable {
         let count: Int
         let median: Double
@@ -30,6 +32,11 @@ final class DirectHostMetrics: Sendable {
         private var previous: Double?
         private var missed = 0
         private var frames: [Double] = []
+        private var idleTicks = 0
+        private var pacerSkippedTicks = 0
+        private var acceleratedKeyframes = 0
+        private var keyframeStart: UInt64?
+        private var keyframeTimes: [Double] = []
         private var queues: [Double] = []
         private var report: DirectReceiverReport?
 
@@ -48,6 +55,28 @@ final class DirectHostMetrics: Sendable {
         mutating func frame(nanoseconds: UInt64) {
             if frames.count < seconds * DirectMediaConfiguration.frameRates.upperBound {
                 frames.append(Double(nanoseconds) / 1_000_000)
+            }
+        }
+
+        mutating func deferred(_ reason: DeferredVideo) {
+            switch reason {
+            case .idle: idleTicks += 1
+            case .backlog: pacerSkippedTicks += 1
+            }
+        }
+
+        // The sender tracks the newest queued keyframe until its last
+        // datagram is released. An incomplete one never gets a duration.
+        mutating func queuedKeyframe(at time: UInt64, accelerated: Bool) {
+            keyframeStart = time
+            if accelerated { acceleratedKeyframes += 1 }
+        }
+
+        mutating func releasedKeyframe(at time: UInt64) {
+            defer { keyframeStart = nil }
+            if let keyframeStart, time >= keyframeStart,
+               keyframeTimes.count < seconds * DirectMediaConfiguration.frameRates.upperBound {
+                keyframeTimes.append(Double(time - keyframeStart) / 1_000_000)
             }
         }
 
@@ -71,7 +100,9 @@ final class DirectHostMetrics: Sendable {
             }
             return Summary(seconds: duration, roundTripMS: Distribution(trips), missedPings: missed,
                            rttChangeMS: Distribution(differences), queueMS: Distribution(queues),
-                           hostFrameMS: Distribution(frames), datagrams: expected, missing: gaps,
+                           hostFrameMS: Distribution(frames), idleTicks: idleTicks,
+                           pacerSkippedTicks: pacerSkippedTicks, keyframeSendMS: Distribution(keyframeTimes),
+                           acceleratedKeyframes: acceleratedKeyframes, datagrams: expected, missing: gaps,
                            skippedFrames: report?.skippedPictures, recoveredPackets: report?.recoveredPackets)
         }
     }
@@ -83,6 +114,10 @@ final class DirectHostMetrics: Sendable {
         let rttChangeMS: Distribution?
         let queueMS: Distribution?
         let hostFrameMS: Distribution?
+        let idleTicks: Int
+        let pacerSkippedTicks: Int
+        let keyframeSendMS: Distribution?
+        let acceleratedKeyframes: Int
         let datagrams: Int?
         let missing: Int?
         let skippedFrames: UInt32?
@@ -110,6 +145,11 @@ final class DirectHostMetrics: Sendable {
 
     func ping(_ time: Duration?) { state.withLock { $0?.ping(time) } }
     func frame(nanoseconds: UInt64) { state.withLock { $0?.frame(nanoseconds: nanoseconds) } }
+    func deferred(_ reason: DeferredVideo) { state.withLock { $0?.deferred(reason) } }
+    func queuedKeyframe(at time: UInt64, accelerated: Bool) {
+        state.withLock { $0?.queuedKeyframe(at: time, accelerated: accelerated) }
+    }
+    func releasedKeyframe(at time: UInt64) { state.withLock { $0?.releasedKeyframe(at: time) } }
     func feedback(_ value: DirectReceiverReport) { state.withLock { $0?.feedback(value) } }
 
     /// Begin after the first picture. The session's serial queue calls this

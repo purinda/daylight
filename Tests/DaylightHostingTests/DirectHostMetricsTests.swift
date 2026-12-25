@@ -49,6 +49,28 @@ final class DirectHostMetricsTests: XCTestCase {
         XCTAssertNil(samples.summary(duration: 3).missing)
     }
 
+    func testIdleAndBackloggedTicksAreSeparateFromClientLossAndCompletedKeyframes() {
+        var samples = DirectHostMetrics.Measurements()
+        samples.deferred(.idle)
+        samples.deferred(.idle)
+        samples.deferred(.backlog)
+        samples.releasedKeyframe(at: 100)
+        samples.queuedKeyframe(at: 100_000, accelerated: false)
+        XCTAssertNil(samples.summary(duration: 1).keyframeSendMS)
+        samples.releasedKeyframe(at: 50_100_000)
+        samples.queuedKeyframe(at: 60_000_000, accelerated: true)
+        samples.releasedKeyframe(at: 80_000_000)
+        samples.releasedKeyframe(at: 90_000_000)
+        let stats = samples.summary(duration: 2)
+        XCTAssertEqual(stats.idleTicks, 2)
+        XCTAssertEqual(stats.pacerSkippedTicks, 1)
+        XCTAssertNil(stats.skippedFrames)
+        XCTAssertEqual(stats.keyframeSendMS?.count, 2)
+        XCTAssertEqual(stats.keyframeSendMS?.median, 35)
+        XCTAssertEqual(stats.keyframeSendMS?.p95, 50)
+        XCTAssertEqual(stats.acceleratedKeyframes, 1)
+    }
+
     func testOnlyTheStreamingWindowIsReportedAndTheLastSampleIsEmittedOnce() throws {
         let events = OSAllocatedUnfairLock(initialState: [DirectHostMetrics.Event]())
         let done = expectation(description: "Finished")
@@ -57,9 +79,13 @@ final class DirectHostMetricsTests: XCTestCase {
             if event.event == "finished" { done.fulfill() }
         }
         metrics.frame(nanoseconds: 99)
+        metrics.deferred(.idle)
+        metrics.queuedKeyframe(at: 0, accelerated: true)
         let config = DirectMediaConfiguration.test(width: 1920, height: 1080, codec: .hevc, start: 5000)
         metrics.record(local: false, configuration: config, elapsed: .zero, final: false)
         metrics.ping(.milliseconds(8))
+        metrics.releasedKeyframe(at: 100)
+        metrics.deferred(.backlog)
         metrics.frame(nanoseconds: 1_250_000)
         metrics.record(local: false, configuration: config, elapsed: .seconds(30), final: false)
         metrics.frame(nanoseconds: 2_750_000)
@@ -73,6 +99,10 @@ final class DirectHostMetricsTests: XCTestCase {
         XCTAssertEqual(log.last?.codec, "HEVC")
         XCTAssertEqual(log.last?.summary.hostFrameMS?.count, 2)
         XCTAssertEqual(log.last?.summary.hostFrameMS?.median, 2)
+        XCTAssertEqual(log.last?.summary.idleTicks, 0)
+        XCTAssertEqual(log.last?.summary.pacerSkippedTicks, 1)
+        XCTAssertEqual(log.last?.summary.acceleratedKeyframes, 0)
+        XCTAssertNil(log.last?.summary.keyframeSendMS)
         XCTAssertEqual(log.last?.summary.seconds, 300)
     }
 }
