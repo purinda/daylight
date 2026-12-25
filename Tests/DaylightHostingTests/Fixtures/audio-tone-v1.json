@@ -1,6 +1,6 @@
 {
   "about" : "Half a second of 48 kHz stereo from the Mac host's Opus encoder, 5 ms to a packet, in hexadecimal without padding. 440 Hz on the left and 1,000 Hz on the right, both at amplitude 0.5 from phase 0.",
-  "commit" : "1f934cd",
+  "commit" : "0173afe",
   "packets" : [
     "ec7f4891fb38d2afa60a18a725637908a5d3be9698937b9d891a58ace7963a7bb106787074706765dd0210fa4af81aacfadb77f59876e6f8595e1513f13c7a0db6a3102c36b0c9cd2014e1499436825a555116f65eaaf9e2dd166207c3093dc70c1345c040eea030ed9a2d58434898d26b0712fe6c01d96a",
     "ecb33241485cc8f0db2c99444232b09b11d94de61d0facd46b41f41503a0122c09a5d72b968ca313dac52ba1456ab615780f9170575581155d3acfd9114833491ab4c0c17c4486d182685e41e3e70186f33c7b0b750a50760a8627c9e06ca5ae0768bd17d0495c92b66057554c3395911a267d311fd39da3",
