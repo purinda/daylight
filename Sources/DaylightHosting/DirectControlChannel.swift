@@ -22,6 +22,10 @@ final class DirectControlChannel: @unchecked Sendable {
     private var lastReceived: ContinuousClock.Instant
     private var keepAlive: DispatchSourceTimer?
     private var outstandingPing: (nonce: UInt64, sent: ContinuousClock.Instant)?
+    #if DEBUG || DAYLIGHT_HOST_METRICS
+    // Set only by a streaming host on this channel's serial queue.
+    weak var hostMetrics: DirectHostMetrics?
+    #endif
     private let rtt = OSAllocatedUnfairLock<Duration?>(initialState: nil)
 
     init(connection: NWConnection, queue: DispatchQueue) {
@@ -148,6 +152,9 @@ final class DirectControlChannel: @unchecked Sendable {
         outstandingPing = nil
         let elapsed = clock.now - ping.sent
         rtt.withLock { $0 = elapsed }
+        #if DEBUG || DAYLIGHT_HOST_METRICS
+        hostMetrics?.ping(elapsed)
+        #endif
     }
 
     private func scheduleKeepAlive(interval: Duration, timeout: Duration) {
@@ -164,6 +171,9 @@ final class DirectControlChannel: @unchecked Sendable {
             }
             // A new ping replaces an unanswered one; only the latest is measured.
             let nonce = UInt64.random(in: 1...UInt64.max)
+            #if DEBUG || DAYLIGHT_HOST_METRICS
+            if self.outstandingPing != nil { self.hostMetrics?.ping(nil) }
+            #endif
             self.outstandingPing = (nonce, self.clock.now)
             self.send(.ping(nonce))
         }

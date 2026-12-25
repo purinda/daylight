@@ -69,6 +69,9 @@ final class DirectHostSession: @unchecked Sendable {
     private let queue = DispatchQueue(label: "app.daylight.direct.host", qos: .userInteractive)
     private let queueKey = DispatchSpecificKey<Bool>()
     private let channel: DirectControlChannel
+    #if DEBUG || DAYLIGHT_HOST_METRICS
+    private var metricsStarted: ContinuousClock.Instant?
+    #endif
     private var phase = Phase.idle {
         didSet { if phase == .ended { endedFlag.withLock { $0 = true } } }
     }
@@ -242,6 +245,16 @@ final class DirectHostSession: @unchecked Sendable {
         guard phase == .starting, let granted = admission, granted.id == id else { return }
         phase = .running
         let configuration = granted.reply.media
+        #if DEBUG || DAYLIGHT_HOST_METRICS
+        if let metrics = (media as? DirectMediaSender)?.metrics {
+            channel.hostMetrics = metrics
+            metricsStarted = .now
+            metrics.record(local: source != nil, configuration: configuration, elapsed: .zero, final: false)
+            schedule(after: .seconds(30), repeating: .seconds(30)) { [weak self] in
+                self?.reportMetrics(ending: false)
+            }
+        }
+        #endif
         if granted.reply.inputAllowed {
             input = granted.desktop.input?(configuration.width, configuration.height)
             // Held keys and buttons must not outlive a lost permission, even
@@ -255,6 +268,20 @@ final class DirectHostSession: @unchecked Sendable {
         streaming?(self, id, configuration)
     }
 
+    #if DEBUG || DAYLIGHT_HOST_METRICS
+    private func reportMetrics(ending: Bool) {
+        guard let start = metricsStarted, let configuration = admission?.reply.media else { return }
+        let elapsed = start.duration(to: .now)
+        let final = ending || elapsed >= .seconds(DirectHostMetrics.seconds)
+        channel.hostMetrics?.record(local: source != nil, configuration: configuration,
+                                    elapsed: elapsed, final: final)
+        if final {
+            metricsStarted = nil
+            channel.hostMetrics = nil
+        }
+    }
+    #endif
+
     private func retireInput() {
         input?.releaseAll()
         input = nil
@@ -265,6 +292,9 @@ final class DirectHostSession: @unchecked Sendable {
         guard phase != .ended else { return }
         phase = .ended
         cancelTimers()
+        #if DEBUG || DAYLIGHT_HOST_METRICS
+        reportMetrics(ending: true)
+        #endif
         media?.stop()
         media = nil
         pointer?.stop()

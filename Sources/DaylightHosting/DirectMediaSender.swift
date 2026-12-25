@@ -93,7 +93,17 @@ final class DirectMediaSender: @unchecked Sendable {
     /// Pictures handed to the encoder and not yet delivered, by timestamp,
     /// with the target and picture log generation they were submitted
     /// under. The encoder holds at most three.
-    private var submissions = [(timestamp: UInt32, kbps: Int, generation: Int)]()
+    private struct Submission {
+        let timestamp: UInt32
+        let kbps, generation: Int
+        #if DEBUG || DAYLIGHT_HOST_METRICS
+        let submittedAt = DispatchTime.now().uptimeNanoseconds
+        #endif
+    }
+    private var submissions = [Submission]()
+    #if DEBUG || DAYLIGHT_HOST_METRICS
+    let metrics = DirectHostMetrics.enabled ? DirectHostMetrics() : nil
+    #endif
     private static let submissionLimit = 8
     private var pictureLog = DirectPictureLog()
 
@@ -258,7 +268,7 @@ final class DirectMediaSender: @unchecked Sendable {
         preparingVideo = true
         // The video worker applies any later retarget after this picture.
         if let timestamp = HostVideoEncoder.timestamp(frame: tick, fps: configuration.fps) {
-            submissions.append((timestamp, targetKbps, pictureLog.generation))
+            submissions.append(Submission(timestamp: timestamp, kbps: targetKbps, generation: pictureLog.generation))
             if submissions.count > Self.submissionLimit { submissions.removeFirst() }
         }
         let force = forceKeyframe
@@ -288,6 +298,9 @@ final class DirectMediaSender: @unchecked Sendable {
     private func send(_ bytes: Data, keyframe: Bool, ticks: UInt32) {
         guard phase == .running else { return }
         let submission = submitted(ticks)
+        #if DEBUG || DAYLIGHT_HOST_METRICS
+        if let submission { metrics?.frame(nanoseconds: now - submission.submittedAt) }
+        #endif
         var frame: UInt32?
         var parity = true
         do {
@@ -327,13 +340,13 @@ final class DirectMediaSender: @unchecked Sendable {
 
     /// What a delivered picture was submitted under. Earlier submissions,
     /// which the encoder dropped or never took, are discarded.
-    private func submitted(_ ticks: UInt32) -> (kbps: Int, generation: Int)? {
+    private func submitted(_ ticks: UInt32) -> Submission? {
         while let first = submissions.first, Int32(bitPattern: first.timestamp &- ticks) < 0 {
             submissions.removeFirst()
         }
         guard let first = submissions.first, first.timestamp == ticks else { return nil }
         submissions.removeFirst()
-        return (first.kbps, first.generation)
+        return first
     }
 
     /// The target the encoder follows.
@@ -386,6 +399,9 @@ final class DirectMediaSender: @unchecked Sendable {
     /// Reports that arrive before media runs have nothing to measure.
     private func receiveReport(_ report: DirectReceiverReport) {
         guard phase == .running, var bitrate else { return }
+        #if DEBUG || DAYLIGHT_HOST_METRICS
+        metrics?.feedback(report)
+        #endif
         let sent = DirectSentTotals(throughHighest: log.released(through: report.highestSequence),
                                     encoded: encodedBytes, released: log.released)
         let changed = bitrate.receive(report, sent: sent, at: now)

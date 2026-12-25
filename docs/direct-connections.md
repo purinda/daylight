@@ -422,6 +422,11 @@ Sums and products are in GF(2⁸) with the polynomial `11d`, so a sum is an
 exclusive or. These numbers are GameStream's for sound. Video's differ.
 `Tests/DaylightHostingTests/Fixtures/audio-repair-v1.json` has a whole block.
 
+## Measurement on a real connection
+
+The [Mac host measurement guide](host-metrics.md) covers local and internet
+sessions, including how to interpret round trips and media feedback.
+
 ## Loopback results
 
 `DirectDesktopTests` run the whole path on one Apple M4 Pro with macOS 27.3:

@@ -39,7 +39,12 @@ if [ "$#" -ne 0 ]; then
 fi
 
 ./Scripts/prepare-dependencies.sh
-swift build --scratch-path "$scratch" -c "$configuration" --product Daylight
+# Opt in to host measurements on an optimised local build only. Distribution
+# builds never include the recorder, even if the variable is set in the shell.
+if [ "${DAYLIGHT_HOST_METRICS:-}" = 1 ] && [ "$identity" != - ] && [ "$distribution" = false ]; then
+  set -- -Xswiftc -DDAYLIGHT_HOST_METRICS
+fi
+swift build --scratch-path "$scratch" -c "$configuration" --product Daylight "$@"
 bin=$(swift build --scratch-path "$scratch" -c "$configuration" --show-bin-path)
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/Licenses"
 # Replace the signed executable in one rename so a running copy keeps its own image.
