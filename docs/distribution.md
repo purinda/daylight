@@ -38,8 +38,8 @@ The downloadable app therefore opens Apple's web flow in
 Confirm eligibility before release. Creating an App ID alone cannot verify it.
 
 The [Services ID](https://developer.apple.com/help/account/capabilities/configure-sign-in-with-apple-for-the-web/)
-has website domain `daylight.nerdstorm.org` and return URL
-`https://daylight.nerdstorm.org/v1/auth/apple/callback`.
+has website domain `api.daylight-rd.app` and return URL
+`https://api.daylight-rd.app/v1/auth/apple/callback`.
 Before publishing, complete a real sign-in and verify that the Mac receives
 a session and can sign out. Loading Apple's sign-in page only checks the
 start of the flow. A private Sign in with Apple key belongs only in the coordinator's
@@ -49,7 +49,7 @@ and exchanges it over HTTPS with a locally generated verifier.
 ## Coordinator configuration
 
 An account-enabled build needs one public address at **build time**.
-Set `DAYLIGHT_PUBLIC_ORIGIN` to `https://daylight.nerdstorm.org` without
+Set `DAYLIGHT_PUBLIC_ORIGIN` to `https://api.daylight-rd.app` without
 a trailing slash. The app never contains the server's own IP address.
 Internet connections also use Cloudflare's public STUN server, which needs no
 account or setting. The return URL registered with Apple must be the same origin followed by
