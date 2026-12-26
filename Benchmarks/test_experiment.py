@@ -1,0 +1,95 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import benchmark as b
+import experiment
+from test_reference import sample
+
+
+def trial(profile):
+    row = sample()["trials"][0]
+    row["profile"] = profile
+    for observation in ("client", "network"):
+        row[observation].update(scenario=profile["scenario"], seed=profile["seed"])
+    row["client"]["durationMs"] = profile["durationMs"]
+    row["network"].update(elapsedMs=22005, heldPackets=5)
+    initial = dict(elapsedMs=0, targetKbps=5000, pictures=20, heldBack=0, keyframeRequests=1,
+                   keyframes=1, forcedKeyframes=0)
+    row["sender"]["rateSamples"] = [initial, dict(initial, elapsedMs=21750, keyframeRequests=4, keyframes=3)]
+    arm = profile["experiment"]
+    row["sender"]["recovery"] = dict(paceFromDelivery=arm in ("A", "AB"), waitForProgress=arm in ("B", "AB"),
+                                     truncated=False, events=[dict(kind="feedback"), dict(kind="end")])
+    row["receiver"]["media"] = dict(keyframeTrace=[dict(kind=2, picture=1)], assemblyNeedsKeyframe=False)
+    return row
+
+
+class ExperimentTests(unittest.TestCase):
+    def test_wrong_policy_and_incomplete_traces_are_invalid(self):
+        for profile in list(experiment.plan())[:8]:
+            row = trial(profile)
+            experiment.check_trace(row)
+            trace = row["sender"]["recovery"]
+            for flag in ("paceFromDelivery", "waitForProgress", "truncated"):
+                trace[flag] = not trace[flag]
+                with self.assertRaises(ValueError):
+                    experiment.check_trace(row)
+                trace[flag] = not trace[flag]
+            row["receiver"]["media"].pop("keyframeTrace")
+            with self.assertRaises(ValueError):
+                experiment.check_trace(row)
+
+    def test_matched_schedule_rotates_positions(self):
+        schedule = list(experiment.plan())
+        profiles = [p for p in b.plan("bandwidth-step", 5, 22, b.REFERENCE)
+                    if p["scenario"] in ("step-500k", "step-1500k-hold")]
+        self.assertEqual(len(schedule), 40)
+        self.assertEqual(schedule, list(experiment.plan()))
+        for profile in profiles:
+            arms = [p["experiment"] for p in schedule if dict(profile, experiment=p["experiment"]) == p]
+            self.assertCountEqual(arms, ["baseline", "A", "B", "AB"])
+        for path in experiment.SCENARIOS:
+            arms = [p["experiment"] for p in schedule if p["scenario"] == path]
+            for index in range(4):
+                self.assertCountEqual(arms[index:16:4], experiment.ARMS)
+
+    def test_early_end_and_invalid_trial_do_not_inflate_completed_metrics(self):
+        rows = [trial(p) for p in list(experiment.plan())[:24]]
+        early, invalid, _ = [r for r in rows if r["profile"]["scenario"] == "step-500k"
+                             and r["profile"]["experiment"] == "baseline"]
+        early["client"].update(unexpectedEnd="lost", submissionFps=160, longestGapMs=5111)
+        early["receiver"]["media"]["failure"] = "pictureStall"
+        rows[rows.index(invalid)] = dict(profile=invalid["profile"], failed="TimeoutExpired")
+        data = dict(schema=experiment.SCHEMA, workload=b.REFERENCE, planned=40, trials=rows,
+                    startedUTC="test", revisions={}, fixture=dict(device="sim", video="HEVC"))
+        experiment.check(data)
+        text = experiment.summary(data)
+        self.assertIn("Recorded 24/40", text)
+        self.assertIn("| step-500k | baseline | 1/3 | 1 | 1 | 40.0 | 333.0 |", text)
+        self.assertIn("| pictureStall | 22000 | 5111 | 3 | 2 |", text)
+        self.assertIn("Invalid (TimeoutExpired)", text)
+        data["trials"][1]["profile"]["experiment"] = "baseline"
+        with self.assertRaises(ValueError):
+            experiment.check(data)
+
+    def test_resume_continues_after_last_complete_trial_only_on_matching_build(self):
+        meta = dict(workload=b.REFERENCE, startedUTC="test", revisions={}, fixture=dict(device="sim", video="HEVC"))
+        schedule = list(experiment.plan())[:3]
+        with tempfile.TemporaryDirectory() as scratch, patch.object(b, "OUTPUT", Path(scratch)), \
+                patch.object(b, "simulator", return_value=("sim", "os")), patch.object(b, "log"), \
+                patch.object(b, "build"), patch.object(b, "metadata", return_value=meta), \
+                patch.object(experiment, "plan", return_value=schedule), \
+                patch.object(b, "measure", side_effect=[trial(schedule[0]), KeyboardInterrupt, trial(schedule[1]),
+                                                       trial(schedule[2])]) as measure:
+            with self.assertRaises(KeyboardInterrupt):
+                experiment.run("iPhone 18 Pro")
+            folder, = b.OUTPUT.iterdir()
+            self.assertEqual(len(json.loads((folder / "results.json").read_text())["trials"]), 1)
+            with patch.object(b, "metadata", return_value=dict(meta, revisions={"daylight": "changed"})):
+                with self.assertRaises(ValueError):
+                    experiment.run("iPhone 18 Pro", folder)
+            result = experiment.run("iPhone 18 Pro", folder)
+            self.assertEqual([r["profile"] for r in result["trials"]], schedule)
+            self.assertEqual([call.args[0] for call in measure.call_args_list], [schedule[0], schedule[1], *schedule[1:]])

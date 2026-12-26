@@ -1,0 +1,178 @@
+"""Run the matched keyframe recovery experiment on a booted simulator."""
+import argparse
+import datetime
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import benchmark as b
+from report import fmt, median, rate_samples, validate
+
+
+SCENARIOS = ("step-500k", "step-1500k-hold")
+ARMS = ("baseline", "A", "B", "AB")
+REPEATS = 5
+# Keep ordinary benchmark reports from pooling the four arms by scenario.
+SCHEMA = "keyframe-experiment-v1"
+
+
+def plan():
+    pairs = {}
+    for profile in b.plan("bandwidth-step", REPEATS, 22, b.REFERENCE):
+        if profile["scenario"] in SCENARIOS:
+            pairs.setdefault(profile["seed"], {})[profile["scenario"]] = profile
+    # Interleave paths. For each path, rotate every arm through each
+    # position over the first four seeds, then repeat the first order.
+    for i, pair in enumerate(pairs.values()):
+        paths = SCENARIOS if i % 2 == 0 else SCENARIOS[::-1]
+        for turn in range(len(ARMS)):
+            for offset, name in enumerate(paths):
+                arm = ARMS[(turn - i + 2 * offset) % len(ARMS)]
+                yield dict(pair[name], experiment=arm)
+
+
+def check_trace(row):
+    arm = row["profile"]["experiment"]
+    trace = row["sender"]["recovery"]
+    media = row["receiver"]["media"]
+    chosen = (trace["paceFromDelivery"], trace["waitForProgress"])
+    if chosen != (arm in ("A", "AB"), arm in ("B", "AB")):
+        raise ValueError("The active sender policies did not match the trial")
+    events = trace["events"]
+    if (trace["truncated"] or not events or events[-1]["kind"] != "end" or
+            not any(e["kind"] == "feedback" for e in events) or
+            not media.get("keyframeTrace") or "assemblyNeedsKeyframe" not in media):
+        raise ValueError("Missing or incomplete endpoint trace")
+
+
+def check(data):
+    schedule = list(plan())
+    profiles = [r["profile"] for r in data["trials"]]
+    if (data["schema"] != SCHEMA or data["workload"] != b.REFERENCE or
+            data["planned"] != len(schedule) or profiles != schedule[:len(profiles)]):
+        raise ValueError("Results do not match the recovery experiment schedule")
+    for row in data["trials"]:
+        if "failed" not in row:
+            validate(row)
+            check_trace(row)
+
+
+def summary(data):
+    rows = data["trials"]
+    fixture = data["fixture"]
+    lines = [
+        "# Keyframe recovery experiment", "",
+        f"{data['startedUTC']} · {fixture['device']} simulator · {fixture['video']}", "",
+        " | ".join(f"{k} {v['commit'][:10]}" + (" (dirty)" if v["dirty"] else "")
+                   for k, v in data["revisions"].items()), "",
+        f"Recorded {len(rows)}/{data['planned']} trials. Each arm uses five matched seeds per path. "
+        "A changes pacing during overload. B changes keyframe retries. AB enables both.", "",
+        "Each trial starts at 100 Mbps with 10 ms RTT. From 5 to 13 seconds the two paths cap "
+        "capacity at 500 kbps or 1.5 Mbps. The latter also holds packets from 6 to 8.5 seconds.", "",
+        "## Stability and completed trials", "",
+        "| Path | Arm | Finished | Early | Invalid | FPS | Worst gap ms | Gaps >250 ms | Host CPU % | Client CPU % |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for path in SCENARIOS:
+        for arm in ARMS:
+            group = [r for r in rows if r["profile"]["scenario"] == path and r["profile"]["experiment"] == arm]
+            valid = [r for r in group if "failed" not in r]
+            finished = [r for r in valid if not r["client"].get("unexpectedEnd")]
+            clients = [r["client"] for r in finished]
+            gap = max((c["longestGapMs"] for c in clients), default=None)
+            lines.append(f"| {path} | {arm} | {len(finished)}/{len(group)} | {len(valid)-len(finished)} | "
+                         f"{len(group)-len(valid)} | {fmt(median(c['submissionFps'] for c in clients))} | "
+                         f"{fmt(gap)} | {fmt(median(c['stalls250'] for c in clients))} | "
+                         f"{fmt(median(r['sender'].get('cpuPercent') for r in finished))} | "
+                         f"{fmt(median(c.get('cpuPercent') for c in clients))} |")
+    lines += ["", "Finished counts use recorded trials as the denominator. FPS, gap counts and CPU are medians "
+              "across finished trials only. The worst gap is the maximum across finished trials. CPU uses 100% per core.",
+              "", "## Individual outcomes", "",
+              "| Path | Arm | Seed | End | Time ms | Gap ms | Requests | Keyframes | Router drops | p95 queue ms | Missing % |",
+              "|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|"]
+    for row in rows:
+        p = row["profile"]
+        prefix = f"| {p['scenario']} | {p['experiment']} | {p['seed']} |"
+        if "failed" in row:
+            lines.append(f"{prefix} Invalid ({row['failed']}) |" + " — |" * 7)
+            continue
+        c, h = row["client"], row["host"]["summary"]
+        samples = rate_samples(row)
+        requests = samples[-1]["keyframeRequests"] - samples[0]["keyframeRequests"]
+        frames = samples[-1]["keyframes"] - samples[0]["keyframes"]
+        missing = 100 * h["missing"] / h["datagrams"] if h.get("datagrams") and "missing" in h else None
+        end = row["receiver"].get("media", {}).get("failure") or c.get("unexpectedEnd", "scheduled")
+        lines.append(f"{prefix} {end} | {c['durationMs']:.0f} | {c['longestGapMs']:.0f} | {requests} | "
+                     f"{frames} | {row['network']['queueDrops']} | {fmt(h.get('queueMS', {}).get('p95'))} | "
+                     f"{fmt(missing, 2)} |")
+    lines += ["", "Early endings have shorter windows. Gap is the longest interval between renderer submissions "
+              "including boundary gaps. Requests and encoded keyframes use the sender’s 250 ms samples. "
+              "The router counts queue drops in both directions. Queue delay and missing media come from "
+              "endpoint feedback. A dash means no observation.", ""]
+    return "\n".join(lines)
+
+
+def write(path, text):
+    pending = path.with_suffix(".tmp")
+    pending.write_text(text)
+    pending.replace(path)
+
+
+def run(simulator, resume=None):
+    device, runtime = b.simulator(simulator)
+    schedule = list(plan())
+    if resume:
+        data = json.loads((resume / "results.json").read_text())
+        check(data)
+    b.build(device)
+    meta = b.metadata(simulator, runtime, b.REFERENCE)
+    if resume:
+        folder = resume
+        if any(data[k] != meta[k] for k in ("fixture", "revisions")):
+            raise ValueError("Resume requires the same fixture and source revisions")
+    else:
+        folder = b.OUTPUT / datetime.datetime.now().strftime("experiment-%Y%m%d-%H%M%S-%f")
+        folder.mkdir(parents=True)
+        data = dict(meta, schema=SCHEMA, planned=len(schedule), trials=[])
+    b.log(f"Results: {folder}")
+    rows = data["trials"]
+    for profile in schedule[len(rows):]:
+        b.log(f"[{len(rows)+1:02}/{len(schedule)}] {profile['scenario']} {profile['experiment']} seed {profile['seed']}")
+        try:
+            row = b.measure(profile, device)
+            check_trace(row)
+            c = row["client"]
+            b.log(f"  {c['durationMs']:.0f} ms, worst gap {c['longestGapMs']:.0f} ms, "
+                  f"end: {c.get('unexpectedEnd', 'scheduled')}")
+        except (OSError, KeyError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+            b.log(f"  Incomplete trial: {error}")
+            row = {"profile": profile, "failed": type(error).__name__}
+        rows.append(row)
+        write(folder / "results.json", json.dumps(data, allow_nan=False) + "\n")
+        write(folder / "summary.md", summary(data))
+    return data
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--simulator", choices=["iPhone 18 Pro", "iPhone 17"], default="iPhone 18 Pro")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--resume", type=Path, metavar="DIRECTORY", help="Continue an interrupted run")
+    mode.add_argument("--report", type=Path, metavar="RESULTS.json", help="Summarise without starting a simulator")
+    args = parser.parse_args()
+    try:
+        data = json.loads(args.report.read_text()) if args.report else run(args.simulator, args.resume)
+        check(data)
+        b.log(summary(data))
+        rows = data["trials"]
+        if len(rows) != data["planned"] or any("failed" in r for r in rows):
+            return 1
+        return 2 if any(r["client"].get("unexpectedEnd") for r in rows) else 0
+    except KeyboardInterrupt:
+        parser.exit(130, "Interrupted. Use --resume with the printed results directory.\n")
+    except (OSError, KeyError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+        parser.exit(1, f"{error}\n")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
