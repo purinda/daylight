@@ -6,7 +6,9 @@ import XCTest
 final class DirectDisplayMediaTests: XCTestCase {
     func testFreshKeyframeAndStaleFailureAcrossRepeatedSwitches() async throws {
         let (host, client) = DirectMediaTestLink.pair()
-        let session = try DirectMediaTestSession(.test(), host: host, client: client)
+        let probe = HostStreamActivityProbe()
+        let session = try DirectMediaTestSession(.test(), desktop: probe.observing(.synthetic),
+                                                 host: host, client: client)
         defer { session.stop() }
         try await session.start()
         let lateFailure = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
@@ -31,6 +33,8 @@ final class DirectDisplayMediaTests: XCTestCase {
         let previous = session.decoder.accepted
         lateFailure.withLock { $0 }?()
         try await eventually { session.decoder.accepted > previous + 3 }
+        XCTAssertEqual(probe.starts, 1)
+        XCTAssertTrue(probe.active)
         session.assertNoFailures()
     }
 

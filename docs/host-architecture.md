@@ -187,6 +187,14 @@ the actual sheets while the client performs this exchange on loopback.
 
 ### Host controls
 
+Once an authenticated stream's media source starts, its sender holds a
+macOS user-initiated activity to keep App Nap from delaying the media
+timers when the window is covered. This applies to direct and GameStream
+sessions, including the generated benchmark. The activity survives a
+display switch and ends with the stream, even on cancellation or failure.
+Listening and pairing hold no activity. Normal display and system sleep
+remain enabled.
+
 The app delegate owns a single [host model](../Sources/DaylightHosting/HostPanelModel.swift).
 The [panel](../Sources/DaylightHosting/HostPanel.swift) enumerates displays
 and active private LANs while visible. With existing Screen Recording

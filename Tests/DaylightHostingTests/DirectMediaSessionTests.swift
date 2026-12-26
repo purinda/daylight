@@ -238,9 +238,11 @@ final class DirectMediaSessionTests: XCTestCase {
 
     func testCancellingOrStoppingStartReleasesTheSourceWithoutAFailure() async throws {
         for cancel in [true, false] {
+            let probe = HostStreamActivityProbe()
             let source = DirectMediaStalledSource()
             let (host, client) = DirectMediaTestLink.pair()
-            let session = try DirectMediaTestSession(.test(), desktop: HostDesktop { _, _, _, _ in source },
+            let desktop = probe.observing(HostDesktop { _, _, _, _ in source })
+            let session = try DirectMediaTestSession(.test(), desktop: desktop,
                                                      host: host, client: client)
             let start = Task { try await session.sender.start() }
             try await eventually { source.starts == 1 }
@@ -250,6 +252,7 @@ final class DirectMediaSessionTests: XCTestCase {
                 XCTFail("Start returned after \(cancel ? "cancellation" : "stop")")
             } catch is CancellationError {}
             XCTAssertGreaterThanOrEqual(source.stops, 1)
+            XCTAssertEqual(probe.starts, 0)
             XCTAssertEqual(host.counters.submitted, 0)
             session.stop()
             session.assertNoFailures()
@@ -296,19 +299,20 @@ final class DirectMediaSessionTests: XCTestCase {
 
     func testStoppingStartWhileItAwaitsTheFirstPictureThrowsCancellation() async throws {
         for cancel in [true, false] {
+            let probe = HostStreamActivityProbe()
             let source = DirectMediaGatedSource(try DirectMediaNoiseSource(width: 640, height: 360))
             let (host, client) = DirectMediaTestLink.pair()
             let session = try DirectMediaTestSession(.test(width: 640, height: 360, fps: 30),
-                                                     desktop: HostDesktop { _, _, _, _ in source },
+                                                     desktop: probe.observing(HostDesktop { _, _, _, _ in source }),
                                                      host: host, client: client)
             let start = Task { try await session.sender.start() }
-            // The source starts at once, so start now awaits a picture.
-            try await Task.sleep(for: .milliseconds(200))
+            try await eventually { probe.active }
             if cancel { start.cancel() } else { session.sender.stop() }
             do {
                 try await start.value
                 XCTFail("Start returned after \(cancel ? "cancellation" : "stop")")
             } catch is CancellationError {}
+            XCTAssertFalse(probe.active)
             source.open()
             try await Task.sleep(for: .milliseconds(100))
             XCTAssertEqual(session.sender.statistics.pictures, 0)
@@ -320,14 +324,18 @@ final class DirectMediaSessionTests: XCTestCase {
 
     func testClosedLinksFailEachEndpointOnce() async throws {
         let (host, client) = DirectMediaTestLink.pair()
-        let session = try DirectMediaTestSession(.test(), host: host, client: client)
+        let probe = HostStreamActivityProbe()
+        let session = try DirectMediaTestSession(.test(), desktop: probe.observing(.synthetic),
+                                                 host: host, client: client)
         defer { session.stop() }
         try await session.start()
+        XCTAssertTrue(probe.active)
         try await eventually { session.decoder.accepted >= 2 }
         client.close()
         try await eventually { !session.clientFailures.errors.isEmpty }
         host.close()
         try await eventually { !session.hostFailures.errors.isEmpty }
+        XCTAssertFalse(probe.active)
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(session.clientFailures.errors.map { $0 as? DirectMediaError }, [.link])
         XCTAssertEqual(session.hostFailures.errors.map { $0 as? DirectMediaError }, [.link])

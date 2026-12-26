@@ -63,6 +63,7 @@ final class DirectMediaSender: @unchecked Sendable {
     private var sendControl: (@Sendable (Data) -> Void)?
     private var failed: (@Sendable (Error) -> Void)?
     private var source: HostMediaSource?
+    private var streamingActivity: HostStreamActivity?
     private var sourceID: UInt64 = 0
     private var nextSourceID: UInt64 = 0
     private struct Candidate {
@@ -179,6 +180,7 @@ final class DirectMediaSender: @unchecked Sendable {
                 try await perform { [self] in
                     guard phase == .starting else { throw CancellationError() }
                     phase = .running
+                    streamingActivity = desktop.beginStreamingActivity()
                     startVideoClock()
                     if audio != nil { startAudioClock() }
                     startFeedbackClock()
@@ -256,6 +258,7 @@ final class DirectMediaSender: @unchecked Sendable {
         encoder?.stop()
         encoder = nil
         pacer.removeQueued()
+        streamingActivity = nil
     }
 
     private func fail(_ error: Error) {

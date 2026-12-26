@@ -3,6 +3,17 @@ import CoreGraphics
 import Foundation
 import CoreVideo
 
+/// Keep the media clocks responsive when other windows cover the host.
+/// One owner per playing session, independent of the selected display.
+/// Leave the Mac's normal display and system sleep policies intact.
+final class HostStreamActivity {
+    static let options: ProcessInfo.ActivityOptions = .userInitiatedAllowingIdleSystemSleep
+    private let token = ProcessInfo.processInfo.beginActivity(
+        options: HostStreamActivity.options, reason: "Streaming this Mac to a connected device")
+
+    deinit { ProcessInfo.processInfo.endActivity(token) }
+}
+
 /// Start only for an authenticated controller. The media clock pulls the
 /// newest surface and an exact number of interleaved 48 kHz stereo samples.
 protocol HostMediaSource: AnyObject, Sendable {
@@ -30,6 +41,7 @@ struct HostDesktop: Sendable {
     let pointer: Pointer?
     let cursor: HostCursorSource?
     var open: Open
+    var beginStreamingActivity: @Sendable () -> HostStreamActivity = { HostStreamActivity() }
     var displays: HostDisplaySelection?
     #if DAYLIGHT_REFERENCE_STREAM
     var reference: ReferenceHost?

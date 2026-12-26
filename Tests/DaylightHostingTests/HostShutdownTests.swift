@@ -105,7 +105,8 @@ extension LoopbackStreamTests {
         XCTAssertTrue(try listeners.allSatisfy(LocalSockets.tcpInUse))
         let all: SharingPermissions = [.sendText, .receiveText, .sendFiles, .receiveFiles]
         let input = RecordingInput()
-        let desktop = HostDesktop(input: { _, _ in input }, open: HostDesktop.synthetic.open)
+        let probe = HostStreamActivityProbe()
+        let desktop = probe.observing(HostDesktop(input: { _, _ in input }, open: HostDesktop.synthetic.open))
         try run.authorize(peer, desktop, all)
         let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
                                                     height: 720, fps: 60, bitrateKbps: 15_000)
@@ -113,11 +114,13 @@ extension LoopbackStreamTests {
         // its control, audio and video sockets since pairing.
         let media = try LocalSockets.datagrams().subtracting(paired)
         XCTAssertEqual(media.count, 3)
+        XCTAssertEqual(probe.starts, 0)
 
         func quit(_ ports: Set<UInt16>) async throws {
             XCTAssertTrue(try media.isSubset(of: LocalSockets.datagrams()))
             XCTAssertEqual(delegate.prepareToTerminate { XCTFail("Unexpected deferred reply") }, .terminateNow)
             XCTAssertEqual(host.status, .stopped)
+            XCTAssertFalse(probe.active)
             XCTAssertNil(run.sharing())
             XCTAssertThrowsError(try run.authorize(peer, desktop, all))
             XCTAssertTrue(try LocalSockets.datagrams().isDisjoint(with: media))
@@ -130,6 +133,8 @@ extension LoopbackStreamTests {
         }
         let termination = LoopbackTermination()
         try await receivePictures(launch, from: host, termination: termination) {
+            XCTAssertTrue(probe.active)
+            XCTAssertEqual(probe.starts, 1)
             try await input.exercise()
             let ticket = try await client.sharingInvitation(for: XCTUnwrap(launch.sharingRequest))
             let ports = listeners.union([ticket.port])

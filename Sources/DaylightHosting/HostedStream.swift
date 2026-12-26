@@ -13,6 +13,7 @@ final class HostedStream: @unchecked Sendable {
     private var input: HostInputSink?
     private var nextInputCheck = DispatchTime.now()
     private var source: HostMediaSource?
+    private var streamingActivity: HostStreamActivity?
     private var startup: Task<Void, Never>?
     private var audio: HostAudioEncoder?
     private var audioRecovery: OpaquePointer?
@@ -113,6 +114,7 @@ final class HostedStream: @unchecked Sendable {
         packetizer = nil
         if let sockets { dl_media_destroy(sockets) }
         sockets = nil
+        streamingActivity = nil
     }
 
     private func finish() {
@@ -168,6 +170,7 @@ final class HostedStream: @unchecked Sendable {
                     try Task.checkCancellation()
                     self?.queue.async { [weak self] in
                         guard let self, self.source === capture else { return }
+                        self.streamingActivity = self.desktop.beginStreamingActivity()
                         self.sourceReady = true
                         self.startup = nil
                     }
