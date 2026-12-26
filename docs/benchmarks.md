@@ -370,6 +370,30 @@ The runner also checks the finished test host's QUIC summary in the macOS
 log. Only numeric fields go into `host.quicSummary`. A blank `hostPTOs`
 means the probe-timeout total was unavailable.
 
+To [trace recovery in both directions](../Benchmarks/client-recovery.md),
+run `python3 -Bu Benchmarks/experiment.py --client-trace`. This repeats
+`--mtu-1500` in the same order with the matching DaylightKit build. It
+adds client transfer reports and matches each host recovery picture
+to valid video fragments received by the simulator. No payloads are saved.
+
+The simulator and router run on the same Mac. Subtract each
+`receiver.clientQUIC` sample's `fromAgeMs` and `toAgeMs` from
+`receiver.endOnRouterMs` to put it on the router timeline. Client
+application bytes refer to the control stream. IP counts can include
+other traffic on the connection. `clientSilentMs` is the longest series
+of contiguous reports with positive application sends and zero outbound
+packets. `unreadDuringSilence` counts unread requests whose local write
+completed in those intervals, using differences in cumulative counters.
+`sampledUnread` excludes gaps and incomplete final intervals. The receiver
+log remains bounded at 64 KiB. A truncated trace invalidates the trial.
+
+`frames.csv` has one row per queued recovery picture and uses one-based
+trial numbers. `required` is the data packet count. `released` includes
+parity. `shortfall` is the number of missing usable fragments after
+accounting for each block separately. A missing block contributes its
+full data requirement. A complete handoff can still have zero recorded
+arrivals. Trailing parity after successful assembly does not count as late.
+
 The runner verifies the selected policy flags in each sender trace. It writes
 `summary.md`, `results.json` and `recovery.csv` under the printed directory.
 The CSV includes valid trials with early endings and omits invalid attempts.
