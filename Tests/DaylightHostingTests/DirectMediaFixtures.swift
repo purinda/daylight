@@ -554,7 +554,7 @@ final class DirectMediaTestSession {
                      host: DirectTransport, client: DirectTransport,
                      decoder: DirectMediaTestDecoder = DirectMediaTestDecoder()) throws {
         try self.init(decoder: decoder) { sendControl, failed in
-            try XCTUnwrap(DirectMediaSender.make(configuration, desktop, host, false, sendControl, failed)
+            try XCTUnwrap(DirectMediaSender.make(configuration, desktop, host, sendControl, failed)
                 as? DirectMediaSender)
         } receiver: { video, sendControl, failed in
             try XCTUnwrap(DirectMediaReceiver.make(configuration, client, video, sendControl, failed)

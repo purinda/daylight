@@ -31,8 +31,6 @@ final class HostVideoEncoder: @unchecked Sendable {
     private let height: Int
     private let fps: Int
     private let codec: HostVideoCodec
-    private let maximumKeyframeSeconds: Int?
-    private var burstLimit: BurstLimit?
     private let submission = NSLock()
     private var session: VTCompressionSession?
     private var lastFrame: UInt64?
@@ -50,37 +48,8 @@ final class HostVideoEncoder: @unchecked Sendable {
     private let key = DispatchSpecificKey<Bool>()
     private let output: @Sendable (Data, Bool, UInt32) -> Void
 
-    /// Leave headroom over the average for a recovery picture. A strict
-    /// multiple of a temporarily reduced bitrate degraded small text after
-    /// a second request. Scale the minimum burst budget with pixels
-    /// while the average and the network pacer still follow the lower rate.
-    private struct BurstLimit {
-        private static let seconds = 0.5
-        private let minimumKbps: Int
-        private let apply: (VTCompressionSession, [NSNumber]) -> OSStatus
-        private var appliedBytes: Int?
-
-        init(width: Int, height: Int, apply: @escaping (VTCompressionSession, [NSNumber]) -> OSStatus) {
-            minimumKbps = 5_000 * width * height / (1920 * 1080)
-            self.apply = apply
-        }
-
-        mutating func update(_ session: VTCompressionSession, kbps: Int) -> Bool {
-            let bytesPerSecond = max(minimumKbps, kbps) * 1_000 / 8
-            let bytes = Int(Double(bytesPerSecond) * 1.5 * Self.seconds)
-            guard bytes != appliedBytes else { return true }
-            let limit = [NSNumber(value: bytes), NSNumber(value: Self.seconds)]
-            guard apply(session, limit) == noErr else { return false }
-            appliedBytes = bytes
-            return true
-        }
-    }
-
     init(width: Int, height: Int, fps: Int, bitrateKbps: Int, codec: HostVideoCodec = .h264,
-         maximumKeyframeSeconds: Int? = nil, limitVideoBursts: Bool = false,
-         setBurstLimit: @escaping (VTCompressionSession, [NSNumber]) -> OSStatus = { session, values in
-             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: values as CFArray)
-         },
+         maximumKeyframeSeconds: Int? = nil,
          output: @escaping @Sendable (Data, Bool, UInt32) -> Void) throws {
         guard Self.validSize(width, height), (1...240).contains(fps),
               maximumKeyframeSeconds.map({ (1...Int(Int32.max) / fps).contains($0) }) ?? true,
@@ -89,18 +58,9 @@ final class HostVideoEncoder: @unchecked Sendable {
         self.height = height
         self.fps = fps
         self.codec = codec
-        self.maximumKeyframeSeconds = maximumKeyframeSeconds
         self.output = output
         delivery.setSpecific(key: key, value: true)
 
-        // Low-latency H.264 can accept the property without enforcing it.
-        if limitVideoBursts && codec == .hevc {
-            burstLimit = BurstLimit(width: width, height: height, apply: setBurstLimit)
-        }
-        session = try makeSession(bitrateKbps: bitrateKbps, useLimit: burstLimit != nil)
-    }
-
-    private func makeSession(bitrateKbps: Int, useLimit: Bool) throws -> VTCompressionSession {
         var specification = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true]
         if codec == .h264 {
             // VT low-latency rate control selects H.264 High profile.
@@ -129,20 +89,12 @@ final class HostVideoEncoder: @unchecked Sendable {
             settings[kVTCompressionPropertyKey_MaxFrameDelayCount] = 0
         }
         let configured = VTSessionSetProperties(encoder, propertyDictionary: settings as CFDictionary)
-        if configured == noErr, useLimit, burstLimit?.update(encoder, kbps: bitrateKbps) == false {
-            burstLimit = nil
-        }
         let ready = configured == noErr ? VTCompressionSessionPrepareToEncodeFrames(encoder) : configured
         guard ready == noErr else {
             VTCompressionSessionInvalidate(encoder)
-            // Hardware may reject an accepted limit at prepare time.
-            if configured == noErr, useLimit, burstLimit != nil {
-                burstLimit = nil
-                return try makeSession(bitrateKbps: bitrateKbps, useLimit: false)
-            }
             throw Failure.videoToolbox(ready)
         }
-        return encoder
+        session = encoder
     }
 
     deinit { stop() }
@@ -221,22 +173,6 @@ final class HostVideoEncoder: @unchecked Sendable {
         guard let session else { throw Failure.stopped }
         let status = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate,
                                           value: kbps * 1000 as CFNumber)
-        if burstLimit != nil, status != noErr || burstLimit?.update(session, kbps: kbps) == false {
-            // An empty limits array can report success yet leave the old
-            // cap in place. Prepare an average-only encoder before retiring
-            // the current one, preserving delivery order across the change.
-            let replacement = try makeSession(bitrateKbps: kbps, useLimit: false)
-            let drained = VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
-            guard drained == noErr else {
-                VTCompressionSessionInvalidate(replacement)
-                throw Failure.videoToolbox(drained)
-            }
-            VTCompressionSessionInvalidate(session)
-            self.session = replacement
-            burstLimit = nil
-            state.withLock { $0.forceNext = true }
-            return
-        }
         guard status == noErr else { throw Failure.videoToolbox(status) }
     }
 

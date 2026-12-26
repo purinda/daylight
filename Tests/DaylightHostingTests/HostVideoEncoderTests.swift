@@ -12,72 +12,9 @@ final class HostVideoEncoderTests: XCTestCase {
     }
 
     func testHardwareHEVCWithForcedIDRThroughDaylightDecoder() throws {
+        try roundTrip(.hevc, width: 1920, height: 1080, bitrate: 5_000)
         try roundTrip(.hevc, width: 2560, height: 1440, bitrate: 35_000)
         try roundTrip(.hevc, width: 3840, height: 2160, bitrate: 60_000)
-    }
-
-    func testBurstLimitedHEVCRecoveryStillDecodesAtFiveMbps() throws {
-        try roundTrip(.hevc, width: 1920, height: 1080, bitrate: 5_000, limitVideoBursts: true)
-    }
-
-    func testOnlyOptedInHEVCSessionsConfigureBurstLimits() throws {
-        for (codec, enabled) in [(HostVideoCodec.h264, true), (.hevc, false)] {
-            let encoder = try HostVideoEncoder(width: 640, height: 360, fps: 60, bitrateKbps: 5_000,
-                                               codec: codec, limitVideoBursts: enabled,
-                                               setBurstLimit: { _, _ in
-                                                   XCTFail("Unexpected burst limit")
-                                                   return kVTPropertyNotSupportedErr
-                                               }) { _, _, _ in }
-            defer { encoder.stop() }
-            try encoder.setBitrate(kbps: 1_000)
-        }
-    }
-
-    func testHEVCBurstLimitFollowsTargetAndProtectsDetailDuringCongestion() throws {
-        var limits = [[NSNumber]]()
-        let encoder = try HostVideoEncoder(width: 1920, height: 1080, fps: 60, bitrateKbps: 10_000,
-                                           codec: .hevc, limitVideoBursts: true,
-                                           setBurstLimit: { _, limit in
-                                               limits.append(limit)
-                                               return noErr
-                                           }) { _, _, _ in }
-        defer { encoder.stop() }
-        try encoder.setBitrate(kbps: 5_000)
-        try encoder.setBitrate(kbps: 1_000)
-        try encoder.setBitrate(kbps: 12_000)
-        // Only the burst allowance has a floor. Do not reapply an unchanged
-        // setting on every receiver report while the average is below it.
-        XCTAssertEqual(limits, [[937_500, 0.5], [468_750, 0.5], [1_125_000, 0.5]])
-    }
-
-    func testUnsupportedHEVCLimitAtStartupOrRetargetKeepsVideoInOrder() throws {
-        for failAt in [1, 2] {
-            let pictures = OSAllocatedUnfairLock(initialState: [(UInt32, Bool)]())
-            let received = DispatchSemaphore(value: 0)
-            var attempts = 0
-            let encoder = try HostVideoEncoder(width: 640, height: 360, fps: 60, bitrateKbps: 5_000,
-                                               codec: .hevc, limitVideoBursts: true,
-                                               setBurstLimit: { _, _ in
-                                                   attempts += 1
-                                                   return attempts == failAt ? kVTPropertyNotSupportedErr : noErr
-                                               }) { _, keyframe, ticks in
-                pictures.withLock { $0.append((ticks, keyframe)) }
-                received.signal()
-            }
-            defer { encoder.stop() }
-            let pattern = try HostVideoEncoder.testPattern(width: 640, height: 360)
-            try encoder.encode(pattern, frame: 0, forceKeyframe: false)
-            try encoder.setBitrate(kbps: 10_000)
-            try encoder.encode(pattern, frame: 1, forceKeyframe: false)
-            try encoder.setBitrate(kbps: 3_000)
-            XCTAssertEqual(attempts, failAt)
-            for _ in 0..<2 { XCTAssertEqual(received.wait(timeout: .now() + 3), .success) }
-            let output = pictures.withLock { $0 }
-            XCTAssertEqual(output.map(\.0), [0, 1500])
-            if failAt == 2 {
-                XCTAssertEqual(output.map(\.1), [true, true], "A replacement encoder must start with an IDR")
-            }
-        }
     }
 
     func testHEVCRejectsTruncatedForbiddenAndMultilayerHeaders() {
@@ -92,12 +29,12 @@ final class HostVideoEncoderTests: XCTestCase {
     }
 
     private func roundTrip(_ codec: HostVideoCodec, width: Int = 1280, height: Int = 720,
-                           bitrate: Int = 15_000, limitVideoBursts: Bool = false) throws {
+                           bitrate: Int = 15_000) throws {
         typealias Picture = (bytes: Data, keyframe: Bool, ticks: UInt32)
         let result = OSAllocatedUnfairLock(initialState: Picture?.none)
         let received = DispatchSemaphore(value: 0)
         let encoder = try HostVideoEncoder(width: width, height: height, fps: 60, bitrateKbps: bitrate,
-                                           codec: codec, limitVideoBursts: limitVideoBursts) { data, key, ticks in
+                                           codec: codec) { data, key, ticks in
             result.withLock { $0 = (data, key, ticks) }
             received.signal()
         }

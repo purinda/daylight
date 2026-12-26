@@ -58,10 +58,10 @@ final class DirectHostStartupTests: LoopbackTestCase {
         let capture = OSAllocatedUnfairLock<HostDesktop.Open?>(initialState: nil)
         let admission = DirectAdmission(id: UUID(), reply: DirectLaunchReply(media: configuration, inputAllowed: inputAllowed,
                                                                              sharing: []),
-                                        desktop: desktop, media: { config, source, transport, internet, send, fail in
-            XCTAssertEqual(internet, !local)
+                                        desktop: desktop, media: { config, source, transport, send, fail in
+            XCTAssertEqual(config, configuration)
             capture.withLock { $0 = source.open }
-            return try media.factory(config, source, transport, internet, send, fail)
+            return try media.factory(config, source, transport, send, fail)
         })
         let session = DirectHostSession(link: link, peer: peer, timeouts: timeouts)
         let streamed = OSAllocatedUnfairLock(initialState: 0)
@@ -135,13 +135,16 @@ final class DirectHostStartupTests: LoopbackTestCase {
         }
     }
 
-    func testLocalDirectLaunchUsesTheLocalEncoderPolicy() async throws {
-        let gate = DirectStartGate()
-        let started = try await startSession(gate: gate, timeouts: .standard, local: true)
-        defer { started.controller.close(); started.host.stop() }
-        gate.release()
-        _ = try await play(started)
-        try await until { started.streamed.withLock { $0 } == 1 }
+    func testBothRoutesLaunchWithTheNegotiatedMediaConfiguration() async throws {
+        for local in [true, false] {
+            let gate = DirectStartGate()
+            let started = try await startSession(gate: gate, timeouts: .standard, local: local)
+            defer { started.controller.close(); started.host.stop() }
+            XCTAssertEqual(started.session.source, local ? .loopback : nil)
+            gate.release()
+            _ = try await play(started)
+            try await until { started.streamed.withLock { $0 } == 1 }
+        }
     }
 
     func testADelayedStartKeepsInputAwayUntilCaptureRuns() async throws {

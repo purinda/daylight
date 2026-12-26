@@ -125,7 +125,6 @@ final class DirectMediaSender: @unchecked Sendable {
     private var pictureLog = DirectPictureLog()
 
     init(configuration: DirectMediaConfiguration, desktop: HostDesktop, link: any DirectDatagramLink,
-         overInternet: Bool = false,
          sendControl: @escaping @Sendable (Data) -> Void, failed: @escaping @Sendable (Error) -> Void) throws {
         guard link.maximumDatagramLength >= DirectMediaDatagram.headerSize + DirectMediaDatagram.videoStride
         else { throw DirectError.unavailable }
@@ -143,8 +142,7 @@ final class DirectMediaSender: @unchecked Sendable {
         // safety net without a large picture interrupting motion every GOP.
         encoder = try HostVideoEncoder(width: configuration.width, height: configuration.height,
                                        fps: configuration.fps, bitrateKbps: configuration.startBitrateKbps,
-                                       codec: configuration.codec, maximumKeyframeSeconds: 120,
-                                       limitVideoBursts: overInternet) {
+                                       codec: configuration.codec, maximumKeyframeSeconds: 120) {
             [weak self] bytes, keyframe, ticks in
             self?.queue.async { self?.send(bytes, keyframe: keyframe, ticks: ticks) }
         }
@@ -470,6 +468,8 @@ final class DirectMediaSender: @unchecked Sendable {
         let changed = bitrate.receive(report, sent: sent, at: now)
         self.bitrate = bitrate
         pictureLog.reported(highestSequence: report.highestSequence, receivedDatagrams: report.receivedDatagrams)
+        pacer.setRate(videoKbps: bitrate.kbps, capacityKbps: bitrate.pacingKbps,
+                      keyframeKbps: bitrate.keyframeKbps(at: now))
         let loss = Int(((bitrate.recentLoss ?? 0) * 100).rounded()), queue = bitrate.queueDelayMilliseconds
         let ceiling = bitrate.parityCeilingKbps ?? 0
         counters.withLock {
@@ -488,15 +488,8 @@ final class DirectMediaSender: @unchecked Sendable {
     /// picture. The client hears of it for its own evidence. Once the path
     /// has shown its capacity, the pacer releases no faster than that.
     private func retarget(_ kbps: Int?) {
-        guard phase == .running, let bitrate else { return }
-        // Apply one consistent decision, even when only the path changed.
-        // A second update with no keyframe budget cancels a healthy probe.
-        let previous = pacer.bytesPerSecond
-        pacer.follow(bitrate, at: now)
-        guard let kbps else {
-            if pacer.bytesPerSecond > previous { pump() }
-            return
-        }
+        guard let kbps, phase == .running else { return }
+        pacer.setRate(videoKbps: kbps, capacityKbps: bitrate?.pacingKbps)
         if let encoder {
             videoWorker.async { [weak self] in
                 do {
@@ -656,9 +649,8 @@ final class DirectMediaSender: @unchecked Sendable {
 
 extension DirectMediaSender: DirectHostMedia {
     /// The pipeline a direct host session starts once its client plays.
-    static let make: DirectHostMediaFactory = { configuration, desktop, transport, internet, sendControl, failed in
+    static let make: DirectHostMediaFactory = { configuration, desktop, transport, sendControl, failed in
         try DirectMediaSender(configuration: configuration, desktop: desktop, link: transport,
-                              overInternet: internet,
                               sendControl: sendControl, failed: failed)
     }
 }

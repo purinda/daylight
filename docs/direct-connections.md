@@ -385,11 +385,9 @@ cannot hide lost video. It judges loss over the last second's reports, and
 for signs of overload also over the newest one, and acts only when the
 datagrams counted make the loss clear, so random loss cannot drive the rate
 down by chance. Its controller follows WebRTC's congestion control. A
-standing queue above 30 ms with delivery falling behind the sender, clear
-loss with a short queue, or loss that rises clearly soon after growth drops
-the target to 85% of fresh measured delivery. A short delivery measurement
-can identify a sudden bottleneck before enough datagrams arrive to estimate
-loss. A delay shift during an idle desktop cannot lock pacing to audio throughput. Other clear loss above 10% cuts it in proportion, and any other
+standing queue above 30 ms, clear loss with a short queue, or loss that rises
+clearly soon after growth drops the target to 85% of what the path
+delivered. Other clear loss above 10% cuts it in proportion, and any other
 clear loss or queue holds it. Loss that stays steady without a queue may come
 from a policer, so the target then drops to 85% of what the path delivered
 for three seconds. It stays there if the loss clears and returns if it does
@@ -463,6 +461,8 @@ exclusive or. These numbers are GameStream's for sound. Video's differ.
 
 The [Mac host measurement guide](host-metrics.md) covers local and internet
 sessions, including how to interpret round trips and media feedback.
+With diagnostics enabled, optional media messages 8 and 9 measure the time
+from a keyframe request to a decoded picture on the client.
 
 ## Loopback results
 
@@ -532,19 +532,7 @@ opens a view-only desktop without changing the saved local endpoint.
 - [ ] Lower the audio delay on outputs that read thousands of frames at a
   time. It needs playback timed to the output's reads.
 
-## Mobile recovery and live display selection
-
-On internet HEVC streams, supported hardware receives a half-second burst
-budget of 1.5 times the average target over that interval, with a minimum
-scaled by pixel count to preserve text during recovery. The network pacer
-still limits delivery. The host falls back to average bitrate control if
-the encoder rejects the limit. H.264 and local encoding are unchanged.
-
-The iOS receiver checks for unresolved gaps every 100 ms. A dependency
-missing for 100 ms can prompt recovery while still accepting late repair.
-New pieces of an arriving keyframe defer repeats up to the existing stall
-deadline. The [host metrics](host-metrics.md) build uses optional media
-kinds 8 and 9 for request-to-decode timing.
+## Live display selection
 
 The following optional version 1 media messages use the paired connection’s
 ordered control stream. Multi-byte values are big-endian. Message numbers

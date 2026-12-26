@@ -607,7 +607,7 @@ private final class HeldStopMediaFactory: Sendable {
     var media: [HeldStopMedia] { made.withLock { $0 } }
 
     var factory: DirectHostMediaFactory {
-        { [made] _, _, _, _, _, _ in
+        { [made] _, _, _, _, _ in
             let media = HeldStopMedia()
             made.withLock { $0.append(media) }
             return media

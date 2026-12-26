@@ -121,8 +121,8 @@ final class DirectMediaTaps: @unchecked Sendable {
     var count: Int { state.withLock { $0.senders.count } }
 
     var host: DirectHostMediaFactory {
-        { [state] configuration, desktop, transport, internet, sendControl, failed in
-            let sender = try DirectMediaSender(configuration: configuration, desktop: desktop, link: transport, overInternet: internet,
+        { [state] configuration, desktop, transport, sendControl, failed in
+            let sender = try DirectMediaSender(configuration: configuration, desktop: desktop, link: transport,
                                                sendControl: sendControl, failed: failed)
             state.withLock { $0.senders.append(sender) }
             return sender

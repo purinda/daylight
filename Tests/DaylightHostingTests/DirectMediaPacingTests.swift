@@ -45,34 +45,6 @@ final class DirectMediaPacingTests: XCTestCase {
         XCTAssertTrue(fast.beginKeyframe(datagrams: 100, fps: 60, keyframeKbps: 25_000, at: 1_000 * ms))
     }
 
-    func testFollowPreservesAnAffordableKeyframeAcrossAHealthyRateChange() throws {
-        var controller = DirectBitrateController(startKbps: 5_000, maximumKbps: 8_000, at: 0)
-        var pacer = DirectPacer(videoKbps: 5_000)
-        // A clean path delivering 8 Mbps has room for the next growth step.
-        var previous = 0
-        for n in 1...32 {
-            let time = UInt64(n) * 100 * ms
-            let bytes = UInt32(n * 100_000)
-            let report = DirectReceiverReport(highestSequence: UInt32(n * 100 - 1), receivedDatagrams: UInt32(n * 100),
-                                              receivedBytes: bytes, queueDelayMilliseconds: 0, intervalMilliseconds: 100,
-                                              skippedPictures: 0, recoveredPackets: 0, concealedAudio: 0)
-            let sent = DirectSentTotals(throughHighest: bytes, encoded: UInt64(bytes), released: UInt64(bytes))
-            let changed = controller.receive(report, sent: sent, at: time)
-            if changed != nil && previous > 0 {
-                for _ in 0..<100 { pacer.enqueue(Data(count: 1_000), .video) }
-                XCTAssertTrue(pacer.beginKeyframe(datagrams: 100, fps: 60,
-                                                   keyframeKbps: controller.keyframeKbps(at: time), at: time))
-                pacer.follow(controller, at: time)
-                let sent = drain(&pacer, from: time, until: time + 40 * ms)
-                XCTAssertEqual(sent.count, 100)
-                return
-            }
-            previous = controller.kbps
-            pacer.follow(controller, at: time)
-        }
-        XCTFail("Expected clean video delivery to support growth")
-    }
-
     func testNoKeyframeAccelerationWithoutHeadroomOrWithEarlierVideoStillQueued() {
         var pacer = DirectPacer(videoKbps: 5_000)
         for _ in 0..<100 { pacer.enqueue(Data(count: 1_000), .video) }

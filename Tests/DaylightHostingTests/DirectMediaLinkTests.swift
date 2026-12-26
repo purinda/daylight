@@ -65,17 +65,6 @@ final class DirectMediaLinkTests: XCTestCase {
         XCTAssertNil(DirectMediaControl(wire: Data(report.dropLast())))
     }
 
-    func testNoDuplicateWhenTheClientHasNotYetSeenAnyPartOfTheKeyframe() {
-        var policy = DirectKeyframePolicy()
-        let ms: UInt64 = 1_000_000
-        policy.emitted(keyframe: 0)
-        XCTAssertEqual(policy.request(newestFrame: nil, now: 300 * ms), .ignore)
-        policy.sent(keyframe: 0, at: 450 * ms)
-        XCTAssertEqual(policy.request(newestFrame: nil, now: 500 * ms), .ignore)
-        // If every fragment went missing, a retry must still succeed.
-        XCTAssertEqual(policy.request(newestFrame: nil, now: 950 * ms), .force)
-    }
-
     func testKeyframePolicyAnswersEachLossOnceAndLimitsTheRate() {
         var policy = DirectKeyframePolicy()
         let ms: UInt64 = 1_000_000
