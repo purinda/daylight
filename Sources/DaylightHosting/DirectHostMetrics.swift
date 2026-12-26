@@ -10,6 +10,9 @@ final class DirectHostMetrics: Sendable {
     static let enabled = ProcessInfo.processInfo.environment["DAYLIGHT_HOST_METRICS"] == "1"
     private static let output = DispatchQueue(label: "app.daylight.host.metrics", qos: .utility)
 
+    /// A short-lived test process waits for the final report after stopping its host.
+    static func flush() { output.sync {} }
+
     // Optional direct media extension. Older clients ignore it. New clients
     // answer once per recovery with an elapsed time on their own clock.
     static func requestRecoveryTiming(_ enabled: Bool) -> Data {
@@ -27,6 +30,7 @@ final class DirectHostMetrics: Sendable {
         let count: Int
         let median: Double
         let p95: Double
+        let p99: Double
 
         init?(_ samples: [Double]) {
             guard !samples.isEmpty else { return nil }
@@ -34,6 +38,7 @@ final class DirectHostMetrics: Sendable {
             count = ordered.count
             median = (ordered[(count - 1) / 2] + ordered[count / 2]) / 2
             p95 = ordered[(95 * count - 1) / 100]
+            p99 = ordered[(99 * count - 1) / 100]
         }
     }
 
@@ -141,7 +146,8 @@ final class DirectHostMetrics: Sendable {
                            pacingKbps: Distribution(pacingRates), targetKbps: Distribution(targetRates),
                            stackBlockedMS: Double(blockedNS) / 1_000_000,
                            acceleratedKeyframes: acceleratedKeyframes, datagrams: expected, missing: gaps,
-                           skippedFrames: report?.skippedPictures, recoveredPackets: report?.recoveredPackets)
+                           skippedFrames: report?.skippedPictures, recoveredPackets: report?.recoveredPackets,
+                           concealedAudio: report?.concealedAudio)
         }
     }
 
@@ -165,6 +171,7 @@ final class DirectHostMetrics: Sendable {
         let missing: Int?
         let skippedFrames: UInt32?
         let recoveredPackets: UInt32?
+        let concealedAudio: UInt32?
     }
 
     struct Event: Encodable, Sendable {

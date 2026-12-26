@@ -26,6 +26,10 @@ import XCTest
 /// Both are raw wire bytes written atomically. The files stand in for the
 /// directory. The two routers translate ports and require outbound traffic.
 ///
+/// With `DAYLIGHT_BENCHMARK=1`, profile.json configures the loopback
+/// routers. A measuring/armed handshake starts the timed network events.
+/// The fixture never records input, taps a real screen or hosts off loopback.
+///
 /// With `DAYLIGHT_OTHER_CLIENT_SHARING=1`, the client sends a copy and
 /// file first. This test writes `sharing-received` after checking both
 /// and `sharing-sent` once the return file is acknowledged. Both markers
@@ -47,6 +51,11 @@ final class OtherClientTests: LoopbackTestCase {
 
     private struct Media: Encodable {
         let desktops, bitrateKbps, pictures, heldBack, reports, keyframeRequests, sendErrors: Int
+        var cpuPercent: Double?
+        var peakRSSBytes: Int?
+        #if DEBUG || DAYLIGHT_HOST_METRICS
+        var surfaceMS: DirectHostMetrics.Distribution?
+        #endif
     }
 
     /// Exercise the Mac's automatic clipboard observer and download handling
@@ -115,21 +124,24 @@ final class OtherClientTests: LoopbackTestCase {
     /// Writes down what a client does, in place of doing it.
     private final class WrittenInput: HostInputSink, @unchecked Sendable {
         let isAuthorized = true
-        private let file: FileHandle
+        private let file: FileHandle?
         private let lock = NSLock()
         /// Where the pointer is, as a fraction of the picture.
         private var pointer = CGPoint(x: 0.5, y: 0.5)
         private var picture = CGSize(width: 1, height: 1)
 
-        init(_ url: URL) throws {
+        init(_ url: URL?) throws {
+            guard let url else { file = nil; return }
             FileManager.default.createFile(atPath: url.path, contents: nil)
             file = try FileHandle(forWritingTo: url)
         }
 
         func handle(_ event: DLInput) {
-            let fields = [event.kind, event.code, event.modifiers, event.flags].map(Int.init)
-                + [event.x, event.y, event.max_x, event.max_y].map(Int.init)
-            write(fields.map(String.init).joined(separator: " "))
+            if file != nil {
+                let fields = [event.kind, event.code, event.modifiers, event.flags].map(Int.init)
+                    + [event.x, event.y, event.max_x, event.max_y].map(Int.init)
+                write(fields.map(String.init).joined(separator: " "))
+            }
             lock.withLock {
                 switch Int32(event.kind) {
                 case DL_INPUT_RELATIVE:
@@ -156,7 +168,7 @@ final class OtherClientTests: LoopbackTestCase {
         }
 
         private func write(_ line: String) {
-            lock.withLock { file.write(Data((line + "\n").utf8)) }
+            lock.withLock { file?.write(Data((line + "\n").utf8)) }
         }
     }
 
@@ -169,11 +181,18 @@ final class OtherClientTests: LoopbackTestCase {
         let seconds = environment["DAYLIGHT_OTHER_CLIENT_SECONDS"].flatMap(Int.init) ?? 60
         let sharing = environment["DAYLIGHT_OTHER_CLIENT_SHARING"] == "1" ? try SharingCheck(in: directory) : nil
         defer { sharing?.stop() }
-        let input = try WrittenInput(directory.appendingPathComponent("input"))
+        let benchmarking = environment["DAYLIGHT_BENCHMARK"] == "1"
+        let input = try WrittenInput(benchmarking ? nil : directory.appendingPathComponent("input"))
         let media = DirectMediaTaps()
+        let preparation = BenchmarkDesktop.Preparation()
         let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter(),
                                               store: HostIdentityStore(storage: MemoryHostIdentityStorage())))
-        defer { host.stop() }
+        defer {
+            host.stop()
+            #if DEBUG || DAYLIGHT_HOST_METRICS
+            if benchmarking { DirectHostMetrics.flush() }
+            #endif
+        }
         let studio = HostDisplayChoice(id: 71, title: "Studio")
         let laptop = HostDisplayChoice(id: 48, title: "Laptop")
         let screens = HostDisplays(choices: [laptop, studio], first: studio)
@@ -182,6 +201,9 @@ final class OtherClientTests: LoopbackTestCase {
                 let factory: HostInputFactory?
                 if access.input { factory = { _, _ in input } } else { factory = nil }
                 let open: HostDesktop.Open = { width, height, fps, fail in
+                    if benchmarking {
+                        return try BenchmarkDesktop(width: width, height: height, preparation: preparation)
+                    }
                     if id == laptop.id { return try HostDesktop.synthetic.open(width, height, fps, fail) }
                     return try DirectMediaNoiseSource(width: width, height: height)
                 }
@@ -196,7 +218,13 @@ final class OtherClientTests: LoopbackTestCase {
         }
         let run = try await host.start(name: "Harbor", on: .loopback, streaming: true, sharing: true,
                                        allowHEVC: true, savedHosting: settings)
-        let internet = environment["DAYLIGHT_OTHER_CLIENT_INTERNET"] == "1" ? try LoopbackInternet() : nil
+        let internet: LoopbackInternet?
+        if benchmarking {
+            let profile = try Data(contentsOf: directory.appending(component: "profile.json"))
+            internet = try LoopbackInternet(benchmark: BenchmarkLink(profile: profile))
+        } else {
+            internet = environment["DAYLIGHT_OTHER_CLIENT_INTERNET"] == "1" ? try LoopbackInternet() : nil
+        }
         let meeting = Meeting(id: run.id, port: run.port, wakePort: try XCTUnwrap(run.wakePort),
                               stunPort: internet?.stun.port)
         try JSONEncoder().encode(meeting).write(to: directory.appendingPathComponent("host.json"), options: .atomic)
@@ -206,6 +234,25 @@ final class OtherClientTests: LoopbackTestCase {
         let end = ContinuousClock.now + .seconds(seconds)
         var isApproved = false
         var servedInternetLink = false
+        var started: BenchmarkUsage?
+        var nextReport = ContinuousClock.now
+        let measuring = directory.appending(component: "measuring")
+        func report(final: Bool) throws {
+            let sent = media.sender?.statistics
+            var state = Media(desktops: media.count, bitrateKbps: sent?.bitrateKbps ?? 0,
+                              pictures: sent?.pictures ?? 0, heldBack: sent?.skippedTicks ?? 0,
+                              reports: sent?.reports ?? 0, keyframeRequests: sent?.keyframeRequests ?? 0,
+                              sendErrors: sent?.sendErrors ?? 0)
+            if final, let started {
+                let last = try BenchmarkUsage()
+                state.cpuPercent = last.cpuPercent(since: started)
+                state.peakRSSBytes = last.peakRSSBytes
+                #if DEBUG || DAYLIGHT_HOST_METRICS
+                state.surfaceMS = preparation.distribution
+                #endif
+            }
+            try JSONEncoder().encode(state).write(to: directory.appendingPathComponent("media.json"), options: .atomic)
+        }
         while ContinuousClock.now < end, !FileManager.default.fileExists(atPath: done.path) {
             // As the Mac's owner does with Pair & Allow, once the client asks.
             if !isApproved, let digits = try? String(contentsOf: pin, encoding: .utf8),
@@ -226,13 +273,22 @@ final class OtherClientTests: LoopbackTestCase {
                 servedInternetLink = true
             }
             try await sharing?.advance(run)
-            let sent = media.sender?.statistics
-            let state = Media(desktops: media.count, bitrateKbps: sent?.bitrateKbps ?? 0,
-                              pictures: sent?.pictures ?? 0, heldBack: sent?.skippedTicks ?? 0,
-                              reports: sent?.reports ?? 0, keyframeRequests: sent?.keyframeRequests ?? 0,
-                              sendErrors: sent?.sendErrors ?? 0)
-            try JSONEncoder().encode(state).write(to: directory.appendingPathComponent("media.json"), options: .atomic)
-            try await Task.sleep(for: .milliseconds(isApproved ? 500 : 50))
+            if benchmarking, let internet, started == nil, FileManager.default.fileExists(atPath: measuring.path) {
+                started = try BenchmarkUsage()
+                internet.startBenchmark()
+                try Data().write(to: directory.appending(component: "armed"), options: .withoutOverwriting)
+            }
+            if !benchmarking || ContinuousClock.now >= nextReport {
+                try report(final: false)
+                nextReport = .now + .milliseconds(500)
+            }
+            let interval = benchmarking ? 8 : (isApproved ? 500 : 50)
+            try await Task.sleep(for: .milliseconds(interval))
+        }
+        if benchmarking {
+            try report(final: true)
+            let counters = try XCTUnwrap(internet?.benchmarkReport())
+            try counters.write(to: directory.appending(component: "network.json"), options: .atomic)
         }
         XCTAssertTrue(isApproved, "No client came")
         if let internet {
