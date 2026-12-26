@@ -216,6 +216,59 @@ final class DirectBitrateTests: XCTestCase {
         report(size: 300, queue: 0)
         XCTAssertNil(measured.pacingKbps)
     }
+
+    func testDeliveryProbeRequiresSustainedDemandAndConfirmedSteps() throws {
+        var controller = DirectBitrateController(startKbps: 5000, maximumKbps: 5000, at: 0)
+        controller.paceFromDelivery = true
+        controller.probeDeliveryCapacity = true
+        var ledger = Ledger()
+        func deliver(_ size: Int, queue: Int = 0) {
+            let (r, sent, time) = ledger.next(size: size, queue: queue)
+            _ = controller.receive(r, sent: sent, at: time)
+        }
+        deliver(1000)
+        deliver(150, queue: 120) // 480 wire kbps
+        deliver(100)
+        deliver(100)
+        deliver(150)
+        XCTAssertEqual(controller.probeCount, 0)
+        XCTAssertEqual(controller.pacingKbps, 480)
+        deliver(150)
+        XCTAssertEqual(controller.probeCount, 1)
+        XCTAssertEqual(controller.capacityKbps, 480)
+        XCTAssertEqual(controller.pacingKbps, 540)
+        deliver(168) // 537.6 wire kbps, confirms the step
+        XCTAssertEqual(controller.probeCount, 2)
+        XCTAssertEqual(try XCTUnwrap(controller.capacityKbps), 537.6, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(controller.pacingKbps), 604.8, accuracy: 0.01)
+        deliver(168) // No gain. Return to the last confirmed capacity.
+        XCTAssertEqual(controller.probeCount, 2)
+        XCTAssertEqual(controller.pacingKbps, controller.capacityKbps)
+        XCTAssertEqual(controller.kbps, 1000)
+    }
+
+    func testDeliveryProbeStopsOnOverloadLossOrSilence() {
+        var controller = DirectBitrateController(startKbps: 5000, maximumKbps: 5000, at: 0)
+        controller.paceFromDelivery = true
+        controller.probeDeliveryCapacity = true
+        var ledger = Ledger()
+        for queue in [0, 120, 0, 0] {
+            let (r, sent, time) = ledger.next(size: 150, queue: queue)
+            _ = controller.receive(r, sent: sent, at: time)
+        }
+        XCTAssertEqual(controller.pacingKbps, 540)
+        var silent = controller, loss = controller
+        _ = silent.tick(at: ledger.time + DirectBitrateController.silenceLimit)
+        XCTAssertEqual(silent.pacingKbps, 480)
+        var other = ledger
+        let (r, sent, time) = other.next(lost: 4, size: 168)
+        _ = loss.receive(r, sent: sent, at: time)
+        XCTAssertEqual(loss.pacingKbps, 480)
+        let (congested, totals, now) = ledger.next(size: 125, queue: 120)
+        _ = controller.receive(congested, sent: totals, at: now)
+        XCTAssertEqual(controller.capacityKbps, 400)
+        XCTAssertEqual(controller.pacingKbps, 400)
+    }
     #endif
 
     // MARK: Controller on a simulated path

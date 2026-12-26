@@ -209,6 +209,11 @@ struct DirectBitrateController {
     // Opted into by the synthetic benchmark only. Releasing bytes to QUIC
     // cannot by itself demonstrate that the path has gained capacity.
     var paceFromDelivery = false
+    var probeDeliveryCapacity = false
+    private(set) var probeCount = 0
+    private static let deliveryStep = 1.125
+    private var saturatedSince: UInt64?
+    private var deliveryProbeStart: UInt64?
     #endif
 
     private struct Opening {
@@ -281,7 +286,12 @@ struct DirectBitrateController {
     /// buffer. Nil paces at the default multiple of the target.
     var pacingKbps: Double? {
         #if DAYLIGHT_HOST_METRICS
-        if paceFromDelivery { return capacityKbps }
+        if paceFromDelivery {
+            if probeDeliveryCapacity, deliveryProbeStart != nil {
+                return capacityKbps.map { $0 * Self.deliveryStep }
+            }
+            return capacityKbps
+        }
         #endif
         return capacityKbps.map { max($0, Self.pacingHeadroom * (releasedKbps ?? 0)) }
     }
@@ -377,6 +387,11 @@ struct DirectBitrateController {
         } else if fresh != nil {
             startProbe(queue: queue, at: now)
         }
+        #if DAYLIGHT_HOST_METRICS
+        if paceFromDelivery, probeDeliveryCapacity {
+            probeDelivery(fresh, healthy: arrived && !overloaded && queue < Self.congestionQueue, at: now)
+        }
+        #endif
 
         // Calm needs a sample, and datagrams still arriving.
         if min(absolute, relative) < rate || queue >= Self.fullQueue || !arrived || samples.isEmpty
@@ -407,6 +422,41 @@ struct DirectBitrateController {
         return kbps == previous ? nil : kbps
     }
 
+    #if DAYLIGHT_HOST_METRICS
+    /// Strict pacing can prevent delivery from ever exceeding the last
+    /// bottleneck. Test a small step without raising the encoder target.
+    /// Only the receiver can confirm it. A quiet desktop needs no probe.
+    private mutating func probeDelivery(_ fresh: Sample?, healthy: Bool, at now: UInt64) {
+        guard healthy, probe == nil, let capacityKbps,
+              capacityKbps < Double(kbps) * DirectPacer.headroom else {
+            saturatedSince = nil
+            deliveryProbeStart = nil
+            return
+        }
+        guard let fresh else { return }
+        guard fresh.loss < Self.someLoss, fresh.wireKbps >= 0.9 * capacityKbps else {
+            saturatedSince = nil
+            deliveryProbeStart = nil
+            return
+        }
+        if let started = deliveryProbeStart {
+            guard now &- started >= Self.increaseInterval else { return }
+            deliveryProbeStart = nil
+            saturatedSince = nil
+            // Leave margin for packet granularity, but require a real gain.
+            guard fresh.wireKbps >= 1.075 * capacityKbps else { return }
+            self.capacityKbps = min(fresh.wireKbps, capacityKbps * Self.deliveryStep)
+        } else {
+            let since = saturatedSince ?? now
+            saturatedSince = since
+            guard now &- since >= Self.increaseInterval else { return }
+        }
+        guard let confirmed = self.capacityKbps, confirmed < Double(kbps) * DirectPacer.headroom else { return }
+        deliveryProbeStart = now
+        probeCount += 1
+    }
+    #endif
+
     /// Call regularly. Cuts the target while reports have stopped, which
     /// means the control path, and likely the whole path, is congested.
     mutating func tick(at now: UInt64) -> Int? {
@@ -414,6 +464,10 @@ struct DirectBitrateController {
               lastSilenceCut.map({ now &- $0 >= Self.silenceLimit }) ?? true else { return nil }
         let previous = kbps
         lastSilenceCut = now
+        #if DAYLIGHT_HOST_METRICS
+        saturatedSince = nil
+        deliveryProbeStart = nil
+        #endif
         calmSince = nil
         growing = false
         set(rate * Self.silenceCut, at: now)
