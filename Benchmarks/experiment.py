@@ -18,18 +18,32 @@ REPEATS = 5
 SCHEMA = "keyframe-experiment-v1"
 
 
-def plan():
+INDEPENDENT = "independent-recovery-v1"
+
+
+def policies(schema):
+    if schema == SCHEMA:
+        return ARMS
+    if schema == INDEPENDENT:
+        return ("baseline", "audio", "keyframe", "A", "probe")
+    raise ValueError("Unknown comparison")
+
+
+def plan(schema=SCHEMA):
+    arms = policies(schema)
     pairs = {}
     for profile in b.plan("bandwidth-step", REPEATS, 22, b.REFERENCE):
         if profile["scenario"] in SCENARIOS:
             pairs.setdefault(profile["seed"], {})[profile["scenario"]] = profile
     # Interleave paths. For each path, rotate every arm through each
-    # position over the first four seeds, then repeat the first order.
+    # position once per complete rotation.
     for i, pair in enumerate(pairs.values()):
         paths = SCENARIOS if i % 2 == 0 else SCENARIOS[::-1]
-        for turn in range(len(ARMS)):
+        for turn in range(len(arms)):
             for offset, name in enumerate(paths):
-                arm = ARMS[(turn - i + 2 * offset) % len(ARMS)]
+                # Keep the original four-policy order for saved comparisons.
+                shift = offset if schema == SCHEMA else SCENARIOS.index(name)
+                arm = arms[(turn - i + 2 * shift) % len(arms)]
                 yield dict(pair[name], experiment=arm)
 
 
@@ -37,8 +51,10 @@ def check_trace(row):
     arm = row["profile"]["experiment"]
     trace = row["sender"]["recovery"]
     media = row["receiver"]["media"]
-    chosen = (trace["paceFromDelivery"], trace["waitForProgress"])
-    if chosen != (arm in ("A", "AB"), arm in ("B", "AB")):
+    chosen = (trace["paceFromDelivery"], trace["waitForProgress"], trace.get("compactAudio", False),
+              trace.get("smallKeyframes", False), trace.get("probeDeliveryCapacity", False))
+    if chosen != (arm in ("A", "AB", "probe"), arm in ("B", "AB"), arm == "audio",
+                  arm == "keyframe", arm == "probe"):
         raise ValueError("The active sender policies did not match the trial")
     events = trace["events"]
     if (trace["truncated"] or not events or events[-1]["kind"] != "end" or
@@ -48,9 +64,9 @@ def check_trace(row):
 
 
 def check(data):
-    schedule = list(plan())
+    schedule = list(plan(data["schema"]))
     profiles = [r["profile"] for r in data["trials"]]
-    if (data["schema"] != SCHEMA or data["workload"] != b.REFERENCE or
+    if (data["workload"] != b.REFERENCE or
             data["planned"] != len(schedule) or profiles != schedule[:len(profiles)]):
         raise ValueError("Results do not match the recovery experiment schedule")
     for row in data["trials"]:
@@ -62,20 +78,25 @@ def check(data):
 def summary(data):
     rows = data["trials"]
     fixture = data["fixture"]
+    arms = policies(data["schema"])
+    description = ("Audio and smaller recovery frames each run against baseline. "
+                   "Probe changes only the capacity recovery rule relative to A."
+                   if data["schema"] == INDEPENDENT else
+                   "A changes pacing during overload. B changes keyframe retries. AB enables both.")
     lines = [
         "# Keyframe recovery experiment", "",
         f"{data['startedUTC']} · {fixture['device']} simulator · {fixture['video']}", "",
         " | ".join(f"{k} {v['commit'][:10]}" + (" (dirty)" if v["dirty"] else "")
                    for k, v in data["revisions"].items()), "",
         f"Recorded {len(rows)}/{data['planned']} trials. Each arm uses five matched seeds per path. "
-        "A changes pacing during overload. B changes keyframe retries. AB enables both.", "",
+        + description, "",
         "Each trial starts at 100 Mbps with 10 ms RTT. From 5 to 13 seconds the two paths cap "
         "capacity at 500 kbps or 1.5 Mbps. The latter also holds packets from 6 to 8.5 seconds.", "",
         "## Stability and completed trials", "",
         "| Path | Arm | Finished | Early | Invalid | FPS | Worst gap ms | Gaps >250 ms | Host CPU % | Client CPU % |",
         "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for path in SCENARIOS:
-        for arm in ARMS:
+        for arm in arms:
             group = [r for r in rows if r["profile"]["scenario"] == path and r["profile"]["experiment"] == arm]
             valid = [r for r in group if "failed" not in r]
             finished = [r for r in valid if not r["client"].get("unexpectedEnd")]
@@ -119,12 +140,13 @@ def write(path, text):
     pending.replace(path)
 
 
-def run(simulator, resume=None):
+def run(simulator, resume=None, schema=SCHEMA):
     device, runtime = b.simulator(simulator)
-    schedule = list(plan())
     if resume:
         data = json.loads((resume / "results.json").read_text())
         check(data)
+        schema = data["schema"]
+    schedule = list(plan(schema))
     b.build(device)
     meta = b.metadata(simulator, runtime, b.REFERENCE)
     if resume:
@@ -134,7 +156,7 @@ def run(simulator, resume=None):
     else:
         folder = b.OUTPUT / datetime.datetime.now().strftime("experiment-%Y%m%d-%H%M%S-%f")
         folder.mkdir(parents=True)
-        data = dict(meta, schema=SCHEMA, planned=len(schedule), trials=[])
+        data = dict(meta, schema=schema, planned=len(schedule), trials=[])
     b.log(f"Results: {folder}")
     rows = data["trials"]
     for profile in schedule[len(rows):]:
@@ -159,11 +181,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--simulator", choices=["iPhone 18 Pro", "iPhone 17"], default="iPhone 18 Pro")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--independent", action="store_true",
+                      help="Compare audio, keyframe size and pacing recovery with matched controls")
     mode.add_argument("--resume", type=Path, metavar="DIRECTORY", help="Continue an interrupted run")
     mode.add_argument("--report", type=Path, metavar="RESULTS.json", help="Summarise without starting a simulator")
     args = parser.parse_args()
     try:
-        data = json.loads(args.report.read_text()) if args.report else run(args.simulator, args.resume)
+        schema = INDEPENDENT if args.independent else SCHEMA
+        data = json.loads(args.report.read_text()) if args.report else run(args.simulator, args.resume, schema)
         check(data)
         b.log(summary(data))
         rows = data["trials"]

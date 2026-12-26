@@ -20,7 +20,9 @@ def trial(profile):
                    keyframes=1, forcedKeyframes=0)
     row["sender"]["rateSamples"] = [initial, dict(initial, elapsedMs=21750, keyframeRequests=4, keyframes=3)]
     arm = profile["experiment"]
-    row["sender"]["recovery"] = dict(paceFromDelivery=arm in ("A", "AB"), waitForProgress=arm in ("B", "AB"),
+    row["sender"]["recovery"] = dict(paceFromDelivery=arm in ("A", "AB", "probe"), waitForProgress=arm in ("B", "AB"),
+                                     compactAudio=arm == "audio", smallKeyframes=arm == "keyframe",
+                                     probeDeliveryCapacity=arm == "probe",
                                      truncated=False, audioBytes=2000, events=[
                                          dict(kind="feedback"),
                                          dict(kind="end", elapsedMs=22002, rates=dict(queuedBytes=0, pacingKbps=12500))])
@@ -43,6 +45,26 @@ class ExperimentTests(unittest.TestCase):
             row["receiver"]["media"].pop("keyframeTrace")
             with self.assertRaises(ValueError):
                 experiment.check_trace(row)
+
+    def test_independent_changes_are_balanced_and_report_their_actual_policy(self):
+        series = list(experiment.plan(experiment.INDEPENDENT))
+        self.assertEqual(len(series), 50)
+        for scenario in experiment.SCENARIOS:
+            rows = [p for p in series if p["scenario"] == scenario]
+            for i in range(5):
+                self.assertCountEqual([p["experiment"] for p in rows[i::5]],
+                                      ["baseline", "A", "audio", "keyframe", "probe"])
+                block = rows[i * 5:(i + 1) * 5]
+                self.assertTrue(all(dict(p, experiment="same") == dict(block[0], experiment="same") for p in block))
+        for p in series[:10]:
+            row = trial(p)
+            experiment.check_trace(row)
+            for flag in ("compactAudio", "smallKeyframes", "probeDeliveryCapacity"):
+                trace = row["sender"]["recovery"]
+                trace[flag] = not trace[flag]
+                with self.assertRaises(ValueError):
+                    experiment.check_trace(row)
+                trace[flag] = not trace[flag]
 
     def test_matched_schedule_rotates_positions(self):
         schedule = list(experiment.plan())
