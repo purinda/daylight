@@ -27,6 +27,23 @@ DELAY_CONTROL = {
     f"clean-{rtt}ms": dict(rttMs=rtt, jitterMs=0, capacityKbps=18_000, lossPpm=0, events=[])
     for rtt in (20, 150)
 }
+# Restore the same fast path after either 8 or 3.5 seconds.
+# A separate delivery pause helps distinguish queue loss from late bursts.
+STEP = dict(startMs=5000, endMs=13000, capacityKbps=1500)
+HOLD = dict(startMs=6000, endMs=8500, holdUntilEnd=True)
+BRIEF_STEP = dict(STEP, endMs=HOLD["endMs"])
+BANDWIDTH_STEP = {
+    name: dict(rttMs=10, jitterMs=0, capacityKbps=100_000, lossPpm=0, traceRate=True, events=events)
+    for name, events in {
+        "steady-100m": [],
+        "step-1500k": [STEP],
+        "step-500k": [dict(STEP, capacityKbps=500)],
+        "hold-2500ms": [HOLD],
+        "step-1500k-hold": [STEP, HOLD],
+        "brief-500k": [dict(BRIEF_STEP, capacityKbps=500)],
+        "brief-1500k-hold": [BRIEF_STEP, HOLD],
+    }.items()
+}
 ENV = {k: v for k, v in os.environ.items()
        if not k.startswith(("DAYLIGHT_", "TEST_RUNNER_DAYLIGHT_"))}
 
@@ -75,7 +92,8 @@ def build(device, field=False):
     log("Building and testing host instrumentation…")
     run(["swift", "test", "--scratch-path", str(HOST_BUILD), "-c", "release",
          "-Xswiftc", "-DDAYLIGHT_HOST_METRICS", *extra, "--filter",
-         "DirectHostMetricsTests|BenchmarkLinkTests|BenchmarkDesktopTests|DirectControlTests|ReferenceHostTests"], timeout=600)
+         "DirectHostMetricsTests|BenchmarkLinkTests|BenchmarkDesktopTests|DirectControlTests|ReferenceHostTests"
+         "|OtherClientTests.testRateTrace"], timeout=600)
     log("Building optimised simulator client…")
     run(xcode("build-for-testing", device, field), cwd=IOS, timeout=600)
 
@@ -181,6 +199,10 @@ def measure(profile, device):
 def plan(scenario, repeats, duration, workload=ORIGINAL):
     if scenario == "delay-control":
         profiles = DELAY_CONTROL
+    elif scenario == "bandwidth-step":
+        if duration < 15:
+            raise ValueError("bandwidth-step requires at least 15 seconds to include recovery")
+        profiles = BANDWIDTH_STEP
     elif scenario == "all":
         profiles = PROFILES
     else:
@@ -203,9 +225,9 @@ def plan(scenario, repeats, duration, workload=ORIGINAL):
 def execute(args):
     device, runtime = simulator(args.simulator)
     OUTPUT.mkdir(parents=True, exist_ok=True)
+    schedule = list(plan(args.scenario, args.repeats, args.duration, args.workload))
     build(device)
     meta = metadata(args.simulator, runtime, args.workload)
-    schedule = list(plan(args.scenario, args.repeats, args.duration, args.workload))
     folder = OUTPUT / datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     folder.mkdir()
     log(f"Results: {folder}")
@@ -231,8 +253,9 @@ def execute(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scenario", choices=["all", *PROFILES, "delay-control"], default="all",
-                        help="all runs the six reference profiles. delay-control isolates RTT on a clean link")
+    parser.add_argument("--scenario", choices=["all", *PROFILES, "delay-control", "bandwidth-step"], default="all",
+                        help="all runs six reference profiles. delay-control isolates RTT. "
+                             "bandwidth-step tests capacity drops and delayed delivery (15+ seconds)")
     parser.add_argument("--workload", choices=[ORIGINAL, REFERENCE], default=ORIGINAL,
                         help="Use reference-v2 for a clock-driven stream with embedded frame IDs")
     parser.add_argument("--repeats", type=int, default=5, choices=range(1, 21))

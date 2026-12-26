@@ -49,6 +49,51 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual((a["capacityKbps"], a["lossPpm"], a["jitterMs"], a["events"]), (18000, 0, 0, []))
         self.assertTrue(set(r["scenario"] for r in rows).isdisjoint(PROFILES))
 
+    def test_bandwidth_steps_isolate_capacity_and_delivery(self):
+        with self.assertRaises(ValueError):
+            list(plan("bandwidth-step", 1, 14))
+        profiles = list(plan("bandwidth-step", 1, 22))
+        steady, moderate, severe, hold, combined, brief, brief_combined = profiles
+        self.assertEqual(steady["events"], [])
+        self.assertEqual(moderate["events"], [dict(startMs=5000, endMs=13000, capacityKbps=1500)])
+        self.assertEqual(severe["events"], [dict(moderate["events"][0], capacityKbps=500)])
+        self.assertEqual(hold["events"], [dict(startMs=6000, endMs=8500, holdUntilEnd=True)])
+        self.assertEqual(combined["events"], moderate["events"] + hold["events"])
+        self.assertEqual(brief["events"], [dict(severe["events"][0], endMs=8500)])
+        self.assertEqual(brief_combined["events"], [dict(moderate["events"][0], endMs=8500)] + hold["events"])
+        for row in profiles:
+            self.assertEqual(dict(row, events=[], scenario=steady["scenario"]), steady)
+            self.assertEqual((row["capacityKbps"], row["rttMs"], row["jitterMs"], row["lossPpm"]),
+                             (100000, 10, 0, 0))
+            self.assertTrue(row["traceRate"])
+        self.assertFalse(any("traceRate" in p for p in plan("all", 1, 15)))
+
+    def test_delivery_hold_must_exercise_the_link(self):
+        row = fixture()["trials"][0]
+        row["profile"]["events"] = [dict(holdUntilEnd=True)]
+        with self.assertRaises(ValueError):
+            validate(row)
+        row["network"]["heldPackets"] = 8
+        validate(row)
+
+    def test_sender_trace_includes_disconnect_and_excludes_setup_and_teardown(self):
+        data = fixture()
+        row = data["trials"][0]
+        row["profile"]["traceRate"] = True
+        row["client"].update(unexpectedEnd="lost", durationMs=510, longestGapMs=400)
+        row["receiver"]["media"] = dict(failure="pictureStall")
+        start = dict(elapsedMs=0, targetKbps=5000, pictures=30, heldBack=0, keyframeRequests=2,
+                     keyframes=1, forcedKeyframes=0)
+        cut = dict(start, elapsedMs=255, targetKbps=1000, keyframeRequests=3)
+        last = dict(cut, elapsedMs=500, targetKbps=1200, keyframes=2)
+        row["sender"]["rateSamples"] = [start, cut, last, dict(last, elapsedMs=750, targetKbps=500)]
+        self.assertIn("| pictureStall | 510 | 400 | 255 | 5000 | 1000 | 1200 | 1 | 1 |", markdown(data))
+        for bad in ([], [start], [cut], [start, cut, cut], [start, last, cut], [start, dict(cut, targetKbps=5100)],
+                    [start, dict(cut, pictures=2)]):
+            row["sender"]["rateSamples"] = bad
+            with self.assertRaises(ValueError):
+                validate(row)
+
     def test_mismatched_import_is_not_compared(self):
         data = fixture()
         data["trials"][0]["network"]["seed"] += 1

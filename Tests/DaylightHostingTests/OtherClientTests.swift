@@ -28,6 +28,8 @@ import XCTest
 ///
 /// With `DAYLIGHT_BENCHMARK=1`, profile.json configures the loopback
 /// routers. A measuring/armed handshake starts the timed network events.
+/// With `traceRate: true`, the final media.json includes the sender's
+/// cumulative counters at arming and every 250 ms thereafter.
 /// The fixture never records input, taps a real screen or hosts off loopback.
 ///
 /// In a dedicated reference build, DAYLIGHT_REFERENCE_STREAM=1 exercises
@@ -57,9 +59,53 @@ final class OtherClientTests: LoopbackTestCase {
         var cpuPercent: Double?
         var peakRSSBytes: Int?
         var referenceTicks: [Int]?
+        var rateSamples: [RateSample]?
         #if DEBUG || DAYLIGHT_HOST_METRICS
         var surfaceMS: DirectHostMetrics.Distribution?
         #endif
+    }
+
+    private struct BenchmarkOptions: Decodable {
+        let traceRate: Bool?
+    }
+
+    private struct RateSample: Encodable {
+        let elapsedMs, targetKbps, pictures, heldBack, keyframeRequests, keyframes, forcedKeyframes: Int
+    }
+
+    private struct RateTrace {
+        private let armed: ContinuousClock.Instant
+        private var nextMs = 0
+        private(set) var samples = [RateSample]()
+
+        init(armed: ContinuousClock.Instant) { self.armed = armed }
+
+        // Keep polling jitter out of the schedule. After a delayed poll, record
+        // only the current observation, never backfill missed samples.
+        mutating func sample(at now: ContinuousClock.Instant,
+                             _ read: @autoclosure () -> DirectMediaSender.Statistics?) {
+            let elapsed = Int(armed.duration(to: now) / .milliseconds(1))
+            guard elapsed >= nextMs, let sender = read() else { return }
+            nextMs = (elapsed / 250 + 1) * 250
+            samples.append(RateSample(elapsedMs: elapsed, targetKbps: sender.bitrateKbps,
+                                      pictures: sender.pictures, heldBack: sender.skippedTicks,
+                                      keyframeRequests: sender.keyframeRequests, keyframes: sender.keyframes,
+                                      forcedKeyframes: sender.forcedKeyframes))
+        }
+    }
+
+    func testRateTraceKeepsDeadlinesAndSkipsMissedPolls() {
+        let start = ContinuousClock.now
+        var trace = RateTrace(armed: start)
+        var sent = DirectMediaSender.Statistics()
+        sent.bitrateKbps = 5_000
+        trace.sample(at: start, sent)
+        sent.bitrateKbps = 1_000
+        for ms in [249, 256, 500, 1_008, 1_009] {
+            trace.sample(at: start + .milliseconds(ms), sent)
+        }
+        XCTAssertEqual(trace.samples.map(\.elapsedMs), [0, 256, 500, 1_008])
+        XCTAssertEqual(trace.samples.map(\.targetKbps), [5_000, 1_000, 1_000, 1_000])
     }
 
     /// Exercise the Mac's automatic clipboard observer and download handling
@@ -194,6 +240,9 @@ final class OtherClientTests: LoopbackTestCase {
         defer { sharing?.stop() }
         let profile = benchmarking ? try Data(contentsOf: directory.appending(component: "profile.json")) : nil
         let reference = try profile.flatMap { try BenchmarkReference.from(profile: $0) }
+        let traceRate = try profile.map {
+            try JSONDecoder().decode(BenchmarkOptions.self, from: $0).traceRate == true
+        } ?? false
         let input = try WrittenInput(benchmarking || field ? nil : directory.appendingPathComponent("input"))
         let media = DirectMediaTaps()
         let preparation = BenchmarkDesktop.Preparation()
@@ -253,6 +302,7 @@ final class OtherClientTests: LoopbackTestCase {
         var isApproved = false
         var servedInternetLink = false
         var started: BenchmarkUsage?
+        var rateTrace: RateTrace?
         var nextReport = ContinuousClock.now
         let measuring = directory.appending(component: "measuring")
         func report(final: Bool) throws {
@@ -261,7 +311,11 @@ final class OtherClientTests: LoopbackTestCase {
                               pictures: sent?.pictures ?? 0, heldBack: sent?.skippedTicks ?? 0,
                               reports: sent?.reports ?? 0, keyframeRequests: sent?.keyframeRequests ?? 0,
                               sendErrors: sent?.sendErrors ?? 0)
-            if final { state.referenceTicks = reference?.ticks }
+            if final {
+                state.referenceTicks = reference?.ticks
+                rateTrace?.sample(at: .now, sent)
+                state.rateSamples = rateTrace?.samples
+            }
             if final, let started {
                 let last = try BenchmarkUsage()
                 state.cpuPercent = last.cpuPercent(since: started)
@@ -295,8 +349,14 @@ final class OtherClientTests: LoopbackTestCase {
             if benchmarking, let internet, started == nil, FileManager.default.fileExists(atPath: measuring.path) {
                 started = try BenchmarkUsage()
                 internet.startBenchmark()
+                if traceRate {
+                    let armed = ContinuousClock.now
+                    rateTrace = RateTrace(armed: armed)
+                    rateTrace?.sample(at: armed, media.sender?.statistics)
+                }
                 try Data().write(to: directory.appending(component: "armed"), options: .withoutOverwriting)
             }
+            rateTrace?.sample(at: .now, media.sender?.statistics)
             if !benchmarking || ContinuousClock.now >= nextReport {
                 try report(final: false)
                 nextReport = .now + .milliseconds(500)

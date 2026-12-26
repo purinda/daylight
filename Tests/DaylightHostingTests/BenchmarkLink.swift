@@ -8,7 +8,7 @@ struct BenchmarkLink {
         struct Event: Decodable {
             let startMs, endMs: Int
             let capacityKbps, lossPpm: Int?
-            let outage: Bool?
+            let outage, holdUntilEnd: Bool?
         }
 
         let scenario: String
@@ -23,6 +23,7 @@ struct BenchmarkLink {
                 && rates.contains(capacityKbps) && loss.contains(lossPpm)
                 && events.allSatisfy {
                     $0.startMs >= 0 && $0.startMs < $0.endMs
+                        && ($0.holdUntilEnd != true || ($0.outage != true && $0.endMs - $0.startMs <= 5_000))
                         && rates.contains($0.capacityKbps ?? capacityKbps) && loss.contains($0.lossPpm ?? lossPpm)
                 }
         }
@@ -45,7 +46,7 @@ struct BenchmarkLink {
         let scenario: String
         let seed: UInt64
         var elapsedMs = 0.0
-        var packets = 0, bytes = 0, delivered = 0, deliveredBytes = 0
+        var packets = 0, bytes = 0, delivered = 0, deliveredBytes = 0, heldPackets = 0
         var randomDrops = 0, outageDrops = 0, queueDrops = 0, sendErrors = 0, pending = 0
         var peakQueueMs = 0.0, meanDelayMs = 0.0, maxDelayMs = 0.0, maxSchedulerLagMs = 0.0
     }
@@ -87,6 +88,7 @@ struct BenchmarkLink {
         let elapsed = now - start
         let ms = Int(elapsed / 1_000_000)
         var rate = profile.capacityKbps, loss = profile.lossPpm
+        var release: UInt64 = 0
         counters.packets += 1
         counters.bytes += bytes
         lane.ordinal += 1
@@ -97,6 +99,12 @@ struct BenchmarkLink {
             }
             rate = event.capacityKbps ?? rate
             loss = event.lossPpm ?? loss
+            if event.holdUntilEnd == true {
+                // Buffer after serialisation. A hold delays delivery without
+                // filling the bandwidth queue or deliberately losing packets.
+                let remaining = UInt64(event.endMs - ms) * 1_000_000 - elapsed % 1_000_000
+                release = max(release, now + remaining)
+            }
         }
 
         let serialization = (UInt64(bytes) * 8_000_000 + UInt64(rate - 1)) / UInt64(rate)
@@ -124,7 +132,8 @@ struct BenchmarkLink {
             let b = Self.mix(~seed &+ slot &+ 1) % (2 * range + 1)
             propagation = base - range + (a * (100_000_000 - fraction) + b * fraction) / 100_000_000
         }
-        lane.previous = max(lane.previous, finish + propagation)
+        if release > finish { counters.heldPackets += 1 }
+        lane.previous = max(lane.previous, max(release, finish) + propagation)
         counters.pending += 1
         return Flight(arrival: now, deadline: lane.previous, bytes: bytes, measured: true)
     }

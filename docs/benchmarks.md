@@ -33,6 +33,8 @@ The tool never selects a physical device or creates a simulator.
 ./Scripts/benchmark.sh --workload reference-v2 --scenario healthy-5g \
   --duration 150 --repeats 1 --compare Benchmarks/reference-v2-150s.json
 ./Scripts/benchmark.sh --scenario delay-control
+./Scripts/benchmark.sh --workload reference-v2 --scenario bandwidth-step \
+  --duration 22 --repeats 2
 ./Scripts/benchmark.sh --scenario congested-5g --compare baseline
 ./Scripts/benchmark.sh --scenario unstable-mobile --repeats 1 --duration 20
 ./Scripts/benchmark.sh --scenario healthy-5g --repeats 1 --duration 150 \
@@ -247,7 +249,7 @@ recovery traffic. It is not a cap on cellular usage.
 
 ## Network profiles
 
-The source of truth is [profiles.json](../Benchmarks/profiles.json).
+The six default profiles live in [profiles.json](../Benchmarks/profiles.json).
 These are reproducible stress cases, not population estimates for a carrier.
 Delay is split between directions. Capacity is in Mbps per direction.
 Jitter is the maximum one-way variation in ms. Loss applies to packets.
@@ -278,6 +280,40 @@ Delay and loss use deterministic counters. Each repeat uses a separate
 counter range. The profile order rotates by one per round. Two real QUIC
 runs can produce different packet counts, so the same seed guarantees the
 same impairment decisions only for identical input traces.
+
+### Sudden bandwidth changes
+
+The optional `bandwidth-step` experiment starts at 100 Mbps per direction,
+10 ms RTT, zero jitter and zero random loss. The negotiated video ceiling
+stays at 5 Mbps. Each trial lasts at least 15 seconds. A 22-second trial
+allows nine seconds to observe recovery after the longer bottleneck.
+
+| Profile | Capacity from second 5 | Return to 100 Mbps | Delivery pause |
+|---|---|---|---|
+| steady-100m | 100 Mbps | Already at 100 Mbps | None |
+| step-1500k | 1.5 Mbps | 13 s | None |
+| step-500k | 500 kbps | 13 s | None |
+| hold-2500ms | 100 Mbps | Already at 100 Mbps | 6–8.5 s |
+| step-1500k-hold | 1.5 Mbps | 13 s | 6–8.5 s |
+| brief-500k | 500 kbps | 8.5 s | None |
+| brief-1500k-hold | 1.5 Mbps | 8.5 s | 6–8.5 s |
+
+The pause holds packets in both directions after serialisation. At the
+end of the pause, buffered packets are released in order. The 250 ms
+transmission queue and the pending packet limit still apply. Check
+`heldPackets`, `queueDrops` and actual receiver loss separately. The test
+exercises the internet transport on loopback. It cannot establish what
+happened on a particular Wi-Fi or cellular network.
+
+The sender response table includes unexpected endings. In `results.json`,
+`sender.rateSamples` records the video target and cumulative counts for
+pictures, held ticks, keyframe requests, force attempts and encoded
+keyframes. Samples start when the link is armed and follow a 250 ms
+schedule. The first cut time is the first observation below the starting
+target. A change can precede that observation. Subtract the first counts
+to exclude setup and ignore samples after the client measurement window.
+The encoder target alone cannot tell you the wire rate or whether the
+client received a complete picture.
 
 ## Interpreting an observation
 

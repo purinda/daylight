@@ -78,6 +78,36 @@ final class BenchmarkLinkTests: XCTestCase {
         XCTAssertEqual(report.packets, 8)
     }
 
+    func testHoldReleasesQueuedPacketsTogetherWithoutDroppingOrReordering() throws {
+        var link = try model(events: #"[{"startMs":10,"endMs":2510,"holdUntilEnd":true}]"#)
+        link.begin(at: 123)
+        func packet(_ us: UInt64) -> UInt64? {
+            link.schedule(bytes: 1000, direction: 0, at: 123 + us * 1_000)?.deadline
+        }
+        XCTAssertEqual(packet(9_000), 85_000_123)
+        XCTAssertEqual(packet(10_000), 2_585_000_123)
+        XCTAssertEqual(packet(200_456), 2_585_000_123)
+        XCTAssertEqual(packet(2_509_500), 2_585_500_123)
+        XCTAssertEqual(packet(2_510_000), 2_586_500_123)
+        let report = link.report(at: 2_590_000_123)
+        XCTAssertEqual(report.heldPackets, 2)
+        XCTAssertEqual(report.pending, 5)
+        XCTAssertEqual(report.queueDrops, 0)
+    }
+
+    func testHoldStillHonoursBandwidthQueue() throws {
+        var link = try model(events: """
+        [{"startMs":0,"endMs":1000,"holdUntilEnd":true},
+         {"startMs":0,"endMs":500,"capacityKbps":80}]
+        """)
+        link.begin(at: 0)
+        XCTAssertEqual(link.schedule(bytes: 1000, direction: 0, at: 0)?.deadline, 1_075_000_000)
+        XCTAssertEqual(link.schedule(bytes: 1000, direction: 0, at: 0)?.deadline, 1_075_000_000)
+        XCTAssertNil(link.schedule(bytes: 1000, direction: 0, at: 0))
+        XCTAssertEqual(link.report(at: 0).heldPackets, 2)
+        XCTAssertEqual(link.report(at: 0).queueDrops, 1)
+    }
+
     func testSeededLossAndJitterAreRepeatableAndOrdered() throws {
         func replay() throws -> [UInt64?] {
             var link = try model(loss: 50_000, jitter: 32)
@@ -98,5 +128,7 @@ final class BenchmarkLinkTests: XCTestCase {
         XCTAssertThrowsError(try model(loss: -1))
         XCTAssertThrowsError(try model(jitter: 76))
         XCTAssertThrowsError(try model(events: #"[{"startMs":1,"endMs":1,"outage":true}]"#))
+        XCTAssertThrowsError(try model(events: #"[{"startMs":0,"endMs":5001,"holdUntilEnd":true}]"#))
+        XCTAssertThrowsError(try model(events: #"[{"startMs":0,"endMs":100,"outage":true,"holdUntilEnd":true}]"#))
     }
 }

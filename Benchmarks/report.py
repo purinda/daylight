@@ -5,6 +5,20 @@ from collections import defaultdict
 from reference import ORIGINAL, REFERENCE, align
 
 
+def rate_samples(row):
+    # The test host may continue to poll while the client tears down.
+    samples = [s for s in row["sender"].get("rateSamples", [])
+               if s["elapsedMs"] <= row["client"]["durationMs"]]
+    counters = ("pictures", "heldBack", "keyframeRequests", "keyframes", "forcedKeyframes")
+    if (not samples or samples[0]["elapsedMs"] != 0 or
+            (len(samples) == 1 and row["client"]["durationMs"] >= 500) or
+            any(not 0 < s["targetKbps"] <= row["host"]["maximumKbps"] for s in samples) or
+            any(a["elapsedMs"] >= b["elapsedMs"] or any(a[k] > b[k] for k in counters)
+                for a, b in zip(samples, samples[1:]))):
+        raise ValueError("Missing or inconsistent sender trace")
+    return samples
+
+
 def validate(row):
     profile, c, n, h = (row[key] for key in ("profile", "client", "network", "host"))
     for observation in [c, n]:
@@ -17,6 +31,8 @@ def validate(row):
     if not n["packets"] or n["sendErrors"] or n["packets"] != sum(
             n[k] for k in ("delivered", "queueDrops", "randomDrops", "outageDrops", "pending", "sendErrors")):
         raise ValueError("Incomplete network simulation")
+    if profile.get("traceRate"):
+        rate_samples(row)
     if not c.get("unexpectedEnd"):
         if row["receiver"]["origin"] != "clientStop":
             raise ValueError("Teardown disagrees with the client outcome")
@@ -26,6 +42,8 @@ def validate(row):
             raise ValueError("No picture, cursor or feedback measurements")
         if any(ev.get("outage") for ev in profile["events"]) and not n["outageDrops"]:
             raise ValueError("Outage not exercised")
+        if any(ev.get("holdUntilEnd") for ev in profile["events"]) and not n.get("heldPackets"):
+            raise ValueError("Delivery hold not exercised")
         if profile.get("workload") == REFERENCE:
             align(row)
         elif "reference" in c or "referenceTicks" in row["sender"]:
@@ -94,6 +112,24 @@ def reference_table(groups):
               "identified at submission. Unreadable markers widen the bounds. Check full-window gaps too. "
               "These counts cannot isolate packet loss or measure one-way latency.", ""]
     return lines
+
+
+def rate_table(rows):
+    lines = ["## Sender response by trial", "",
+             "| Profile | End | Time ms | Worst gap ms | First cut at ms | Start kbps | Low kbps | Last kbps | Requests | Keyframes |",
+             "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for row in rows:
+        c = row["client"]
+        samples = rate_samples(row)
+        first, last = samples[0], samples[-1]
+        cut = next((s["elapsedMs"] for s in samples if s["targetKbps"] < first["targetKbps"]), "—")
+        end = row["receiver"].get("media", {}).get("failure") or c.get("unexpectedEnd", "scheduled")
+        lines.append(f"| {row['profile']['scenario']} | {end} | {c['durationMs']:.0f} | {c['longestGapMs']:.0f} | "
+                     f"{cut} | {first['targetKbps']} | {min(s['targetKbps'] for s in samples)} | {last['targetKbps']} | "
+                     f"{last['keyframeRequests'] - first['keyframeRequests']} | {last['keyframes'] - first['keyframes']} |")
+    return lines + ["", "Includes early endings. First cut is the first lower target observed on the 250 ms "
+                    "sampling schedule, timed from the start of the trial. Targets are encoder settings. "
+                    "Counts cover the first through last sample. An encoded keyframe may never reach the decoder.", ""]
 
 
 def markdown(result):
@@ -167,6 +203,9 @@ def markdown(result):
               "Comparisons with less than 95% coverage omit cursor timing.",
               "", "The host samples from the first frame through teardown. Client and network measurement "
               "start after warmup. These are synthetic links and a simulator. See docs/benchmarks.md for limits.", ""]
+    traced = [r for r in result["trials"] if "failed" not in r and r["profile"].get("traceRate")]
+    if traced:
+        lines += rate_table(traced)
     if result["workload"] == REFERENCE:
         lines += reference_table(groups)
     return "\n".join(lines)
