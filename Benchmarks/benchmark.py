@@ -58,22 +58,26 @@ def simulator(name):
     return matches[0]
 
 
-def xcode(action, device):
+def xcode(action, device, field=False):
+    flags = "OTHER_SWIFT_FLAGS=$(inherited) -DDAYLIGHT_SESSION_DIAGNOSTICS"
+    if field:
+        flags += " -DDAYLIGHT_REFERENCE_STREAM"
     return ["xcodebuild", action, "-project", "Daylight.xcodeproj", "-scheme", "Daylight",
             "-configuration", "Debug", "-destination", "platform=iOS Simulator,id=" + device,
             "-disableAutomaticPackageResolution", "-parallel-testing-enabled", "NO",
             "-maximum-concurrent-test-simulator-destinations", "1",
             "-only-testing:DaylightTests/RealHostConnectionTests",
-            "OTHER_SWIFT_FLAGS=$(inherited) -DDAYLIGHT_SESSION_DIAGNOSTICS", "SWIFT_OPTIMIZATION_LEVEL=-O"]
+            flags, "SWIFT_OPTIMIZATION_LEVEL=-O"]
 
 
-def build(device):
+def build(device, field=False):
+    extra = ["-Xswiftc", "-DDAYLIGHT_REFERENCE_STREAM"] if field else []
     log("Building and testing host instrumentation…")
     run(["swift", "test", "--scratch-path", str(HOST_BUILD), "-c", "release",
-         "-Xswiftc", "-DDAYLIGHT_HOST_METRICS", "--filter",
-         "DirectHostMetricsTests|BenchmarkLinkTests|BenchmarkDesktopTests"], timeout=600)
+         "-Xswiftc", "-DDAYLIGHT_HOST_METRICS", *extra, "--filter",
+         "DirectHostMetricsTests|BenchmarkLinkTests|BenchmarkDesktopTests|DirectControlTests|ReferenceHostTests"], timeout=600)
     log("Building optimised simulator client…")
-    run(xcode("build-for-testing", device), cwd=IOS, timeout=600)
+    run(xcode("build-for-testing", device, field), cwd=IOS, timeout=600)
 
 
 def metadata(name, runtime, workload):
@@ -133,6 +137,29 @@ def trial_timeouts(duration_ms):
     return client, client + 15
 
 
+def exchange(root, device, common, duration_ms, field=False):
+    client_timeout, host_timeout = trial_timeouts(duration_ms)
+    host_env = dict(ENV, **common, DAYLIGHT_HOST_METRICS="1", DAYLIGHT_OTHER_CLIENT_SECONDS=str(host_timeout))
+    client_env = dict(ENV, **{"TEST_RUNNER_" + k: v for k, v in common.items()})
+    cmd = ["xcrun", "xctest", "-XCTest", "DaylightHostingTests.OtherClientTests", str(BUNDLE)]
+    with subprocess.Popen(cmd, cwd=MAC, env=host_env, text=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT) as host:
+        try:
+            wait_ready(root, host)
+            run(xcode("test-without-building", device, field), cwd=IOS, env=client_env, timeout=client_timeout)
+        finally:
+            (root / "done").touch()
+            try:
+                output = host.communicate(timeout=12)[0]
+            except subprocess.TimeoutExpired:
+                host.terminate()
+                host.communicate()
+                raise RuntimeError("Host did not stop after the trial")
+        if host.returncode:
+            raise RuntimeError("Test host failed:\n" + errors(output))
+    return output
+
+
 def measure(profile, device):
     # Only this trial's synthetic identity, PIN and coordination files live here.
     with tempfile.TemporaryDirectory(prefix="trial-", dir=OUTPUT) as scratch:
@@ -140,25 +167,7 @@ def measure(profile, device):
         (root / "profile.json").write_text(json.dumps(profile))
         common = {"DAYLIGHT_OTHER_CLIENT": scratch, "DAYLIGHT_OTHER_CLIENT_INTERNET": "1",
                   "DAYLIGHT_BENCHMARK": "1"}
-        client_timeout, host_timeout = trial_timeouts(profile["durationMs"])
-        host_env = dict(ENV, **common, DAYLIGHT_HOST_METRICS="1", DAYLIGHT_OTHER_CLIENT_SECONDS=str(host_timeout))
-        client_env = dict(ENV, **{"TEST_RUNNER_" + k: v for k, v in common.items()})
-        cmd = ["xcrun", "xctest", "-XCTest", "DaylightHostingTests.OtherClientTests", str(BUNDLE)]
-        with subprocess.Popen(cmd, cwd=MAC, env=host_env, text=True, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT) as host:
-            try:
-                wait_ready(root, host)
-                run(xcode("test-without-building", device), cwd=IOS, env=client_env, timeout=client_timeout)
-            finally:
-                (root / "done").touch()
-                try:
-                    output = host.communicate(timeout=12)[0]
-                except subprocess.TimeoutExpired:
-                    host.terminate()
-                    host.communicate()
-                    raise RuntimeError("Host did not stop after the trial")
-            if host.returncode:
-                raise RuntimeError("Test host failed:\n" + errors(output))
+        output = exchange(root, device, common, profile["durationMs"])
         def read(name):
             return json.loads((root / (name + ".json")).read_text())
         client = read("client")

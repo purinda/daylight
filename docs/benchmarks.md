@@ -162,27 +162,69 @@ pictures had readable markers. The counters cannot tell us where each of
 the other 1,230 pictures dropped out of the pipeline. Run the long check
 separately from the five short trials per profile.
 
-### Planned iPhone runs on Wi-Fi and 5G
+### iPhone runs on Wi-Fi and 5G
 
-The simulator runner cannot run on a physical device. The field test needs
-dedicated diagnostic builds at both ends. Use the same generated scene,
-codec, dimensions, frame rate and bitrate ceiling. Keep the actual desktop,
-microphone, system sound, real input and sharing out of the test. Preserve
-normal builds and saved preferences.
+Install the two development-signed reference builds together. They use
+the same app identifiers and pairings as the regular builds. The Mac
+offers only **Reference stream**. Both ends require test launch version
+`0xf2` before playback. Regular builds use version 1 and cannot join
+these sessions. Sunshine and legacy GameStream launches are unavailable.
+The Mac sends synthetic video and, if allowed, silence. The test skips
+the real display, remote input, clipboard and files. Nothing changes the
+device's stored grants or picture preferences.
 
-1. Record the device, OS and build revisions. Verify the paired Mac is
-   hosting the synthetic scene. For Wi-Fi, select it under **On this
+From the Mac checkout with the sibling projects on matching revisions,
+set `DAYLIGHT_PUBLIC_ORIGIN` to the usual account service HTTPS origin
+and `DEVELOPMENT_TEAM` to the local Apple developer team. These commands
+build locally. They do not install or distribute either app.
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+python3 -B Benchmarks/test_device_flow.py
+DAYLIGHT_HOST_METRICS=1 DAYLIGHT_REFERENCE_STREAM=1 ./Scripts/build-app.sh release --local
+(cd ../daylight-ios && xcodebuild build -project Daylight.xcodeproj -scheme Daylight \
+  -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build/Device \
+  -disableAutomaticPackageResolution DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" \
+  DAYLIGHT_ACCOUNT_ORIGIN="$DAYLIGHT_PUBLIC_ORIGIN" \
+  'OTHER_SWIFT_FLAGS=$(inherited) -DDAYLIGHT_SESSION_DIAGNOSTICS -DDAYLIGHT_REFERENCE_STREAM')
+```
+
+The integration check uses the existing iPhone 18 Pro simulator and
+an isolated loopback Mac. Both routes use a five-second timer. These
+diagnostic fixtures verify actual rendering and trace alignment, and
+their short runs are excluded from physical measurements. The Mac app
+is built in `.build/daylight-host-app/reference`. The signed iOS app is
+under `build/Device/Build/Products/Release-iphoneos` in the iOS checkout.
+To return to regular streaming, build and reinstall both apps without
+the reference flags. Keep the same account origin and signing identities.
+
+1. Record the device, OS and build revisions. In **Host This Mac** on the
+   paired Mac, enable **Show on Local Network** for the test and start
+   hosting. For Wi-Fi, select it under **On this
    network**. For 5G, disable Wi-Fi, check the cellular indicator, then
    use **On your account**. Record the actual session path at both ends.
-2. Keep Daylight in the foreground for 150 seconds without moving the
-   pointer. This exceeds the earlier two-minute failure window. Record
-   failed starts, interruptions and manual stops separately. A reconnect
-   starts a new attempt. Keep the failed attempt in the denominator.
-3. Rejoin Wi-Fi and retrieve both local reports. Check negotiation and
-   match the picture IDs before scoring. Report time connected, reason for
-   ending, renderer gaps over 250 ms, longest gap, source skips, unmatched
-   pictures, unreadable markers and patch scores. Keep short or incomplete
-   traces separate from full-duration scores.
+2. Keep Daylight in the foreground. The iPhone starts the 150-second timer
+   on connection, keeps the screen awake during the run, then returns to
+   the Mac list. Disconnect ends a run early. Each reconnect is a new
+   attempt. The host also limits each playing session to 165 seconds.
+3. Rejoin Wi-Fi, unlock the phone and run the report below using its ID
+   from `xcrun devicectl list devices`. Stop hosting after testing.
+
+```sh
+python3 -B Benchmarks/field.py --phone "$DEVICE_ID"
+```
+
+Each app writes one JSON file per attempt in its own
+`Library/Caches/DaylightBenchmarks` directory. The Mac records a stream
+once it ends. iOS records a provisional interrupted attempt, then replaces
+it with the actual outcome. Caches are local and the OS may purge them.
+The reader fetches only the phone's benchmark directory into temporary
+storage. It compares route, format, start times within ten seconds and
+all readable picture markers. Each host trace can match only one run.
+Keep both device clocks on automatic time. Failed, incomplete or ambiguous
+attempts stay in the report without full-duration scores. The local and
+internet routes are distinct from the starting network interface reported
+by iOS. A cellular interface alone cannot establish the radio generation.
 
 One pair checks the procedure. For comparisons between builds, repeat on
 the same device and route, alternating build order. Local discovery and
