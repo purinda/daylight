@@ -30,6 +30,8 @@ The tool never selects a physical device or creates a simulator.
 ./Scripts/benchmark.sh --scenario all
 ./Scripts/benchmark.sh --workload reference-v2 --scenario all \
   --compare Benchmarks/reference-v2.json
+./Scripts/benchmark.sh --workload reference-v2 --scenario healthy-5g \
+  --duration 150 --repeats 1 --compare Benchmarks/reference-v2-150s.json
 ./Scripts/benchmark.sh --scenario delay-control
 ./Scripts/benchmark.sh --scenario congested-5g --compare baseline
 ./Scripts/benchmark.sh --scenario unstable-mobile --repeats 1 --duration 20
@@ -144,6 +146,21 @@ slots, unmatched pictures by generated pictures, and repeated submissions
 by all submissions, then reports paired changes in percentage points.
 Picture matching works without synchronised clocks. It cannot measure
 physical presentation time.
+
+### Long simulator check
+
+The [150-second timed run](../Benchmarks/reference-v2-150s.json) on the
+healthy 5G profile completed on schedule. It averaged 49.9 submissions/s.
+Seven gaps exceeded 250 ms and the longest lasted 1.63 seconds. The
+decoder reported one queue overflow. The gap count and the overflow count
+measure different events. This trial cannot establish why a physical
+phone disconnected.
+
+The first and last markers spanned 9,024 ticks. The Mac skipped 314 ticks
+and generated 8,710 distinct pictures in that span. All 7,480 submitted
+pictures had readable markers. The counters cannot tell us where each of
+the other 1,230 pictures dropped out of the pipeline. Run the long check
+separately from the five short trials per profile.
 
 ### Planned iPhone runs on Wi-Fi and 5G
 
