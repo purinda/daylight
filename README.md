@@ -438,3 +438,6 @@ Validate [both clipboard directions](docs/clipboard.md#first-experiment)
 on each target desktop. The [desktop guide](docs/desktop.md), [architecture](docs/architecture.md),
 [streaming core audit](docs/moonlight-core.md), [performance plan](docs/performance.md)
 and [roadmap](docs/roadmap.md) describe the proposed design and release tests.
+
+Run the [streaming benchmarks](docs/benchmarks.md) to compare the Mac host
+and iOS client with the [rollback baseline](Benchmarks/baseline.md).

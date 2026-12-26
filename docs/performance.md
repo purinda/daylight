@@ -66,7 +66,13 @@ screen response together to validate end-to-end latency independently.
 
 ## Developer benchmarks
 
-1. Choose **Run Benchmark** in the debug inspector. Record the Daylight build, Mac model,
+Use the [command-line runner](benchmarks.md) for repeatable Mac to iOS
+measurements. The [baseline](../Benchmarks/baseline.md) covers six
+synthetic links. The runner lives outside the app UI.
+
+### Complementary physical-device test plan
+
+1. Record the Daylight build, Mac model,
    OS, host build and encoder if known, network type, codec, bitrate, requested
    and decoded frame sizes, frame rate, display refresh, window mode and power
    state. Start with wired LAN, H.264 SDR at 1920×1080, 20 Mbps, 60 fps and
