@@ -132,7 +132,7 @@ final class DirectMediaSender: @unchecked Sendable {
 
     // Only the synthetic loopback fixture arms this after warmup.
     func startRecoveryTrace(paceFromDelivery: Bool, waitForProgress: Bool, compactAudio: Bool,
-                            smallKeyframes: Bool, probeDeliveryCapacity: Bool) {
+                            smallKeyframes: Bool, probeDeliveryCapacity: Bool, traceDelivery: Bool) {
         queue.sync {
             bitrate?.paceFromDelivery = paceFromDelivery
             bitrate?.probeDeliveryCapacity = probeDeliveryCapacity
@@ -140,7 +140,8 @@ final class DirectMediaSender: @unchecked Sendable {
             trace = DirectRecoveryTrace(start: now, paceFromDelivery: bitrate?.paceFromDelivery == true,
                                         waitForProgress: keyframes.waitForProgress,
                                         compactAudio: compactAudio, smallKeyframes: smallKeyframes,
-                                        probeDeliveryCapacity: bitrate?.probeDeliveryCapacity == true)
+                                        probeDeliveryCapacity: bitrate?.probeDeliveryCapacity == true,
+                                        traceDelivery: traceDelivery)
         }
     }
 
@@ -423,9 +424,15 @@ final class DirectMediaSender: @unchecked Sendable {
         #endif
         var frame: UInt32?
         var parity = true
+        #if DAYLIGHT_HOST_METRICS
+        var packets = keyframe && trace?.delivery != nil ? DirectRecoveryTrace.Packets() : nil
+        #endif
         let previous = videoQueued
         do {
             try packetizer.packetize(bytes, keyframe: keyframe, ticks: ticks) { packet in
+                #if DAYLIGHT_HOST_METRICS
+                packets?.observe(packet)
+                #endif
                 if frame == nil {
                     frame = DirectVideoSender.frame(of: packet)
                     parity = DirectVideoSender.hasParity(packet)
@@ -458,7 +465,8 @@ final class DirectMediaSender: @unchecked Sendable {
         #endif
         #if DAYLIGHT_HOST_METRICS
         if keyframe, let frame {
-            trace?.queued(frame, bytes: bytes.count, first: previous + 1, last: videoQueued, rates: rates, at: time)
+            trace?.queued(frame, bytes: bytes.count, first: previous + 1, last: videoQueued,
+                          rates: rates, at: time, packets: packets)
         }
         #endif
         encodedBytes += UInt64(bytes.count)

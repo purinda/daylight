@@ -3,12 +3,22 @@ import XCTest
 
 final class BenchmarkLinkTests: XCTestCase {
     private func model(rate: Int = 8_000, loss: Int = 0, jitter: Int = 0,
-                       events: String = "[]", traceRate: Bool = false) throws -> BenchmarkLink {
+                       events: String = "[]", traceRate: Bool = false, clientTrace: Bool = false) throws -> BenchmarkLink {
         let json = """
         {"scenario":"test","seed":42,"rttMs":150,"jitterMs":\(jitter),
-        "capacityKbps":\(rate),"lossPpm":\(loss),"events":\(events),"traceRate":\(traceRate)}
+        "capacityKbps":\(rate),"lossPpm":\(loss),"events":\(events),"traceRate":\(traceRate),"clientTrace":\(clientTrace)}
         """
         return try BenchmarkLink(profile: Data(json.utf8))
+    }
+
+    func testRouterClockOriginIsOptInAndExcludesWarmup() throws {
+        for enabled in [false, true] {
+            var link = try model(traceRate: true, clientTrace: enabled)
+            XCTAssertNil(link.report(at: 123).startUptimeMs)
+            link.begin(at: 1_234_567_890)
+            link.begin(at: 1_999_000_000)
+            XCTAssertEqual(link.report(at: 2_000_000_000).startUptimeMs, enabled ? 1234 : nil)
+        }
     }
 
     func testNoModelOnOrdinaryLoopback() throws {

@@ -16,6 +16,7 @@ struct BenchmarkLink {
         let rttMs, jitterMs, capacityKbps, lossPpm: Int
         let events: [Event]
         let traceRate: Bool?
+        let clientTrace: Bool?
 
         var valid: Bool {
             let rates = 1...10_000_000
@@ -100,6 +101,7 @@ struct BenchmarkLink {
         var randomDrops = 0, outageDrops = 0, queueDrops = 0, sendErrors = 0, pending = 0
         var peakQueueMs = 0.0, meanDelayMs = 0.0, maxDelayMs = 0.0, maxSchedulerLagMs = 0.0
         var directions: [Traffic]?
+        var startUptimeMs: UInt64?
     }
 
     private let profile: Profile
@@ -124,6 +126,7 @@ struct BenchmarkLink {
         var result = counters
         if let start { result.elapsedMs = Double(now - start) / 1_000_000 }
         if profile.traceRate == true {
+            if profile.clientTrace == true { result.startUptimeMs = start.map { $0 / 1_000_000 } }
             result.directions = traffic.values.sorted { $0.direction < $1.direction }
         }
         return result

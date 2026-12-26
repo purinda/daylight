@@ -415,7 +415,8 @@ final class OtherClientTests: LoopbackTestCase {
                     media.sender?.startRecoveryTrace(paceFromDelivery: arm.paceFromDelivery,
                                                      waitForProgress: arm.waitForProgress,
                                                      compactAudio: arm.compactAudio, smallKeyframes: arm.smallKeyframes,
-                                                     probeDeliveryCapacity: arm == .probe)
+                                                     probeDeliveryCapacity: arm == .probe,
+                                                     traceDelivery: environment["DAYLIGHT_BENCHMARK_CLIENT_TRACE"] == "1")
                     #endif
                     let armed = ContinuousClock.now
                     rateTrace = RateTrace(armed: armed)

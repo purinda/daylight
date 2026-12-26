@@ -6,6 +6,30 @@ import XCTest
 
 final class DirectHostMetricsTests: XCTestCase {
     #if DAYLIGHT_HOST_METRICS
+    func testKeyframePacketTraceIncludesParityAndPartialHandoffs() throws {
+        let sender = try DirectVideoSender(codec: .h264)
+        let prefix = Data([0, 0, 0, 1, 0x67, 0, 0, 0, 1, 0x68, 0, 0, 0, 1, 0x65])
+        let picture = prefix + Data(repeating: 7, count: 16_384)
+        var packets = DirectRecoveryTrace.Packets()
+        try sender.packetize(picture, keyframe: true, ticks: 0) { packets.observe($0); return true }
+        XCTAssertEqual(packets.data, 15)
+        XCTAssertEqual(packets.parity, 3)
+        let rates = DirectRecoveryTrace.Rates(targetKbps: 1000, pacingKbps: 2500, queuedBytes: 0,
+                                              capacityKbps: nil, releasedKbps: nil, receivedKbps: nil)
+        XCTAssertNil(DirectRecoveryTrace(start: 0).delivery)
+        var trace = DirectRecoveryTrace(start: 0, traceDelivery: true)
+        trace.queued(1, bytes: picture.count, first: 3, last: 20, rates: rates, at: 0, packets: packets)
+        trace.queued(2, bytes: picture.count, first: 21, last: 38, rates: rates, at: 0, packets: packets)
+        for i in 1...25 {
+            trace.releasedAudio(bytes: 100)
+            trace.released(video: i, bytes: 900, sequence: UInt32(i * 2), at: UInt64(i))
+        }
+        XCTAssertEqual(trace.delivery?.map(\.released), [18, 5])
+        XCTAssertFalse(trace.truncated)
+        trace.queued(3, bytes: picture.count, first: 39, last: 40, rates: rates, at: 30, packets: packets)
+        XCTAssertTrue(trace.truncated)
+    }
+
     func testControlReadsDistinguishPartialFramesAndUnrelatedMessages() throws {
         let start = ContinuousClock.now
         var reads = DirectHostMetrics.ControlReads(start: start)
