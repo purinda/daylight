@@ -46,6 +46,12 @@ def fmt(number, digits=1):
     return f"{number:.{digits}f}" if number is not None else "—"
 
 
+def cursor_coverage(row):
+    # A stroke schedules one position per tick. A suppressed move must
+    # not look like a faster response by contributing no timing at all.
+    return 100 * row["client"]["cursorSamples"] / (row["profile"]["durationMs"] * 60 / 1000)
+
+
 def markdown(result):
     groups = grouped(result)
     fixture = result["fixture"]
@@ -55,11 +61,13 @@ def markdown(result):
         " | ".join(f"{k} {v['commit'][:10]}" + (" (dirty)" if v["dirty"] else "")
                    for k, v in result["revisions"].items()), "",
         f"Trials recorded {len(result['trials'])}/{result['planned']}. "
-        "Values are medians of completed trials. Worst gap is the maximum. Stalls are totals.", "",
+        "Each column uses the median of completed trials, including per-trial percentiles, "
+        "unless marked as a total, range, minimum or worst value.", "",
+        "## Stability and pacing", "",
         "| Profile | Completed | Unexpected ends | Invalid | FPS | p95 interval ms | Worst gap ms | Gaps >250 ms | RTT ms | p95 queue ms |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
     ]
-    details = []
+    details, recovery, coverage = [], [], []
     for name, rows in groups.items():
         valid = [r for r in rows if "failed" not in r]
         complete = [r for r in valid if not r["client"].get("unexpectedEnd")]
@@ -77,11 +85,33 @@ def markdown(result):
         details.append(f"| {name} | {client('startupMs')} | {client('stalledMs')} | {client('cursorP95Ms', 3)} | "
                        f"{client('correctionP95Px', 2)} | {client('patchPsnrDb')} | {host('hostFrameMS', 'p95')} | "
                        f"{fmt(median(r['sender'].get('cpuPercent') for r in complete))} | {client('cpuPercent')} |")
-    lines += ["", "| Profile | Startup ms | Excess stall ms | p95 cursor ms | p95 correction px | Luma dB | p95 host ms | Host CPU % | Client CPU % |",
+        missing = median(100 * h["missing"] / h["datagrams"] for h in hosts if "missing" in h)
+        recoveries = sum(h.get("requestToDecodeMS", {}).get("count", 0) for h in hosts)
+        recovery.append(f"| {name} | {fmt(missing, 2)} | {fmt(median(h.get('skippedFrames') for h in hosts), 0)} | "
+                        f"{fmt(median(h.get('concealedAudio') for h in hosts), 0)} | {recoveries if hosts else '—'} | "
+                        f"{host('requestToDecodeMS', 'median')} | {host('requestToDecodeMS', 'p95')} |")
+        rates = [c["submissionFps"] for c in clients]
+        span = f"{min(rates):.1f}–{max(rates):.1f}" if rates else "—"
+        cursor = min((cursor_coverage(r) for r in complete), default=None)
+        coverage.append(f"| {name} | {span} | {fmt(cursor)} | {client('correctionSamples', 0)} | "
+                        f"{client('patchSamples', 0)} | {client('replaced', 0)} |")
+    lines += ["", "Gaps over 250 ms are totals across all completed trials. FPS counts frames submitted to "
+              "the renderer. Stalled time counts excess above 100 ms per gap.", "",
+              "## Media loss and recovery", "",
+              "| Profile | Missing media % | Skipped frames | Concealed audio | Total recoveries | Request to decode ms | p95 ms |",
+              "|---|---:|---:|---:|---:|---:|---:|", *recovery, "",
+              "Missing media comes from endpoint feedback. It can differ from the loss injected into the link. "
+              "Only completed recoveries have timings. A dash means no sample. Small counts make p95 noisy.", "",
+              "## Responsiveness, fidelity and cost", "",
+              "| Profile | Startup ms | Excess stall ms | p95 cursor ms | p95 correction px | Luma dB | p95 host ms | Host CPU % | Client CPU % |",
               "|---|---:|---:|---:|---:|---:|---:|---:|---:|", *details, "",
-              "FPS counts frames submitted to the renderer. Cursor timing ends at the local UI update. "
-              "Neither confirms screen presentation. Stalled time counts excess above 100 ms per gap. "
-              "Luma PSNR covers fixed patches only. CPU uses 100% per core and includes test overhead.",
+              "Cursor timing ends at the local UI update. Neither cursor nor frame timing confirms screen presentation. "
+              "Luma PSNR covers fixed patches only. CPU uses 100% per core and includes test overhead.", "",
+              "## Trial variation and sample coverage", "",
+              "| Profile | FPS range | Min cursor moves % | Corrections | Patch samples | Pending frames replaced |",
+              "|---|---:|---:|---:|---:|---:|", *coverage, "",
+              "Cursor coverage is the fraction of scheduled positions that moved the local pointer. "
+              "Comparisons with less than 95% coverage omit cursor timing.",
               "", "The host samples from the first frame through teardown. Client and network measurement "
               "start after warmup. These are synthetic links and a simulator. See docs/benchmarks.md for limits.", ""]
     return "\n".join(lines)
@@ -102,8 +132,9 @@ def compare(reference, candidate):
     lines = ["# Candidate minus reference", "",
              "Medians of paired changes across identical seeds. Positive FPS is better. "
              "Negative time is better. The bracket shows the range of individual changes.", "",
-             "| Profile | Pairs | FPS | p95 interval ms | Stalled ms | p95 cursor ms |",
-             "|---|---:|---:|---:|---:|---:|"]
+             "| Profile | Pairs | FPS | p95 interval ms | Stalled ms | p95 cursor ms | p95 correction px | Luma dB |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|"]
+    costs = []
     for name, rows in grouped(candidate).items():
         before, after = index(base[name]), index(rows)
         if set(before) != set(after):
@@ -112,13 +143,25 @@ def compare(reference, candidate):
         if any(a["profile"] != b["profile"] for a, b in pairs):
             raise ValueError(f"{name}: different profile or duration")
         if any("failed" in r or r["client"].get("unexpectedEnd") for p in pairs for r in p):
-            lines.append(f"| {name} | incomplete | See session outcomes | — | — | — |")
+            lines.append(f"| {name} | incomplete | See session outcomes | — | — | — | — | — |")
             continue
-        def change(key):
-            if any(r["client"].get(key) is None for p in pairs for r in p):
+        def change(read):
+            values = [(read(a), read(b)) for a, b in pairs]
+            if any(None in pair for pair in values):
                 return "—"
-            deltas = [b["client"][key] - a["client"][key] for a, b in pairs]
+            deltas = [b - a for a, b in values]
             return f"{median(deltas):+.3f} [{min(deltas):+.3f}, {max(deltas):+.3f}]"
-        lines.append(f"| {name} | {len(pairs)} | " + " | ".join(change(k) for k in
-                     ("submissionFps", "intervalP95Ms", "stalledMs", "cursorP95Ms")) + " |")
+        def client(key):
+            if key == "cursorP95Ms" and any(cursor_coverage(r) < 95 for p in pairs for r in p):
+                return "low coverage"
+            return change(lambda r: r["client"].get(key))
+        lines.append(f"| {name} | {len(pairs)} | " + " | ".join(client(k) for k in
+                     ("submissionFps", "intervalP95Ms", "stalledMs", "cursorP95Ms", "correctionP95Px", "patchPsnrDb")) + " |")
+        costs.append(f"| {name} | " + " | ".join([
+            change(lambda r: r["host"]["summary"].get("queueMS", {}).get("p95")),
+            change(lambda r: r["host"]["summary"].get("hostFrameMS", {}).get("p95")),
+            change(lambda r: r["sender"].get("cpuPercent")), client("cpuPercent")]) + " |")
+    if costs:
+        lines += ["", "| Profile | p95 queue ms | p95 host frame ms | Host CPU points | Client CPU points |",
+                  "|---|---:|---:|---:|---:|", *costs]
     return "\n".join(lines) + "\n"

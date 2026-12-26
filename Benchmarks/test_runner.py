@@ -98,6 +98,39 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("0/1 | 0 | 1", markdown(missing))
         self.assertIn("incomplete", compare(fixture(), missing))
 
+    def test_low_motion_coverage_cannot_look_like_a_cursor_improvement(self):
+        baseline = fixture()
+        baseline["trials"][0]["client"].update(cursorSamples=900, cursorP95Ms=0.20)
+        other = deepcopy(baseline)
+        other["trials"][0]["client"].update(cursorSamples=450, cursorP95Ms=0.05)
+        self.assertIn("50.0", markdown(other))
+        self.assertIn("low coverage", compare(baseline, other))
+        other["trials"][0]["client"]["cursorSamples"] = 855
+        self.assertIn("-0.150", compare(baseline, other))
+
+    def test_no_recovery_is_not_reported_as_zero_latency(self):
+        data = fixture()
+        host = data["trials"][0]["host"]["summary"]
+        host.update(missing=40, skippedFrames=2, concealedAudio=4)
+        self.assertIn("| 0.50 | 2 | 4 | 0 | — | — |", markdown(data))
+        host.update(requestToDecodeMS=dict(count=2, median=150, p95=180))
+        self.assertIn("| 0.50 | 2 | 4 | 2 | 150.0 | 180.0 |", markdown(data))
+
+    def test_cost_and_quality_changes_are_paired(self):
+        data = fixture()
+        row = data["trials"][0]
+        row["sender"]["cpuPercent"] = 20
+        row["host"]["summary"]["queueMS"] = {"p95": 24}
+        row["client"]["patchPsnrDb"] = 65
+        after = deepcopy(data)
+        row = after["trials"][0]
+        row["sender"]["cpuPercent"] += 4
+        row["host"]["summary"]["queueMS"]["p95"] -= 2
+        row["client"]["patchPsnrDb"] -= 3
+        result = compare(data, after)
+        for delta in ("+4.000", "-2.000", "-3.000"):
+            self.assertIn(delta, result)
+
 
 if __name__ == "__main__":
     unittest.main()
