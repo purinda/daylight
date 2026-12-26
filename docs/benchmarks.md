@@ -221,10 +221,22 @@ it with the actual outcome. Caches are local and the OS may purge them.
 The reader fetches only the phone's benchmark directory into temporary
 storage. It compares route, format, start times within ten seconds and
 all readable picture markers. Each host trace can match only one run.
-Keep both device clocks on automatic time. Failed, incomplete or ambiguous
-attempts stay in the report without full-duration scores. The local and
-internet routes are distinct from the starting network interface reported
-by iOS. A cellular interface alone cannot establish the radio generation.
+Keep both device clocks on automatic time. Failed and incomplete attempts
+stay in the report without full-duration scores. If a full run has no
+unique match, its iPhone submission rate and gaps are still valid. The
+report withholds host, delivery and picture quality scores in that case.
+
+The phone logs its first decoder pixel format (FourCC), conversion count,
+sampling time and unreadable marker reasons. Hardware decoders can deliver
+compressed surfaces such as `&8v0`. The benchmark reads these through
+VideoToolbox on a worker with at most two submissions in flight. A full
+queue leaves an unknown marker at the original position and increments
+the dropped sample count. That count measures the reader's capacity.
+It cannot establish packet loss or a dropped video frame.
+
+The route (local or internet) and the starting network interface are
+separate observations. A cellular interface alone cannot establish the
+radio generation.
 
 One pair checks the procedure. For comparisons between builds, repeat on
 the same device and route, alternating build order. Local discovery and
