@@ -16,7 +16,7 @@ protocol DirectHostMedia: AnyObject, Sendable {
 }
 
 typealias DirectHostMediaFactory = @Sendable (
-    _ configuration: DirectMediaConfiguration, _ desktop: HostDesktop, _ transport: DirectTransport,
+    _ configuration: DirectMediaConfiguration, _ desktop: HostDesktop, _ transport: DirectTransport, _ overInternet: Bool,
     _ sendControl: @escaping @Sendable (Data) -> Void, _ failed: @escaping @Sendable (Error) -> Void
 ) throws -> DirectHostMedia
 
@@ -224,7 +224,7 @@ final class DirectHostSession: @unchecked Sendable {
             }
         }
         do {
-            media = try granted.media(configuration, desktop, link.transport, { [weak self] message in
+            media = try granted.media(configuration, desktop, link.transport, source == nil, { [weak self] message in
                 self?.channel.send(.media(message))
             }, { [weak self] _ in self?.fail(.mediaFailed) })
         } catch {

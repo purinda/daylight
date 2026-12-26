@@ -104,7 +104,7 @@ final class FakeDirectMediaFactory: Sendable {
     }
 
     var factory: DirectHostMediaFactory {
-        { [made, gate] configuration, _, _, sendControl, failed in
+        { [made, gate] configuration, _, _, _, sendControl, failed in
             let media = FakeDirectMedia(configuration, gate: gate, sendControl: sendControl, failed: failed)
             made.withLock { $0.append(media) }
             return media

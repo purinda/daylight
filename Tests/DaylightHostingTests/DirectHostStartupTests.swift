@@ -33,7 +33,7 @@ final class DirectHostStartupTests: LoopbackTestCase {
 
     private func startSession(gate: DirectStartGate, timeouts: DirectHostSession.Timeouts,
                               cursor: HostCursorSource? = nil, inputAllowed: Bool = true,
-                              pointer: HostDesktop.Pointer? = nil) async throws -> Started {
+                              pointer: HostDesktop.Pointer? = nil, local: Bool = false) async throws -> Started {
         let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter(),
                                               store: HostIdentityStore(storage: MemoryHostIdentityStorage())))
         let run = try await host.start(name: "Studio", on: .loopback, streaming: true, sharing: false,
@@ -41,7 +41,7 @@ final class DirectHostStartupTests: LoopbackTestCase {
         let (_, peer) = try await pairDirectClient(run)
         let (lease, _) = try run.directPeer(peer)
         let (hostEnd, clientEnd) = try await DirectLoopbackPeers().connect()
-        let link = try DirectSession.attach(lease, hostEnd)
+        let link = try DirectSession.attach(lease, hostEnd, source: local ? .loopback : nil)
         let controller = DirectTestController(clientEnd)
         let media = FakeDirectMediaFactory(gate: gate)
         let input = RecordingInput()
@@ -56,9 +56,10 @@ final class DirectHostStartupTests: LoopbackTestCase {
         let capture = OSAllocatedUnfairLock<HostDesktop.Open?>(initialState: nil)
         let admission = DirectAdmission(id: UUID(), reply: DirectLaunchReply(media: configuration, inputAllowed: inputAllowed,
                                                                              sharing: []),
-                                        desktop: desktop, media: { config, source, transport, send, fail in
+                                        desktop: desktop, media: { config, source, transport, internet, send, fail in
+            XCTAssertEqual(internet, !local)
             capture.withLock { $0 = source.open }
-            return try media.factory(config, source, transport, send, fail)
+            return try media.factory(config, source, transport, internet, send, fail)
         })
         let session = DirectHostSession(link: link, peer: peer, timeouts: timeouts)
         let streamed = OSAllocatedUnfairLock(initialState: 0)
@@ -89,6 +90,15 @@ final class DirectHostStartupTests: LoopbackTestCase {
         started.controller.channel.send(.input(keyA))
         started.controller.channel.send(.media(Data([marker])))
         try await until { media.calls.controls.contains(Data([marker])) }
+    }
+
+    func testLocalDirectLaunchUsesTheLocalEncoderPolicy() async throws {
+        let gate = DirectStartGate()
+        let started = try await startSession(gate: gate, timeouts: .standard, local: true)
+        defer { started.controller.close(); started.host.stop() }
+        gate.release()
+        _ = try await play(started)
+        try await until { started.streamed.withLock { $0 } == 1 }
     }
 
     func testADelayedStartKeepsInputAwayUntilCaptureRuns() async throws {

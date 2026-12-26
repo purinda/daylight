@@ -26,7 +26,10 @@ or five minutes, whichever comes first. Each line is cumulative for that
 session. Use the final line, never the average of the progress lines. After
 five minutes the desktop keeps streaming. The recorder collects no screen
 contents, input events, IP addresses, device identifiers or locations. The
-file stays on this Mac. The recorder sends no new network traffic.
+file stays on this Mac. When enabled, the Mac asks the paired client for recovery timing over
+the existing encrypted control stream. A supporting client returns a
+four-byte timing message per completed recovery. Older clients ignore
+the request. No information goes to the coordinator.
 
 ## Reading a result
 
@@ -51,6 +54,13 @@ file stays on this Mac. The recorder sends no new network traffic.
   the host hands its last datagram to the transport. Only completed samples
   after the initial picture count. **acceleratedKeyframes** counts keyframes
   that started with extra pacing headroom, including probes cut short.
+- **keyframeBytes** measures compressed picture sizes before packetisation.
+  **targetKbps** and **pacingKbps** sample the video target and base wire
+  pacing rate at each feedback report. **stackBlockedMS** sums completed
+  waits for a transport send slot, excluding time spent waiting for pacing.
+- **requestToDecodeMS** runs on the client clock from the first unanswered
+  keyframe request through decoding a picture at or beyond the requested
+  frame. This includes retries and late repairs. It excludes display refresh.
 - **missing** counts media datagram gaps through the highest sequence seen
   in the last report. Divide by **datagrams** for the estimated loss fraction.
   Late arrivals can fill gaps. The count excludes outstanding datagrams

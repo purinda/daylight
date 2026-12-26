@@ -113,6 +113,7 @@ final class DirectMediaSender: @unchecked Sendable {
     private var pictureLog = DirectPictureLog()
 
     init(configuration: DirectMediaConfiguration, desktop: HostDesktop, link: any DirectDatagramLink,
+         overInternet: Bool = false,
          sendControl: @escaping @Sendable (Data) -> Void, failed: @escaping @Sendable (Error) -> Void) throws {
         guard link.maximumDatagramLength >= DirectMediaDatagram.headerSize + DirectMediaDatagram.videoStride
         else { throw DirectError.unavailable }
@@ -130,7 +131,8 @@ final class DirectMediaSender: @unchecked Sendable {
         // safety net without a large picture interrupting motion every GOP.
         encoder = try HostVideoEncoder(width: configuration.width, height: configuration.height,
                                        fps: configuration.fps, bitrateKbps: configuration.startBitrateKbps,
-                                       codec: configuration.codec, maximumKeyframeSeconds: 120) {
+                                       codec: configuration.codec, maximumKeyframeSeconds: 120,
+                                       limitVideoBursts: overInternet) {
             [weak self] bytes, keyframe, ticks in
             self?.queue.async { self?.send(bytes, keyframe: keyframe, ticks: ticks) }
         }
@@ -622,8 +624,9 @@ final class DirectMediaSender: @unchecked Sendable {
 
 extension DirectMediaSender: DirectHostMedia {
     /// The pipeline a direct host session starts once its client plays.
-    static let make: DirectHostMediaFactory = { configuration, desktop, transport, sendControl, failed in
+    static let make: DirectHostMediaFactory = { configuration, desktop, transport, internet, sendControl, failed in
         try DirectMediaSender(configuration: configuration, desktop: desktop, link: transport,
+                              overInternet: internet,
                               sendControl: sendControl, failed: failed)
     }
 }
