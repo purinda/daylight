@@ -65,10 +65,12 @@ the request. No information goes to the coordinator.
   in the last report. Divide by **datagrams** for the estimated loss fraction.
   Late arrivals can fill gaps. The count excludes outstanding datagrams
   beyond the last reported sequence. **recoveredPackets** and **skippedFrames**
-  are cumulative client counters. Missing fields mean no usable observations.
+  are cumulative client counters. **concealedAudio** counts missing audio
+  packets replaced by the client during playback. Missing fields mean no
+  usable observations.
 
 Distributions report the number of samples, the median (averaging the middle
-pair for even counts) and the nearest-rank 95th percentile. Compare like
+pair for even counts) and the nearest-rank 95th and 99th percentiles. Compare like
 measurements. RTT and host frame work cannot establish tap-to-display latency.
 
 ## Reporting a route

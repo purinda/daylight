@@ -5,11 +5,14 @@ import XCTest
 @testable import DaylightHosting
 
 final class DirectHostMetricsTests: XCTestCase {
-    func testMedianAndNearestRankP95() throws {
+    func testMedianAndNearestRankPercentiles() throws {
         let values = try XCTUnwrap(DirectHostMetrics.Distribution((1...20).reversed().map(Double.init)))
         XCTAssertEqual(values.count, 20)
         XCTAssertEqual(values.median, 10.5)
         XCTAssertEqual(values.p95, 19)
+        XCTAssertEqual(values.p99, 20)
+        let large = try XCTUnwrap(DirectHostMetrics.Distribution((1...200).reversed().map(Double.init)))
+        XCTAssertEqual(large.p99, 198)
         XCTAssertNil(DirectHostMetrics.Distribution([]))
     }
 
@@ -31,12 +34,14 @@ final class DirectHostMetricsTests: XCTestCase {
     func testLatePacketsFillGapsWithoutCountingInFlightDatagrams() {
         var samples = DirectHostMetrics.Measurements()
         XCTAssertNil(samples.summary(duration: 0).missing)
+        XCTAssertNil(samples.summary(duration: 0).concealedAudio)
         var report = DirectReceiverReport(highestSequence: 99, receivedDatagrams: 97, receivedBytes: 9900,
                                           queueDelayMilliseconds: 3, intervalMilliseconds: 100,
                                           skippedPictures: 0, recoveredPackets: 2, concealedAudio: 0)
         samples.feedback(report)
         XCTAssertEqual(samples.summary(duration: 1).missing, 3)
         report.receivedDatagrams = 99
+        report.concealedAudio = 3
         report.queueDelayMilliseconds = 0
         samples.feedback(report)
         let stats = samples.summary(duration: 2)
@@ -44,6 +49,7 @@ final class DirectHostMetricsTests: XCTestCase {
         XCTAssertEqual(stats.datagrams, 100)
         XCTAssertEqual(stats.queueMS?.median, 1.5)
         XCTAssertEqual(stats.recoveredPackets, 2)
+        XCTAssertEqual(stats.concealedAudio, 3)
         report.receivedDatagrams = 101
         samples.feedback(report)
         XCTAssertNil(samples.summary(duration: 3).missing)
