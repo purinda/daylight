@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 
-from report import markdown, compare, validate
+from report import markdown, compare, validate, fmt
 
 HERE = Path(__file__).resolve().parent
 MAC = HERE.parent
@@ -156,10 +156,12 @@ def measure(profile, device):
 
 def plan(names, repeats, duration):
     # Rotate the order to avoid testing a particular profile only on a cold host.
+    # The link indexes its pseudorandom draws by seed + packet number
+    # and by ~seed + time slot. Disjoint blocks avoid shifted repeats.
     for i in range(repeats):
         offset = i % len(names)
         for name in names[offset:] + names[:offset]:
-            yield dict(PROFILES[name], seed=1001 + i, scenario=name, durationMs=duration * 1000)
+            yield dict(PROFILES[name], seed=1001 + (i << 40), scenario=name, durationMs=duration * 1000)
 
 
 def execute(args):
@@ -179,7 +181,7 @@ def execute(args):
         try:
             row = measure(profile, device)
             c = row["client"]
-            log(f"  {c['submissionFps']:.1f} fps, p95 interval {c.get('intervalP95Ms')} ms, "
+            log(f"  {c['submissionFps']:.1f} fps, p95 interval {fmt(c.get('intervalP95Ms'))} ms, "
                 f"stalls >250 ms: {c['stalls250']}, end: {c.get('unexpectedEnd', 'scheduled')}")
         except (OSError, KeyError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
             log(f"  Incomplete trial: {error}")
@@ -223,6 +225,8 @@ def main():
         if any(row["client"].get("unexpectedEnd") for row in result["trials"]):
             return 2
         return 0
+    except KeyboardInterrupt:
+        parser.exit(130, "Benchmark interrupted. Finished trials remain labelled as a partial run.\n")
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.TimeoutExpired) as error:
         parser.exit(1, f"{error}\n")
 

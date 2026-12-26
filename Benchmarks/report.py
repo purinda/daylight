@@ -31,6 +31,8 @@ def grouped(result):
         raise ValueError("Unknown results format")
     groups = defaultdict(list)
     for row in result["trials"]:
+        if "failed" not in row:
+            validate(row)
         groups[row["profile"]["scenario"]].append(row)
     return groups
 

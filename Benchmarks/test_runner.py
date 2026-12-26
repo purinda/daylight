@@ -22,9 +22,22 @@ class RunnerTests(unittest.TestCase):
         rows = list(plan(list(PROFILES), 5, 15))
         self.assertEqual(len(rows), 30)
         for name in PROFILES:
-            self.assertEqual([r["seed"] for r in rows if r["scenario"] == name], list(range(1001, 1006)))
+            self.assertEqual([r["seed"] for r in rows if r["scenario"] == name], [1001 + (i << 40) for i in range(5)])
         self.assertNotEqual(rows[0]["scenario"], rows[6]["scenario"])
         self.assertTrue(all(e["endMs"] < 12000 for r in rows for e in r["events"]))
+
+    def test_repeated_trials_do_not_share_counter_ranges(self):
+        seeds = [r["seed"] for r in plan(["typical-wifi"], 20, 35)]
+        self.assertLess(max(seeds), 2 ** 53)
+        self.assertTrue(all(b - a > 1_000_000_000 for a, b in zip(seeds, seeds[1:])))
+
+    def test_mismatched_import_is_not_compared(self):
+        data = fixture()
+        data["trials"][0]["network"]["seed"] += 1
+        with self.assertRaises(ValueError):
+            markdown(data)
+        with self.assertRaises(ValueError):
+            compare(fixture(), data)
 
     def test_uses_final_record_only(self):
         with self.assertRaises(RuntimeError):
@@ -64,7 +77,8 @@ class RunnerTests(unittest.TestCase):
     def test_pairing_is_by_seed_and_reports_spread(self):
         data = fixture()
         second = deepcopy(data["trials"][0])
-        second["profile"]["seed"] += 1
+        for part in ("profile", "client", "network"):
+            second[part]["seed"] += 1 << 40
         second["client"]["submissionFps"] += 12
         data["trials"].append(second)
         data["planned"] = 2
