@@ -59,6 +59,10 @@ bool dl_audio_fec_reconstruct(uint8_t *shards, size_t length,
 typedef struct OpusEncoder DLOpusEncoder;
 DLOpusEncoder *dl_opus_create(void);
 void dl_opus_destroy(DLOpusEncoder *encoder);
+// Diagnostic mode uses the same encoder and the same 5 ms stereo frames.
+bool dl_opus_set_compact(DLOpusEncoder *encoder, bool compact);
+int dl_opus_encode_compact(DLOpusEncoder *encoder, const float *pcm, size_t samples,
+                           uint8_t *packet, size_t capacity);
 int dl_opus_encode(DLOpusEncoder *encoder, const float *pcm, size_t samples,
                    uint8_t *packet, size_t capacity);
 

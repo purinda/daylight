@@ -215,7 +215,7 @@ bool dl_media_send(DLMedia *media, bool video, const uint8_t *bytes, size_t size
 
 // The receiver groups packets into equal-sized audio recovery blocks.
 // Keep the payload size constant across silence and changing content.
-enum { stereo_bitrate = 192000 };
+enum { stereo_bitrate = 192000, compact_bitrate = 64000 };
 
 DLOpusEncoder *dl_opus_create(void) {
     int error;
@@ -234,16 +234,38 @@ void dl_opus_destroy(DLOpusEncoder *encoder) {
     if (encoder) opus_encoder_destroy(encoder);
 }
 
-int dl_opus_encode(DLOpusEncoder *encoder, const float *pcm, size_t samples,
-                   uint8_t *packet, size_t capacity) {
+bool dl_opus_set_compact(DLOpusEncoder *encoder, bool compact) {
+    if (!encoder) return false;
+    const int rate = compact ? compact_bitrate : stereo_bitrate;
+    // At 40 bytes per 5 ms, full-band allocation can starve one stereo channel.
+    // Limit the compact stream to 8 kHz audio without changing the sample clock.
+    const int band = compact ? OPUS_BANDWIDTH_WIDEBAND : OPUS_BANDWIDTH_FULLBAND;
+    return opus_encoder_ctl(encoder, OPUS_SET_MAX_BANDWIDTH(band)) == OPUS_OK &&
+           opus_encoder_ctl(encoder, OPUS_SET_BITRATE(rate)) == OPUS_OK &&
+           opus_encoder_ctl(encoder, OPUS_SET_VBR(compact ? 1 : 0)) == OPUS_OK;
+}
+
+static int encode_stereo(DLOpusEncoder *encoder, const float *pcm, size_t samples,
+                         uint8_t *packet, size_t capacity, bool compact) {
     if (!encoder || !pcm || !packet || (samples != 480 && samples != 960)) return OPUS_BAD_ARG;
     const int frames = (int)samples / 2;
-    const int bytes = stereo_bitrate * frames / (48000 * 8);
+    const int bytes = (compact ? compact_bitrate : stereo_bitrate) * frames / (48000 * 8);
     if (capacity < (size_t)bytes) return OPUS_BUFFER_TOO_SMALL;
     for (size_t i = 0; i < samples; ++i) {
         if (!isfinite(pcm[i])) return OPUS_BAD_ARG;
     }
     int count = opus_encode_float(encoder, pcm, frames, packet, bytes);
-    if (count < 0) return count;
+    if (count < 0 || compact) return count;
     return count == bytes ? count : OPUS_INTERNAL_ERROR;
+}
+
+int dl_opus_encode(DLOpusEncoder *encoder, const float *pcm, size_t samples,
+                   uint8_t *packet, size_t capacity) {
+    return encode_stereo(encoder, pcm, samples, packet, capacity, false);
+}
+
+int dl_opus_encode_compact(DLOpusEncoder *encoder, const float *pcm, size_t samples,
+                           uint8_t *packet, size_t capacity) {
+    if (samples != 480) return OPUS_BAD_ARG;
+    return encode_stereo(encoder, pcm, samples, packet, capacity, true);
 }

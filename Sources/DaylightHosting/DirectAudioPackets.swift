@@ -24,6 +24,9 @@ enum DirectAudioPacket {
     static let parityLength = rtpHeader + fecHeader + stride
     static let dataType: UInt8 = 97
     static let parityType: UInt8 = 127
+    #if DAYLIGHT_HOST_METRICS
+    static let compactType: UInt8 = 0x62
+    #endif
     /// Interleaved 48 kHz stereo samples per packet.
     static let frames = 48 * duration
 
@@ -54,6 +57,11 @@ enum DirectAudioPacket {
 /// Owned by the host's media queue for one direct desktop. Encodes each
 /// 5 ms of captured stereo and adds two parity packets after every fourth.
 final class DirectAudioSender {
+    #if DAYLIGHT_HOST_METRICS
+    /// The loopback experiment requests a change here. Switch at the boundary
+    /// of a whole four-packet repair block, never halfway through one.
+    var compact = false
+    #endif
     private let encoder: HostAudioEncoder
     private let recovery: OpaquePointer
     private var sequence: UInt16 = 0
@@ -74,10 +82,24 @@ final class DirectAudioSender {
 
     /// The next data packet, followed by the block's parity after every fourth.
     func next(from source: HostMediaSource?) throws -> [Data] {
+        #if DAYLIGHT_HOST_METRICS
+        if sequence % 4 == 0 { try encoder.setCompact(compact) }
+        #endif
         let opus = try encoder.packet(from: source)
         guard let packet = DirectAudioPacket.data(opus, sequence: sequence, timestamp: timestamp) else {
             throw DirectMediaError.encoder
         }
+        #if DAYLIGHT_HOST_METRICS
+        if encoder.compact {
+            // Preserve RTP timing. Only the diagnostic receiver understands
+            // this payload type, with no padding or extra repair datagrams.
+            var compactPacket = Data(packet.prefix(DirectAudioPacket.rtpHeader + opus.count))
+            compactPacket[1] = DirectAudioPacket.compactType
+            sequence &+= 1
+            timestamp &+= UInt32(DirectAudioPacket.duration)
+            return [compactPacket]
+        }
+        #endif
         let capacity = parity.count
         let size = packet.withUnsafeBytes { raw in
             Int(dl_audio_recovery_push(recovery, raw.bindMemory(to: UInt8.self).baseAddress, raw.count,

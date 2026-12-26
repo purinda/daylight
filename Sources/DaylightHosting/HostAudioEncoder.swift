@@ -26,12 +26,27 @@ final class HostAudioEncoder {
         min(elapsedTicks, UInt(30 / durationMs))
     }
 
+    #if DAYLIGHT_HOST_METRICS
+    private(set) var compact = false
+
+    func setCompact(_ enabled: Bool) throws {
+        guard enabled != compact else { return }
+        guard durationMs == 5, dl_opus_set_compact(encoder, enabled) else { throw Failure.configuration }
+        compact = enabled
+    }
+    #endif
+
     func packet(from source: HostMediaSource?) throws -> Data {
         let capacity = bytes.count
         return try samples.withUnsafeMutableBufferPointer { pcm in
             pcm.update(repeating: 0)
             source?.drainStereo(into: pcm)
-            let count = dl_opus_encode(encoder, pcm.baseAddress, pcm.count, &bytes, capacity)
+            #if DAYLIGHT_HOST_METRICS
+            let encode = compact ? dl_opus_encode_compact : dl_opus_encode
+            #else
+            let encode = dl_opus_encode
+            #endif
+            let count = encode(encoder, pcm.baseAddress, pcm.count, &bytes, capacity)
             guard count > 0, count <= capacity else { throw Failure.encoding(count) }
             return Data(bytes.prefix(Int(count)))
         }
