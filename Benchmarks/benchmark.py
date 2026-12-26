@@ -187,6 +187,7 @@ def plan(scenario, repeats, duration, workload=ORIGINAL):
             profile = dict(profiles[name], seed=1001 + (i << 40), scenario=name, durationMs=duration * 1000)
             if workload != ORIGINAL:
                 profile["workload"] = workload
+                profile["markerBits"] = 48
             yield profile
 
 

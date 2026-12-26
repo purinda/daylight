@@ -42,37 +42,66 @@ final class BenchmarkDesktopTests: XCTestCase {
         let clock = OSAllocatedUnfairLock(initialState: start)
         let reference = BenchmarkReference { clock.withLock { $0 } }
         let desktop = try BenchmarkDesktop(width: 1920, height: 1080, preparation: .init(), reference: reference)
-        XCTAssertFalse(reference.render { _ in false })
+        XCTAssertFalse(reference.render { _, _ in false })
         let epoch = start + .seconds(1)
         clock.withLock { $0 = epoch }
         let first = try XCTUnwrap(desktop.latestVideo())
-        clock.withLock { $0 = epoch + .nanoseconds(16_666_666) }
+        clock.withLock { $0 = epoch + .nanoseconds(8_333_333) }
         let duplicate = try XCTUnwrap(desktop.latestVideo())
-        clock.withLock { $0 = epoch + .nanoseconds(16_666_667) }
+        clock.withLock { $0 = epoch + .nanoseconds(8_333_334) }
         let next = try XCTUnwrap(desktop.latestVideo())
         clock.withLock { $0 = epoch + .seconds(5) }
         let later = try XCTUnwrap(desktop.latestVideo())
         XCTAssertEqual(reference.ticks, [0, 0, 1, 300])
-        for y in [24, 87, 100, 112, 130] {
+        for y in [100, 112, 130] {
             XCTAssertEqual(try row(first, y, 0..<1920), try row(duplicate, y, 0..<1920))
         }
+        XCTAssertEqual(try row(first, 24, 1424..<1808), try row(duplicate, 24, 1424..<1808))
+        XCTAssertNotEqual(try row(first, 24, 600..<1368), try row(duplicate, 24, 600..<1368))
         XCTAssertEqual(try row(first, 115, 0..<1920), try row(next, 112, 0..<1920))
         XCTAssertEqual(try row(first, 1012, 0..<1920), try row(later, 112, 0..<1920))
         XCTAssertEqual(try row(later, 100, 512..<544), [UInt8](repeating: 230, count: 32))
         XCTAssertEqual(try row(first, 87, 32..<544), try row(later, 87, 32..<544))
 
-        // 300 = 0x012c. Check both edges of each band and all 32 bits.
+        // Ordinal 3 and tick 300 = 0x012c. Check both edges of each band.
         for y in [24, 55, 56, 87] {
             let band = try row(later, y, 599..<1369)
             XCTAssertEqual(band.first, 42)
             XCTAssertEqual(band.last, 42)
-            for bit in 0..<32 {
-                let high = (0xd7012c88 & (1 << (31 - bit))) != 0
+            for bit in 0..<48 {
+                let high = (0xd70003012c8b & (1 << (47 - bit))) != 0
                 let value: UInt8 = high == (y < 56) ? 224 : 32
-                let offset = 1 + bit * 24
-                XCTAssertTrue(band[offset..<(offset + 24)].allSatisfy { $0 == value })
+                let offset = 1 + bit * 16
+                XCTAssertTrue(band[offset..<(offset + 16)].allSatisfy { $0 == value })
             }
         }
+    }
+
+    func testHalfTickRoundsUpAndOverflowDoesNotIssueAnAmbiguousPicture() {
+        let start = ContinuousClock.now
+        let clock = OSAllocatedUnfairLock(initialState: start)
+        let reference = BenchmarkReference { clock.withLock { $0 } }
+        // 25 ms is exactly 1.5 ticks. At 1092.25 seconds the tick is 65535.
+        for ns in [0, 24_999_999, 25_000_000, 25_000_001, 1_092_250_000_000] {
+            clock.withLock { $0 = start + .nanoseconds(ns) }
+            XCTAssertTrue(reference.render { _, _ in true })
+        }
+        clock.withLock { $0 = start + .seconds(1093) }
+        XCTAssertFalse(reference.render { _, _ in true })
+        XCTAssertEqual(reference.ticks, [0, 1, 2, 2, 65535])
+    }
+
+    func testHalfMillisecondJitterKeepsOneDistinctTickPerPicture() {
+        let start = ContinuousClock.now
+        let clock = OSAllocatedUnfairLock(initialState: start)
+        let reference = BenchmarkReference { clock.withLock { $0 } }
+        for index in 0..<900 {
+            let jitter = index.isMultiple(of: 2) ? 500_000 : -500_000
+            let offset = index * 1_000_000_000 / 60 + jitter
+            clock.withLock { $0 = start + .nanoseconds(offset) }
+            XCTAssertTrue(reference.render { tick, ordinal in tick == index && ordinal == index })
+        }
+        XCTAssertEqual(reference.ticks, Array(0..<900))
     }
 
     func testMovingDetailUsesVideoRangeNV12AndNeutralSurrounds() throws {

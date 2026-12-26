@@ -108,7 +108,7 @@ final class BenchmarkDesktop: HostMediaSource, @unchecked Sendable {
         guard CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(nil, pool, limit, &pixels) == kCVReturnSuccess,
               let pixels else { return nil }
         if let reference {
-            guard reference.render({ draw(into: pixels, index: $0) }) else { return nil }
+            guard reference.render({ draw(into: pixels, index: $0, ordinal: $1) }) else { return nil }
         } else {
             guard draw(into: pixels, index: index) else { return nil }
             index += 1
@@ -117,7 +117,7 @@ final class BenchmarkDesktop: HostMediaSource, @unchecked Sendable {
         return pixels
     }
 
-    private func draw(into pixels: CVPixelBuffer, index: Int) -> Bool {
+    private func draw(into pixels: CVPixelBuffer, index: Int, ordinal: Int = 0) -> Bool {
         guard CVPixelBufferLockBaseAddress(pixels, []) == kCVReturnSuccess else { return false }
         defer { CVPixelBufferUnlockBaseAddress(pixels, []) }
         guard let y = CVPixelBufferGetBaseAddressOfPlane(pixels, 0),
@@ -132,7 +132,7 @@ final class BenchmarkDesktop: HostMediaSource, @unchecked Sendable {
                 memset(y + row * stride + 32 + tile * 64, Int32(24 + tile * 28), 64)
             }
         }
-        reference?.draw(tick: index, y: y, stride: stride, uv: uv, uvStride: uvStride)
+        reference?.draw(tick: index, ordinal: ordinal, y: y, stride: stride, uv: uv, uvStride: uvStride)
         // A moving playhead separates the fixed reference from the scrolling rows.
         let x = (index * 8) % (width - 32)
         for row in 100..<108 { memset(y + row * stride + x, 230, 32) }
@@ -155,6 +155,7 @@ final class BenchmarkReference: Sendable {
         var ticks = [Int]()
     }
 
+    private static let maximumPictures = 36_000
     private let trace = OSAllocatedUnfairLock(initialState: Trace())
     private let now: @Sendable () -> ContinuousClock.Instant
     // Each row is a 384-byte slice of a repeating pattern. Allow for up
@@ -172,35 +173,39 @@ final class BenchmarkReference: Sendable {
 
     init(now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
         self.now = now
-        trace.withLock { $0.ticks.reserveCapacity(36_000) }
+        trace.withLock { $0.ticks.reserveCapacity(Self.maximumPictures) }
     }
 
     var ticks: [Int] { trace.withLock { $0.ticks } }
 
-    /// The first successful surface sets time zero. Record repeats and
-    /// gaps as they happen, including the warm-up before measurement.
-    func render(_ draw: (Int) -> Bool) -> Bool {
+    /// Round to the nearest 60 Hz scene tick, with ties going to the later
+    /// tick. The ordinal identifies the individual surface even on repeats.
+    func render(_ draw: (_ tick: Int, _ ordinal: Int) -> Bool) -> Bool {
         let time = now()
-        let epoch = trace.withLock { $0.epoch ?? time }
-        let tick = Int((epoch.duration(to: time) * 60).components.seconds) & 0xffff
-        guard draw(tick) else { return false }
-        trace.withLock {
+        let (epoch, ordinal) = trace.withLock { ($0.epoch ?? time, $0.ticks.count) }
+        let scaled = epoch.duration(to: time) * 60 + Duration.milliseconds(500)
+        let tick = Int(scaled.components.seconds)
+        // Never issue a picture without a matching trace entry or wrap its ID.
+        guard ordinal < Self.maximumPictures, UInt16(exactly: tick) != nil,
+              draw(tick, ordinal) else { return false }
+        return trace.withLock {
+            guard $0.ticks.count == ordinal else { return false }
             if $0.epoch == nil { $0.epoch = time }
-            if $0.ticks.count < 36_000 { $0.ticks.append(tick) }
+            $0.ticks.append(tick)
+            return true
         }
-        return true
     }
 
-    fileprivate func draw(tick: Int, y: UnsafeMutableRawPointer, stride: Int,
+    fileprivate func draw(tick: Int, ordinal: Int, y: UnsafeMutableRawPointer, stride: Int,
                           uv: UnsafeMutableRawPointer, uvStride: Int) {
-        let check = 0xa5 ^ (tick >> 8) ^ (tick & 255)
-        let marker = 0xd7000000 | (tick << 8) | check
+        let check = 0xa5 ^ (ordinal >> 8) ^ (ordinal & 255) ^ (tick >> 8) ^ (tick & 255)
+        let marker = 0xd70000000000 | (ordinal << 24) | (tick << 8) | check
         let top = y + 24 * stride + 600
         let bottom = top + 32 * stride
-        for bit in 0..<32 {
-            let high = marker & (1 << (31 - bit)) != 0
-            memset(top + bit * 24, high ? 224 : 32, 24)
-            memset(bottom + bit * 24, high ? 32 : 224, 24)
+        for bit in 0..<48 {
+            let high = marker & (1 << (47 - bit)) != 0
+            memset(top + bit * 16, high ? 224 : 32, 16)
+            memset(bottom + bit * 16, high ? 32 : 224, 16)
         }
         for row in 1..<32 {
             memcpy(top + row * stride, top, 768)

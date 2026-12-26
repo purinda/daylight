@@ -16,23 +16,38 @@ def sample():
     # 6 and 8 were produced but absent from renderer submissions.
     row["sender"]["referenceTicks"] = [0, 2, 3, 3, 5, 6, 7, 8, 9, 10]
     row["client"].update(submitted=6, reference={
-        "ticks": [2, 3, 3, 5, 7, 9], "detailSamples": 1, "lumaPsnrDb": 43, "chromaPsnrDb": 45})
+        "ticks": [2, 3, 3, 5, 7, 9], "ids": [1, 2, 3, 4, 6, 8],
+        "detailSamples": 1, "lumaPsnrDb": 43, "chromaPsnrDb": 45})
     return data
 
 
 class ReferenceTests(unittest.TestCase):
     def test_common_window_separates_source_omissions_and_delivery_gaps(self):
         row = sample()["trials"][0]
-        self.assertEqual(align(row), dict(slots=8, sourceSkipped=1, sourceRepeats=1, uniqueReceived=5,
-                                          repeated=1, unreadable=0, missingMin=2, missingMax=2, coverage=100))
+        self.assertEqual(align(row), dict(slots=8, sourceSkipped=1, sourceRepeats=1, uniqueReceived=6,
+                                          repeated=0, unreadable=0, missingMin=2, missingMax=2, coverage=100))
+
+    def test_repeated_id_does_not_mask_loss_of_another_picture_at_the_same_tick(self):
+        row = sample()["trials"][0]
+        row["client"]["reference"]["ids"][2] = 2
+        metrics = align(row)
+        self.assertEqual((metrics["missingMax"], metrics["repeated"]), (3, 1))
+
+    def test_bad_ordinal_or_out_of_order_picture_invalidates_measurement(self):
+        for ids in ([1, 2, 3, 4, 6, 100], [1, 3, 2, 4, 6, 8], [1, -1, 3, 4, 6, 8], []):
+            with self.subTest(ids=ids), self.assertRaises(ValueError):
+                row = sample()["trials"][0]
+                row["client"]["reference"]["ids"] = ids
+                align(row)
 
     def test_illegible_marker_widens_bounds_and_blocks_comparison(self):
         data = sample()
         row = data["trials"][0]
         row["client"]["reference"]["ticks"][2] = -1
+        row["client"]["reference"]["ids"][2] = -1
         metrics = align(row)
-        self.assertEqual((metrics["missingMin"], metrics["missingMax"]), (1, 2))
-        self.assertIn("| 1–2 |", markdown(data))
+        self.assertEqual((metrics["missingMin"], metrics["missingMax"]), (2, 3))
+        self.assertIn("| 2–3 |", markdown(data))
         self.assertIn("incomplete marker coverage", compare(sample(), data))
 
     def test_rejects_impossible_or_unusable_markers(self):
