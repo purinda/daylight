@@ -63,6 +63,17 @@ final class DirectMediaSender: @unchecked Sendable {
     private var sendControl: (@Sendable (Data) -> Void)?
     private var failed: (@Sendable (Error) -> Void)?
     private var source: HostMediaSource?
+    private var sourceID: UInt64 = 0
+    private var nextSourceID: UInt64 = 0
+    private struct Candidate {
+        let id: UInt64
+        let source: HostMediaSource
+        let completion: @Sendable (UInt32?) -> Void
+        var started = false
+        var submittedAt: UInt64?
+        var task: Task<Void, Never>?
+    }
+    private var candidate: Candidate?
     private var encoder: HostVideoEncoder?
     private var audio: DirectAudioSender?
     private let packetizer: DirectVideoSender
@@ -99,6 +110,7 @@ final class DirectMediaSender: @unchecked Sendable {
     /// under. The encoder holds at most three.
     private struct Submission {
         let timestamp: UInt32
+        let sourceID: UInt64
         let kbps, generation: Int
         #if DEBUG || DAYLIGHT_HOST_METRICS
         let submittedAt = DispatchTime.now().uptimeNanoseconds
@@ -152,7 +164,7 @@ final class DirectMediaSender: @unchecked Sendable {
             guard phase == .idle else { throw phase == .stopped ? CancellationError() : DirectError.unavailable }
             phase = .starting
             let opened = try desktop.open(configuration.width, configuration.height, configuration.fps) {
-                [weak self] in self?.queue.async { self?.fail(DirectMediaError.capture) }
+                [weak self] in self?.queue.async { self?.captureFailed(0) }
             }
             self.source = opened
             return opened
@@ -231,6 +243,9 @@ final class DirectMediaSender: @unchecked Sendable {
         audio = nil
         pacingTimer = nil
         keyframeTimer = nil
+        candidate?.task?.cancel()
+        candidate?.source.stop()
+        candidate = nil
         source?.stop()
         source = nil
         // Waits for a delivery in progress, which only queues work here.
@@ -267,13 +282,19 @@ final class DirectMediaSender: @unchecked Sendable {
     /// Keep one job in progress. While busy, replace only the requested
     /// tick so the next job fetches the newest available surface.
     private func prepareLatestVideo() {
-        guard phase == .running, !preparingVideo, let tick = lastVideoTick, let source, let encoder,
-              source.hasVideo else { return }
+        guard phase == .running, !preparingVideo, let tick = lastVideoTick, let encoder else { return }
+        // Keep encoding the old screen while the new capture warms up.
+        // Once we submit its first IDR, wait for it before encoding more.
+        let pending = candidate.flatMap { $0.started && $0.source.hasVideo ? $0 : nil }
+        if pending == nil, candidate?.submittedAt != nil { return }
+        guard let source = pending?.source ?? source, source.hasVideo else { return }
+        if let submitted = pending?.submittedAt, now - submitted < 250_000_000 { return }
+        let captureID = pending?.id ?? sourceID
         // The worker may see a newer surface. Recording this earlier generation
         // can repeat a picture but never hides an update between the two reads.
         let generation = (source as? VersionedVideoSource)?.videoGeneration
         let time = now
-        let urgent = forceKeyframe || !firstKeyframeSent
+        let urgent = forceKeyframe || !firstKeyframeSent || pending != nil
         guard cadence.shouldSubmit(generation, forced: urgent, at: time) else {
             counters.withLock { $0.idleTicks += 1 }
             #if DEBUG || DAYLIGHT_HOST_METRICS
@@ -292,10 +313,12 @@ final class DirectMediaSender: @unchecked Sendable {
         preparingVideo = true
         // The video worker applies any later retarget after this picture.
         if let timestamp = HostVideoEncoder.timestamp(frame: tick, fps: configuration.fps) {
-            submissions.append(Submission(timestamp: timestamp, kbps: targetKbps, generation: pictureLog.generation))
+            submissions.append(Submission(timestamp: timestamp, sourceID: captureID, kbps: targetKbps,
+                                          generation: pictureLog.generation))
             if submissions.count > Self.submissionLimit { submissions.removeFirst() }
         }
-        let force = forceKeyframe
+        if pending != nil { candidate?.submittedAt = time }
+        let force = forceKeyframe || pending != nil
         forceKeyframe = false
         videoWorker.async { [weak self] in
             let submitted: Bool
@@ -314,6 +337,7 @@ final class DirectMediaSender: @unchecked Sendable {
                 guard let self, self.encoder === encoder else { return }
                 self.preparingVideo = false
                 if submitted { self.cadence.submitted(generation, forced: urgent, at: time) }
+                if !submitted, self.candidate?.id == captureID { self.candidate?.submittedAt = nil }
                 if force && !submitted { self.forceKeyframe = true }
                 if self.lastVideoTick != tick { self.prepareLatestVideo() }
             }
@@ -322,9 +346,16 @@ final class DirectMediaSender: @unchecked Sendable {
 
     private func send(_ bytes: Data, keyframe: Bool, ticks: UInt32) {
         guard phase == .running else { return }
-        let submission = submitted(ticks)
+        // An encoder callback can outlive a cancelled switch. Never send
+        // pixels whose source cannot be tied to the active selection.
+        guard let submission = submitted(ticks) else { forceKeyframe = true; return }
+        let switching = submission.sourceID != sourceID
+        if switching && (candidate?.id != submission.sourceID || !keyframe) {
+            forceKeyframe = true
+            return
+        }
         #if DEBUG || DAYLIGHT_HOST_METRICS
-        if let submission { metrics?.frame(nanoseconds: now - submission.submittedAt) }
+        metrics?.frame(nanoseconds: now - submission.submittedAt)
         #endif
         var frame: UInt32?
         var parity = true
@@ -345,10 +376,11 @@ final class DirectMediaSender: @unchecked Sendable {
             return
         }
         if let frame {
+            if switching { adoptCandidate(firstFrame: frame) }
             if keyframe { keyframes.emitted(keyframe: frame) }
             pictureLog.record(.init(frame: frame, bytes: bytes.count, keyframe: keyframe, parity: parity,
-                                    kbps: submission?.kbps ?? targetKbps,
-                                    generation: submission?.generation ?? -1, time: now))
+                                    kbps: submission.kbps,
+                                    generation: submission.generation, time: now))
         }
         // Video leaves in the order it was queued.
         if keyframe, firstKeyframeEnd == nil { firstKeyframeEnd = videoQueued }
@@ -628,5 +660,68 @@ extension DirectMediaSender: DirectHostMedia {
         try DirectMediaSender(configuration: configuration, desktop: desktop, link: transport,
                               overInternet: internet,
                               sendControl: sendControl, failed: failed)
+    }
+}
+
+extension DirectMediaSender: DirectDisplayMedia {
+    /// Keep the transport, packet sequence, audio clock, codec and feedback
+    /// history. Only the capture source changes. One warm-up at a time.
+    func switchDisplay(to open: @escaping HostDesktop.Open, completion: @escaping @Sendable (UInt32?) -> Void) {
+        queue.async { [self] in
+            guard phase == .running, firstKeyframeSent, candidate == nil else {
+                if phase != .stopped { completion(nil) }
+                return
+            }
+            nextSourceID &+= 1
+            let id = nextSourceID
+            let opened: HostMediaSource
+            do {
+                opened = try open(configuration.width, configuration.height, configuration.fps) { [weak self] in
+                    self?.queue.async { self?.captureFailed(id) }
+                }
+            } catch {
+                completion(nil)
+                return
+            }
+            candidate = Candidate(id: id, source: opened, completion: completion)
+            candidate?.task = Task { [weak self] in
+                do {
+                    try await opened.start()
+                    self?.queue.async {
+                        guard self?.candidate?.id == id else { return }
+                        self?.candidate?.started = true
+                    }
+                } catch {
+                    self?.queue.async { self?.discardCandidate(id) }
+                }
+            }
+            queue.asyncAfter(deadline: .now() + .seconds(2)) { [weak self] in self?.discardCandidate(id) }
+        }
+    }
+
+    private func captureFailed(_ id: UInt64) {
+        if id == sourceID { fail(DirectMediaError.capture) }
+        else { discardCandidate(id) }
+    }
+
+    private func discardCandidate(_ id: UInt64) {
+        guard let pending = candidate, pending.id == id else { return }
+        candidate = nil
+        pending.task?.cancel()
+        pending.source.stop()
+        // The encoder may have seen the other screen. Start a fresh chain
+        // on the original screen even if that job is still completing.
+        if pending.submittedAt != nil { forceKeyframe = true }
+        pending.completion(nil)
+    }
+
+    private func adoptCandidate(firstFrame: UInt32) {
+        guard let pending = candidate else { return }
+        let previous = source
+        candidate = nil
+        sourceID = pending.id
+        source = pending.source
+        previous?.stop()
+        pending.completion(firstFrame)
     }
 }
