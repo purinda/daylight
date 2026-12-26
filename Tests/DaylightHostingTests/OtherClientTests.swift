@@ -174,19 +174,25 @@ final class OtherClientTests: LoopbackTestCase {
         let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter(),
                                               store: HostIdentityStore(storage: MemoryHostIdentityStorage())))
         defer { host.stop() }
+        let studio = HostDisplayChoice(id: 71, title: "Studio")
+        let laptop = HostDisplayChoice(id: 48, title: "Laptop")
+        let screens = HostDisplays(choices: [laptop, studio], first: studio)
         let settings = HostRuntime.SavedHosting(inputReady: true, directMedia: media.host) { access in
-            let factory: HostInputFactory?
-            if access.input { factory = { _, _ in input } } else { factory = nil }
-            let open: HostDesktop.Open = { width, height, _, _ in
-                try DirectMediaNoiseSource(width: width, height: height)
-            }
-            let cursor = HostCursorSource(open: open) {
-                { width, height, _ in
-                    HostCursor(place: input.place(width: width, height: height),
-                               display: CGSize(width: width, height: height))
+            screens.desktop { id in
+                let factory: HostInputFactory?
+                if access.input { factory = { _, _ in input } } else { factory = nil }
+                let open: HostDesktop.Open = { width, height, fps, fail in
+                    if id == laptop.id { return try HostDesktop.synthetic.open(width, height, fps, fail) }
+                    return try DirectMediaNoiseSource(width: width, height: height)
                 }
+                let cursor = HostCursorSource(open: open) {
+                    { width, height, _ in
+                        let size = id == laptop.id ? CGSize(width: 1440, height: 900) : CGSize(width: width, height: height)
+                        return HostCursor(place: input.place(width: width, height: height), display: size)
+                    }
+                }
+                return HostDesktop(input: factory, pointer: { input.place(width: $0, height: $1) }, cursor: cursor, open: open)
             }
-            return HostDesktop(input: factory, pointer: { input.place(width: $0, height: $1) }, cursor: cursor, open: open)
         }
         let run = try await host.start(name: "Harbor", on: .loopback, streaming: true, sharing: true,
                                        allowHEVC: true, savedHosting: settings)
