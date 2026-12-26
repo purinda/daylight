@@ -10,6 +10,7 @@ import tempfile
 import time
 
 from report import markdown, compare, validate, fmt
+from reference import ORIGINAL, REFERENCE
 
 HERE = Path(__file__).resolve().parent
 MAC = HERE.parent
@@ -75,13 +76,13 @@ def build(device):
     run(xcode("build-for-testing", device), cwd=IOS, timeout=600)
 
 
-def metadata(name, runtime):
+def metadata(name, runtime, workload):
     revisions = {}
     for key, repo in REPOS.items():
         revisions[key] = dict(commit=run(["git", "rev-parse", "HEAD"], repo),
                               dirty=bool(run(["git", "status", "--porcelain"], repo)))
     return {
-        "schema": 1, "workload": "scroll-v1", "revisions": revisions,
+        "schema": 1, "workload": workload, "revisions": revisions,
         "startedUTC": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "fixture": {"cpu": run(["sysctl", "-n", "machdep.cpu.brand_string"]),
                     "os": run(["sw_vers", "-productVersion"]), "xcode": run(["xcodebuild", "-version"]),
@@ -168,7 +169,7 @@ def measure(profile, device):
         return row
 
 
-def plan(scenario, repeats, duration):
+def plan(scenario, repeats, duration, workload=ORIGINAL):
     if scenario == "delay-control":
         profiles = DELAY_CONTROL
     elif scenario == "all":
@@ -182,15 +183,19 @@ def plan(scenario, repeats, duration):
     for i in range(repeats):
         offset = i % len(names)
         for name in names[offset:] + names[:offset]:
-            yield dict(profiles[name], seed=1001 + (i << 40), scenario=name, durationMs=duration * 1000)
+            # Preserve the original profile shape for historical comparisons.
+            profile = dict(profiles[name], seed=1001 + (i << 40), scenario=name, durationMs=duration * 1000)
+            if workload != ORIGINAL:
+                profile["workload"] = workload
+            yield profile
 
 
 def execute(args):
     device, runtime = simulator(args.simulator)
     OUTPUT.mkdir(parents=True, exist_ok=True)
     build(device)
-    meta = metadata(args.simulator, runtime)
-    schedule = list(plan(args.scenario, args.repeats, args.duration))
+    meta = metadata(args.simulator, runtime, args.workload)
+    schedule = list(plan(args.scenario, args.repeats, args.duration, args.workload))
     folder = OUTPUT / datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     folder.mkdir()
     log(f"Results: {folder}")
@@ -218,6 +223,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scenario", choices=["all", *PROFILES, "delay-control"], default="all",
                         help="all runs the six reference profiles. delay-control isolates RTT on a clean link")
+    parser.add_argument("--workload", choices=[ORIGINAL, REFERENCE], default=ORIGINAL,
+                        help="Use reference-v2 for a clock-driven stream with embedded frame IDs")
     parser.add_argument("--repeats", type=int, default=5, choices=range(1, 21))
     parser.add_argument("--duration", type=int, default=15, metavar="SECONDS", help="12–180 seconds, default 15")
     parser.add_argument("--simulator", choices=["iPhone 18 Pro", "iPhone 17"], default="iPhone 18 Pro")
@@ -231,6 +238,8 @@ def main():
         if args.compare:
             path = HERE / "baseline.json" if args.compare == "baseline" else Path(args.compare)
             reference = json.loads(path.read_text())
+            if not args.report and reference["workload"] != args.workload:
+                raise ValueError("Select a comparison run with the same workload")
         if args.report:
             result, folder = json.loads(args.report.read_text()), None
         else:

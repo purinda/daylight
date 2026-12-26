@@ -2,6 +2,8 @@
 import statistics
 from collections import defaultdict
 
+from reference import ORIGINAL, REFERENCE, align
+
 
 def validate(row):
     profile, c, n, h = (row[key] for key in ("profile", "client", "network", "host"))
@@ -24,13 +26,19 @@ def validate(row):
             raise ValueError("No picture, cursor or feedback measurements")
         if any(ev.get("outage") for ev in profile["events"]) and not n["outageDrops"]:
             raise ValueError("Outage not exercised")
+        if profile.get("workload") == REFERENCE:
+            align(row)
+        elif "reference" in c or "referenceTicks" in row["sender"]:
+            raise ValueError("Reference data in a legacy trial")
 
 
 def grouped(result):
-    if result.get("schema") != 1:
+    if result.get("schema") != 1 or result.get("workload") not in (ORIGINAL, REFERENCE):
         raise ValueError("Unknown results format")
     groups = defaultdict(list)
     for row in result["trials"]:
+        if row["profile"].get("workload", ORIGINAL) != result["workload"]:
+            raise ValueError("Unexpected trial workload")
         if "failed" not in row:
             validate(row)
         groups[row["profile"]["scenario"]].append(row)
@@ -59,12 +67,41 @@ def decoder_count(row, key):
     return reports[-1].get(key) if reports else None
 
 
+def reference_table(groups):
+    lines = ["## Clock and moving detail", "",
+             "| Profile | Slots | Source skipped | Source repeats | Received IDs | Unmatched IDs | Repeats | Unreadable | Read % | Samples | Y dB | UV dB |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for name, trials in groups.items():
+        complete = [t for t in trials if "failed" not in t and not t["client"].get("unexpectedEnd")]
+        if not complete:
+            continue
+        samples = [align(t) for t in complete]
+        def total(key):
+            return sum(s[key] for s in samples)
+        def detail(key):
+            return fmt(median(t["client"]["reference"][key] for t in complete))
+        low, high = total("missingMin"), total("missingMax")
+        unmatched = str(low) if low == high else f"{low}–{high}"
+        lines.append(f"| {name} | {total('slots')} | {total('sourceSkipped')} | {total('sourceRepeats')} | "
+                     f"{total('uniqueReceived')} | {unmatched} | {total('repeated')} | {total('unreadable')} | "
+                     f"{min(s['coverage'] for s in samples):.2f} | "
+                     f"{sum(t['client']['reference']['detailSamples'] for t in complete)} | "
+                     f"{detail('lumaPsnrDb')} | {detail('chromaPsnrDb')} |")
+    lines += ["", "Counts are totals across completed trials. Read % is the lowest marker coverage. "
+              "Y and UV are median moving-patch PSNR. Higher is better.", "",
+              "Attribution covers the first through last readable submitted ID in each trial. "
+              "Source skipped counts 60 Hz slots never produced. Unmatched IDs were produced but never "
+              "identified at submission. Unreadable markers widen the bounds. Check full-window gaps too. "
+              "These counts cannot isolate packet loss or measure one-way latency.", ""]
+    return lines
+
+
 def markdown(result):
     groups = grouped(result)
     fixture = result["fixture"]
     lines = [
         "# Daylight streaming measurements", "",
-        f"{result['startedUTC']} · {fixture['cpu']} · {fixture['device']} simulator · {fixture['video']}", "",
+        f"{result['startedUTC']} · {fixture['cpu']} · {fixture['device']} simulator · {fixture['video']} · {result['workload']}", "",
         " | ".join(f"{k} {v['commit'][:10]}" + (" (dirty)" if v["dirty"] else "")
                    for k, v in result["revisions"].items()), "",
         f"Trials recorded {len(result['trials'])}/{result['planned']}. "
@@ -130,6 +167,8 @@ def markdown(result):
               "Comparisons with less than 95% coverage omit cursor timing.",
               "", "The host samples from the first frame through teardown. Client and network measurement "
               "start after warmup. These are synthetic links and a simulator. See docs/benchmarks.md for limits.", ""]
+    if result["workload"] == REFERENCE:
+        lines += reference_table(groups)
     return "\n".join(lines)
 
 
@@ -150,7 +189,7 @@ def compare(reference, candidate):
              "Negative time is better. The bracket shows the range of individual changes.", "",
              "| Profile | Pairs | FPS | p95 interval ms | Stalled ms | p95 cursor ms | p95 correction px | Luma dB |",
              "|---|---:|---:|---:|---:|---:|---:|---:|"]
-    costs = []
+    costs, movement = [], []
     for name, rows in grouped(candidate).items():
         before, after = index(base[name]), index(rows)
         if set(before) != set(after):
@@ -161,8 +200,8 @@ def compare(reference, candidate):
         if any("failed" in r or r["client"].get("unexpectedEnd") for p in pairs for r in p):
             lines.append(f"| {name} | incomplete | See session outcomes | — | — | — | — | — |")
             continue
-        def change(read):
-            values = [(read(a), read(b)) for a, b in pairs]
+        def change(read, matched=pairs):
+            values = [(read(a), read(b)) for a, b in matched]
             if any(None in pair for pair in values):
                 return "—"
             deltas = [b - a for a, b in values]
@@ -178,7 +217,21 @@ def compare(reference, candidate):
             change(lambda r: r["host"]["summary"].get("hostFrameMS", {}).get("p95")),
             change(lambda r: decoder_count(r, "overflows")), change(lambda r: decoder_count(r, "discarded")),
             change(lambda r: r["sender"].get("cpuPercent")), client("cpuPercent")]) + " |")
+        if candidate["workload"] == REFERENCE:
+            stats = [(align(a), align(b)) for a, b in pairs]
+            if any(s["unreadable"] for pair in stats for s in pair):
+                movement.append(f"| {name} | incomplete marker coverage | — | — | — | — |")
+            else:
+                movement.append(f"| {name} | " + " | ".join([
+                    change(lambda r: r["sourceSkipped"], stats),
+                    change(lambda r: r["missingMax"], stats),
+                    change(lambda r: r["repeated"], stats),
+                    change(lambda r: r["client"]["reference"]["lumaPsnrDb"]),
+                    change(lambda r: r["client"]["reference"]["chromaPsnrDb"])]) + " |")
     if costs:
         lines += ["", "| Profile | p95 queue ms | p95 host frame ms | Overflows | Discarded | Host CPU points | Client CPU points |",
                   "|---|---:|---:|---:|---:|---:|---:|", *costs]
+    if movement:
+        lines += ["", "| Profile | Source skipped | Unmatched IDs | Repeats | Y dB | UV dB |",
+                  "|---|---:|---:|---:|---:|---:|", *movement]
     return "\n".join(lines) + "\n"
