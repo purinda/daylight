@@ -11,6 +11,10 @@ Streaming behaviour comes from Mac `9deaacf`, iOS `a8cc268` and DaylightKit
 `35b4ca2`. The report identifies the instrumented builds. The reference
 keeps per-trial aggregate measurements for matched comparisons and omits
 the diagnostic event history. Keep this reference fixed while tuning.
+See the [unchanged-build repeat and delay control](../Benchmarks/repeatability.md)
+for examples of natural variation. The [timed video test](#timed-reference-stream)
+has a separate [report](../Benchmarks/reference-v2.md) and
+[reference](../Benchmarks/reference-v2.json).
 
 ## Quick start
 
@@ -24,6 +28,8 @@ The tool never selects a physical device or creates a simulator.
 ```sh
 # From the Mac repository
 ./Scripts/benchmark.sh --scenario all
+./Scripts/benchmark.sh --workload reference-v2 --scenario all \
+  --compare Benchmarks/reference-v2.json
 ./Scripts/benchmark.sh --scenario delay-control
 ./Scripts/benchmark.sh --scenario congested-5g --compare baseline
 ./Scripts/benchmark.sh --scenario unstable-mobile --repeats 1 --duration 20
@@ -76,6 +82,97 @@ results with simulator trials.
    stream negotiation and packet accounting, and discards the temporary
    pairing directory. The aggregate report contains no PINs, addresses,
    pointer coordinates, account details or captured pixels.
+
+## Timed reference stream
+
+Select `--workload reference-v2` for the clock-driven scene. The default
+`scroll-v1` still advances the scene once per surface request. The runner
+rejects cross-workload comparisons. The source always has the same dimensions
+and follows the same motion at a given time. Encoded byte counts vary with
+content, compression and rate adaptation.
+
+The Mac starts a monotonic clock when it produces the first surface. A
+scene tick is the elapsed time rounded to the nearest 1/60 second. Each
+successful surface also gets a unique, consecutive picture number starting
+at zero. The source records the tick at that index. A stall can jump ahead
+in the scene. Two pulls in the same time slot produce separate pictures
+with the same tick. A version that rounded down on every tick proved too
+sensitive to small fluctuations in the time of a pull.
+
+The simulated desktop scrolls three pixel rows per tick and moves a white
+playhead eight pixels per tick. A 48-bit marker spans 48 cells, each 16 pixels
+wide, starting at (600, 24). Each cell has an inverted copy below it. The
+six bytes in order are the signature `D7`, two bytes of picture number,
+two bytes of tick, and the XOR of the four data bytes with `A5`. Both
+16-bit fields are big-endian. The marker is part of the encoded picture.
+Transport messages and the streaming protocol are unchanged.
+
+The simulator reads the marker on the pixel buffer at renderer submission.
+Insufficient contrast, an unknown signature or a failed check marks the
+submission unreadable. Each readable ID and tick must match the source log.
+The runner uses the first and last recognised pictures as its boundaries.
+
+- **Source skipped** counts clock slots with no generated picture in the
+  common span. **Source repeats** counts additional pictures at a tick.
+- **Received IDs** counts distinct pictures submitted to the renderer.
+  **Repeats** counts subsequent submissions of an already seen ID.
+  **Unmatched IDs** counts generated pictures missing at submission. This
+  can include frames discarded before encoding, in transit, while decoding
+  or by the renderer's pacing logic. It is not a packet loss count.
+- **Read %** is the lowest percentage of readable markers among completed
+  trials. An unreadable marker inside the span might explain one unmatched
+  picture. The report shows lower and upper bounds and suppresses paired
+  picture comparisons when coverage is incomplete.
+- **Y dB and UV dB** score moving luma and colour detail separately. Once
+  per 15 submissions, compare one luma value and its chroma pair per 4 × 4
+  cell in the 384 × 64 patch at (1424, 24) with the expected pattern for
+  the tick. Offset samples by row and rotate across all 16 sites. The
+  moving patch shifts two pixels each tick. PSNR uses video-range peaks of
+  219 for luma and 224 for chroma, with a 100 dB cap. Higher values indicate
+  more faithful reproduction in this patch only.
+
+For example, if the Mac generates ticks 17, 18, 18 and 20, that is one
+source repeat and one skipped slot. If the iPhone sees pictures 0, 1 and 3,
+the second picture of tick 18 is unmatched. The skipped slot at tick 19
+does not count as a missing transmission.
+
+The matched span can cover more or less than 900 ticks during a 15-second
+run because queued frames take time to arrive. A freeze at the end can
+shorten that span. Compare the change in span and the full-window stall
+time alongside the rates. The runner divides skipped slots by matched
+slots, unmatched pictures by generated pictures, and repeated submissions
+by all submissions, then reports paired changes in percentage points.
+Picture matching works without synchronised clocks. It cannot measure
+physical presentation time.
+
+### Planned iPhone runs on Wi-Fi and 5G
+
+The simulator runner cannot run on a physical device. The field test needs
+dedicated diagnostic builds at both ends. Use the same generated scene,
+codec, dimensions, frame rate and bitrate ceiling. Keep the actual desktop,
+microphone, system sound, real input and sharing out of the test. Preserve
+normal builds and saved preferences.
+
+1. Record the device, OS and build revisions. Verify the paired Mac is
+   hosting the synthetic scene. For Wi-Fi, select it under **On this
+   network**. For 5G, disable Wi-Fi, check the cellular indicator, then
+   use **On your account**. Record the actual session path at both ends.
+2. Keep Daylight in the foreground for 150 seconds without moving the
+   pointer. This exceeds the earlier two-minute failure window. Record
+   failed starts, interruptions and manual stops separately. A reconnect
+   starts a new attempt. Keep the failed attempt in the denominator.
+3. Rejoin Wi-Fi and retrieve both local reports. Check negotiation and
+   match the picture IDs before scoring. Report time connected, reason for
+   ending, renderer gaps over 250 ms, longest gap, source skips, unmatched
+   pictures, unreadable markers and patch scores. Keep short or incomplete
+   traces separate from full-duration scores.
+
+One pair checks the procedure. For comparisons between builds, repeat on
+the same device and route, alternating build order. Local discovery and
+account connections exercise different paths. A Wi-Fi versus 5G difference
+alone cannot be attributed to the radio. A 5 Mbps video target sustained
+for 150 seconds is about 94 MB of video before transport overhead and
+recovery traffic. It is not a cap on cellular usage.
 
 ## Network profiles
 
