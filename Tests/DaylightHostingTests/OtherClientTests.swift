@@ -53,6 +53,7 @@ final class OtherClientTests: LoopbackTestCase {
         let desktops, bitrateKbps, pictures, heldBack, reports, keyframeRequests, sendErrors: Int
         var cpuPercent: Double?
         var peakRSSBytes: Int?
+        var referenceTicks: [Int]?
         #if DEBUG || DAYLIGHT_HOST_METRICS
         var surfaceMS: DirectHostMetrics.Distribution?
         #endif
@@ -182,6 +183,8 @@ final class OtherClientTests: LoopbackTestCase {
         let sharing = environment["DAYLIGHT_OTHER_CLIENT_SHARING"] == "1" ? try SharingCheck(in: directory) : nil
         defer { sharing?.stop() }
         let benchmarking = environment["DAYLIGHT_BENCHMARK"] == "1"
+        let profile = benchmarking ? try Data(contentsOf: directory.appending(component: "profile.json")) : nil
+        let reference = try profile.flatMap { try BenchmarkReference.from(profile: $0) }
         let input = try WrittenInput(benchmarking ? nil : directory.appendingPathComponent("input"))
         let media = DirectMediaTaps()
         let preparation = BenchmarkDesktop.Preparation()
@@ -202,7 +205,8 @@ final class OtherClientTests: LoopbackTestCase {
                 if access.input { factory = { _, _ in input } } else { factory = nil }
                 let open: HostDesktop.Open = { width, height, fps, fail in
                     if benchmarking {
-                        return try BenchmarkDesktop(width: width, height: height, preparation: preparation)
+                        return try BenchmarkDesktop(width: width, height: height, preparation: preparation,
+                                                    fps: fps, reference: reference)
                     }
                     if id == laptop.id { return try HostDesktop.synthetic.open(width, height, fps, fail) }
                     return try DirectMediaNoiseSource(width: width, height: height)
@@ -219,8 +223,7 @@ final class OtherClientTests: LoopbackTestCase {
         let run = try await host.start(name: "Harbor", on: .loopback, streaming: true, sharing: true,
                                        allowHEVC: true, savedHosting: settings)
         let internet: LoopbackInternet?
-        if benchmarking {
-            let profile = try Data(contentsOf: directory.appending(component: "profile.json"))
+        if let profile {
             internet = try LoopbackInternet(benchmark: BenchmarkLink(profile: profile))
         } else {
             internet = environment["DAYLIGHT_OTHER_CLIENT_INTERNET"] == "1" ? try LoopbackInternet() : nil
@@ -243,6 +246,7 @@ final class OtherClientTests: LoopbackTestCase {
                               pictures: sent?.pictures ?? 0, heldBack: sent?.skippedTicks ?? 0,
                               reports: sent?.reports ?? 0, keyframeRequests: sent?.keyframeRequests ?? 0,
                               sendErrors: sent?.sendErrors ?? 0)
+            if final { state.referenceTicks = reference?.ticks }
             if final, let started {
                 let last = try BenchmarkUsage()
                 state.cpuPercent = last.cpuPercent(since: started)
