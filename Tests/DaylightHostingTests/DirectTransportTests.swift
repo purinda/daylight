@@ -7,6 +7,27 @@ import os
 @testable import DaylightHosting
 
 final class DirectTransportTests: XCTestCase {
+    #if DAYLIGHT_HOST_METRICS
+    func testBenchmarkMTUAppliesOnlyToExplicitLoopbackTrials() {
+        let loopback = NWEndpoint.hostPort(host: .ipv4(.loopback), port: 50000)
+        let other = NWEndpoint.hostPort(host: .ipv4(.any), port: 50000)
+        let enabled = ["DAYLIGHT_BENCHMARK": "1", "DAYLIGHT_BENCHMARK_MTU": "1500"]
+        let options = NWProtocolQUIC.Options(alpn: ["daylight-direct/1"])
+        options.maxDatagramFrameSize = 1200
+        let original = options.maxUDPPayloadSize
+        for (local, peer, flags) in [(other, loopback, enabled), (loopback, other, enabled),
+                                     (loopback, loopback, ["DAYLIGHT_BENCHMARK_MTU": "1500"]),
+                                     (loopback, loopback, ["DAYLIGHT_BENCHMARK": "1"])] {
+            DirectTransport.applyBenchmarkMTU(options, local: local, peer: peer, environment: flags)
+            XCTAssertEqual(options.maxUDPPayloadSize, original)
+        }
+        DirectTransport.applyBenchmarkMTU(options, local: loopback, peer: loopback, environment: enabled)
+        XCTAssertEqual(options.maxUDPPayloadSize, 1472)
+        XCTAssertEqual(options.maxDatagramFrameSize, 1200)
+        XCTAssertEqual(DirectTransport.maximumDatagramSize, 1152)
+    }
+    #endif
+
     private func write(_ data: Data, to stream: NWConnection) async throws {
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
             stream.send(content: data, completion: .contentProcessed { error in

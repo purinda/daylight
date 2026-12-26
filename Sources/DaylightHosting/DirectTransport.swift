@@ -13,6 +13,16 @@ final class DirectTransport: @unchecked Sendable {
     }
 
     static let maximumDatagramSize = 1152
+    #if DAYLIGHT_HOST_METRICS
+    // Advertise the outer receive limit to the peer. Leave the application's
+    // DATAGRAM frame negotiation and media packetizer unchanged.
+    static func applyBenchmarkMTU(_ options: NWProtocolQUIC.Options, local: NWEndpoint, peer: NWEndpoint,
+                                  environment: [String: String]) {
+        guard environment["DAYLIGHT_BENCHMARK"] == "1", environment["DAYLIGHT_BENCHMARK_MTU"] == "1500",
+              case .hostPort(.ipv4(.loopback), _) = local, case .hostPort(.ipv4(.loopback), _) = peer else { return }
+        options.maxUDPPayloadSize = 1500 - 20 - 8
+    }
+    #endif
     /// Client streams: the multiplex group's own stream (0), control (4) and
     /// one more that a session may open (8). The host never opens streams.
     private static let implicitStream: UInt64 = 0
@@ -442,6 +452,9 @@ final class DirectTransport: @unchecked Sendable {
             quic.initialMaxStreamsBidirectional = 3
             quic.initialMaxStreamsUnidirectional = 0
             quic.maxDatagramFrameSize = 1200
+            #if DAYLIGHT_HOST_METRICS
+            DirectTransport.applyBenchmarkMTU(quic, local: local, peer: peer, environment: ProcessInfo.processInfo.environment)
+            #endif
             let tls = quic.securityProtocolOptions
             sec_protocol_options_set_min_tls_protocol_version(tls, .TLSv13)
             sec_protocol_options_set_tls_resumption_enabled(tls, false)

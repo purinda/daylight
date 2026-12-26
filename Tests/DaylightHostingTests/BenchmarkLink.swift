@@ -50,11 +50,15 @@ struct BenchmarkLink {
         struct Bucket: Codable {
             let startMs: Int
             var packets = 0, bytes = 0, forwarded = 0, forwardedBytes = 0, queueDrops = 0
+            var maxUDPPayloadBytes = 0
         }
 
         let direction: Int
         private(set) var lastArrivalMs, lastForwardMs: Int?
         private(set) var buckets: [Bucket] = []
+        // The router sees UDP payloads without the 20-byte IPv4 and 8-byte
+        // UDP headers. Count arrivals even when the model later drops them.
+        private(set) var maxUDPPayloadBytes = 0, above1472 = 0
 
         // The router serialises arrivals and sends on one queue. A held
         // packet counts in its arrival bucket and again when actually sent.
@@ -70,6 +74,9 @@ struct BenchmarkLink {
             lastArrivalMs = ms
             buckets[i].packets += 1
             buckets[i].bytes += bytes
+            buckets[i].maxUDPPayloadBytes = max(buckets[i].maxUDPPayloadBytes, bytes)
+            maxUDPPayloadBytes = max(maxUDPPayloadBytes, bytes)
+            if bytes > 1_472 { above1472 += 1 }
         }
 
         mutating func droppedFromQueue(at ms: Int) {

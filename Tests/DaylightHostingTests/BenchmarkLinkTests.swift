@@ -79,6 +79,7 @@ final class BenchmarkLinkTests: XCTestCase {
         XCTAssertEqual(host.lastForwardMs, 1002)
         XCTAssertEqual(host.buckets.map(\.startMs), [0, 250, 1000])
         XCTAssertEqual(host.buckets.map(\.bytes), [1100, 900, 0])
+        XCTAssertEqual(host.buckets.map(\.maxUDPPayloadBytes), [1100, 900, 0])
         XCTAssertEqual(host.buckets.map(\.queueDrops), [0, 1, 0])
         XCTAssertEqual(host.buckets.map(\.forwardedBytes), [0, 0, 1100])
         let totals = lanes.flatMap(\.buckets)
@@ -87,6 +88,21 @@ final class BenchmarkLinkTests: XCTestCase {
         XCTAssertEqual(totals.reduce(0) { $0 + $1.queueDrops }, report.queueDrops)
         XCTAssertEqual(totals.reduce(0) { $0 + $1.forwarded }, report.delivered)
         XCTAssertEqual(totals.reduce(0) { $0 + $1.forwardedBytes }, report.deliveredBytes)
+    }
+
+    func testPayloadLimitsAreObservedAtIngressWithoutChangingDelivery() throws {
+        var link = try model(traceRate: true)
+        let start: UInt64 = 100_000_000
+        XCTAssertNotNil(link.schedule(bytes: 10_000, direction: 1, at: 0)) // Setup is excluded.
+        link.begin(at: start)
+        XCTAssertEqual(link.schedule(bytes: 1_472, direction: 0, at: start)?.deadline, start + 76_472_000)
+        XCTAssertEqual(link.schedule(bytes: 1_473, direction: 1, at: start)?.deadline, start + 76_473_000)
+        XCTAssertNotNil(link.schedule(bytes: 1_200, direction: 1, at: start))
+        XCTAssertNil(link.schedule(bytes: 9_188, direction: 1, at: start + 250_000_000, full: true))
+        let lanes = try XCTUnwrap(link.report(at: 400_000_000).directions)
+        XCTAssertEqual(lanes.map(\.maxUDPPayloadBytes), [1_472, 9_188])
+        XCTAssertEqual(lanes.map(\.above1472), [0, 2])
+        XCTAssertEqual(lanes.last?.buckets.map(\.maxUDPPayloadBytes), [1_473, 9_188])
     }
 
     func testTimedOutageLossAndBottleneckEndOnSchedule() throws {
