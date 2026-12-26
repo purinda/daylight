@@ -143,7 +143,7 @@ def read_session(device, attempt):
             for session in reversed(sessions):
                 if session.get("attemptID") == attempt:
                     return {k: session[k] for k in ("origin", "reason", "controlSilenceMs", "media",
-                                                   "controlError", "durationMs") if k in session}
+                                                   "controlError", "durationMs", "controlWrites") if k in session}
         time.sleep(0.1)
     raise RuntimeError("No receiver log matched this attempt")
 

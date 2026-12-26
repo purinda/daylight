@@ -6,6 +6,31 @@ import XCTest
 
 final class DirectHostMetricsTests: XCTestCase {
     #if DAYLIGHT_HOST_METRICS
+    func testControlReadsDistinguishPartialFramesAndUnrelatedMessages() throws {
+        let start = ContinuousClock.now
+        var reads = DirectHostMetrics.ControlReads(start: start)
+        let report = DirectReceiverReport(highestSequence: 21, receivedDatagrams: 20, receivedBytes: 42,
+                                          queueDelayMilliseconds: 7, intervalMilliseconds: 100,
+                                          skippedPictures: 0, recoveredPackets: 0, concealedAudio: 0)
+        let messages: [DirectControlMessage] = [.media(DirectMediaControl.report(report).wire), .ping(1),
+            .media(DirectMediaControl.keyframeRequest(newestFrame: 17).wire), .media(Data([1, 2]))]
+        for (i, message) in messages.enumerated() {
+            reads.header(at: start + .milliseconds(i * 10))
+            reads.received(message, at: start + .milliseconds(i * 10 + 1))
+        }
+        reads.header(at: start + .milliseconds(40))
+        XCTAssertEqual(reads.headers, 5)
+        XCTAssertEqual(reads.messages, 4)
+        XCTAssertEqual(reads.feedback, 1)
+        XCTAssertEqual(reads.requests, 1)
+        XCTAssertEqual(reads.lastFeedbackMs, 1)
+        XCTAssertEqual(reads.lastRequestMs, 21)
+        XCTAssertEqual(reads.lastMessageMs, 31)
+        XCTAssertEqual(reads.lastHeaderMs, 40)
+        let keys = try JSONDecoder().decode([String: Int].self, from: JSONEncoder().encode(reads))
+        XCTAssertEqual(keys.count, 8)
+    }
+
     func testRecoveryWindowEntersOnQueueLossCutOrSilenceAndExitsAfterCleanFeedback() {
         var window = RecoveryWindow()
         XCTAssertFalse(window.active(at: 0))

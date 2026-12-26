@@ -4,6 +4,47 @@ import io
 from statistics import median
 
 
+def check_transport(row):
+    """Check accounting only. A delivery deficit is a result, not a harness error."""
+    network = row["network"]
+    lanes = network.get("directions", [])
+    if [lane["direction"] for lane in lanes] != [0, 1]:
+        raise ValueError("Missing router direction")
+    buckets = [bucket for lane in lanes for bucket in lane["buckets"]]
+    for key, total in (("packets", "packets"), ("bytes", "bytes"), ("queueDrops", "queueDrops"),
+                       ("forwarded", "delivered"), ("forwardedBytes", "deliveredBytes")):
+        if sum(b[key] for b in buckets) != network[total]:
+            raise ValueError(f"Router total mismatch for {key}")
+    reads = row["host"]["controlReads"]
+    if not 0 <= reads["requests"] + reads["feedback"] <= reads["messages"] <= reads["headers"]:
+        raise ValueError("Inconsistent host control counts")
+    for kind in ("requests", "feedback"):
+        counts = row["receiver"]["controlWrites"][kind]
+        parts = [counts[key] for key in ("processed", "outstanding", "errors")]
+        if min(parts) < 0 or sum(parts) != counts["attempted"]:
+            raise ValueError(f"Client write total mismatch for {kind}")
+
+
+def control_summary(row):
+    # Compare whole-session counts rather than measuring across endpoint clocks.
+    # Router ages include all encrypted traffic, including acknowledgements.
+    writes = row["receiver"]["controlWrites"]
+    reads = row["host"]["controlReads"]
+    network = row["network"]
+    out = {}
+    for kind in ("requests", "feedback"):
+        for key in ("attempted", "processed", "outstanding", "errors"):
+            out[kind + key.capitalize()] = writes[kind][key]
+        out[kind + "Read"] = reads[kind]
+    out["hostPartialHeaders"] = reads["headers"] - reads["messages"]
+    for lane in network["directions"]:
+        origin = ("client", "host")[lane["direction"]]
+        last = lane.get("lastForwardMs")
+        out[origin + "ForwardAgeMs"] = round(network["elapsedMs"] - last) if last is not None else None
+        out[origin + "QueueDrops"] = sum(b["queueDrops"] for b in lane["buckets"])
+    return out
+
+
 def observations(row):
     profile, client = row["profile"], row["client"]
     trace = row["sender"]["recovery"]
@@ -70,6 +111,8 @@ def observations(row):
                      smallRecoverySubmissions=sum(e["kind"] == "smallRecovery" for e in events),
                      capacityProbes=sum(e["kind"] == "capacityProbe" for e in events),
                      concealedAudio=row["host"]["summary"].get("concealedAudio"))
+    if "controlWrites" in row["receiver"] and "controlReads" in row["host"] and "directions" in row["network"]:
+        stats.update(control_summary(row))
     return stats
 
 

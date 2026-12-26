@@ -15,6 +15,7 @@ struct BenchmarkLink {
         let seed: UInt64
         let rttMs, jitterMs, capacityKbps, lossPpm: Int
         let events: [Event]
+        let traceRate: Bool?
 
         var valid: Bool {
             let rates = 1...10_000_000
@@ -38,8 +39,50 @@ struct BenchmarkLink {
     /// A datagram already in flight when measurement starts belongs to setup.
     struct Flight {
         let arrival, deadline: UInt64
-        let bytes: Int
+        let bytes, direction: Int
         let measured: Bool
+    }
+
+    /// Outer UDP traffic only. Router order is the order of STUN requests:
+    /// the client (0) observes its address before inviting the host (1).
+    /// No endpoint addresses, packet contents or port numbers are stored.
+    struct Traffic: Codable {
+        struct Bucket: Codable {
+            let startMs: Int
+            var packets = 0, bytes = 0, forwarded = 0, forwardedBytes = 0, queueDrops = 0
+        }
+
+        let direction: Int
+        private(set) var lastArrivalMs, lastForwardMs: Int?
+        private(set) var buckets: [Bucket] = []
+
+        // The router serialises arrivals and sends on one queue. A held
+        // packet counts in its arrival bucket and again when actually sent.
+        // Omit empty intervals so memory depends only on active intervals.
+        private mutating func index(at ms: Int) -> Int {
+            let startMs = ms / 250 * 250
+            if buckets.last?.startMs != startMs { buckets.append(Bucket(startMs: startMs)) }
+            return buckets.count - 1
+        }
+
+        mutating func arrived(bytes: Int, at ms: Int) {
+            let i = index(at: ms)
+            lastArrivalMs = ms
+            buckets[i].packets += 1
+            buckets[i].bytes += bytes
+        }
+
+        mutating func droppedFromQueue(at ms: Int) {
+            let i = index(at: ms)
+            buckets[i].queueDrops += 1
+        }
+
+        mutating func forwarded(bytes: Int, at ms: Int) {
+            let i = index(at: ms)
+            lastForwardMs = ms
+            buckets[i].forwarded += 1
+            buckets[i].forwardedBytes += bytes
+        }
     }
 
     struct Report: Codable {
@@ -49,11 +92,13 @@ struct BenchmarkLink {
         var packets = 0, bytes = 0, delivered = 0, deliveredBytes = 0, heldPackets = 0
         var randomDrops = 0, outageDrops = 0, queueDrops = 0, sendErrors = 0, pending = 0
         var peakQueueMs = 0.0, meanDelayMs = 0.0, maxDelayMs = 0.0, maxSchedulerLagMs = 0.0
+        var directions: [Traffic]?
     }
 
     private let profile: Profile
     private var start: UInt64?
     private var lanes = [Int: Direction]()
+    private var traffic = [Int: Traffic]()
     private var counters: Report
 
     init(profile data: Data) throws {
@@ -71,6 +116,9 @@ struct BenchmarkLink {
     func report(at now: UInt64) -> Report {
         var result = counters
         if let start { result.elapsedMs = Double(now - start) / 1_000_000 }
+        if profile.traceRate == true {
+            result.directions = traffic.values.sorted { $0.direction < $1.direction }
+        }
         return result
     }
 
@@ -83,7 +131,7 @@ struct BenchmarkLink {
         guard let start else {
             guard !full else { return nil }
             lane.previous = now + base
-            return Flight(arrival: now, deadline: lane.previous, bytes: bytes, measured: false)
+            return Flight(arrival: now, deadline: lane.previous, bytes: bytes, direction: direction, measured: false)
         }
         let elapsed = now - start
         let ms = Int(elapsed / 1_000_000)
@@ -91,6 +139,9 @@ struct BenchmarkLink {
         var release: UInt64 = 0
         counters.packets += 1
         counters.bytes += bytes
+        if profile.traceRate == true {
+            traffic[direction, default: Traffic(direction: direction)].arrived(bytes: bytes, at: ms)
+        }
         lane.ordinal += 1
         for event in profile.events where event.startMs <= ms && ms < event.endMs {
             if event.outage == true {
@@ -111,6 +162,7 @@ struct BenchmarkLink {
         let finish = max(now, lane.ready) + serialization
         guard !full, finish - now <= 250_000_000 else {
             counters.queueDrops += 1
+            if profile.traceRate == true { traffic[direction]?.droppedFromQueue(at: ms) }
             return nil
         }
         counters.peakQueueMs = max(counters.peakQueueMs, Double(finish - now) / 1_000_000)
@@ -135,7 +187,7 @@ struct BenchmarkLink {
         if release > finish { counters.heldPackets += 1 }
         lane.previous = max(lane.previous, max(release, finish) + propagation)
         counters.pending += 1
-        return Flight(arrival: now, deadline: lane.previous, bytes: bytes, measured: true)
+        return Flight(arrival: now, deadline: lane.previous, bytes: bytes, direction: direction, measured: true)
     }
 
     mutating func complete(_ packet: Flight, at now: UInt64, sent: Bool) {
@@ -144,6 +196,9 @@ struct BenchmarkLink {
         guard sent else { counters.sendErrors += 1; return }
         counters.delivered += 1
         counters.deliveredBytes += packet.bytes
+        if profile.traceRate == true, let start {
+            traffic[packet.direction]?.forwarded(bytes: packet.bytes, at: Int((now - start) / 1_000_000))
+        }
         let delay = Double(now - packet.arrival) / 1_000_000
         counters.meanDelayMs += (delay - counters.meanDelayMs) / Double(counters.delivered)
         counters.maxDelayMs = max(counters.maxDelayMs, delay)

@@ -48,7 +48,58 @@ final class DirectHostMetrics: Sendable {
         }
     }
 
+    #if DAYLIGHT_HOST_METRICS
+    // Observe the ordered stream before session routing or media-queue dispatch.
+    // Times use the first picture as origin, including benchmark warmup.
+    struct ControlReads: Encodable, Sendable {
+        private let start: ContinuousClock.Instant
+        private(set) var headers = 0, messages = 0, requests = 0, feedback = 0
+        private(set) var lastHeaderMs: Int?, lastMessageMs: Int?, lastRequestMs: Int?, lastFeedbackMs: Int?
+
+        private enum CodingKeys: CodingKey {
+            case headers, messages, requests, feedback, lastHeaderMs, lastMessageMs, lastRequestMs, lastFeedbackMs
+        }
+
+        init(start: ContinuousClock.Instant) { self.start = start }
+
+        mutating func header(at now: ContinuousClock.Instant) {
+            headers += 1
+            lastHeaderMs = Int((now - start) / .milliseconds(1))
+        }
+
+        mutating func received(_ message: DirectControlMessage, at now: ContinuousClock.Instant) {
+            messages += 1
+            lastMessageMs = Int((now - start) / .milliseconds(1))
+            guard case .media(let bytes) = message else { return }
+            switch DirectMediaControl(wire: bytes) {
+            case .keyframeRequest:
+                requests += 1
+                lastRequestMs = lastMessageMs
+            case .report:
+                feedback += 1
+                lastFeedbackMs = lastMessageMs
+            default: break
+            }
+        }
+    }
+
+    private static let traceControl = ProcessInfo.processInfo.environment["DAYLIGHT_BENCHMARK"] == "1"
+
+    func controlHeader() {
+        guard Self.traceControl else { return }
+        state.withLock { $0?.controlReads?.header(at: .now) }
+    }
+
+    func controlMessage(_ message: DirectControlMessage) {
+        guard Self.traceControl else { return }
+        state.withLock { $0?.controlReads?.received(message, at: .now) }
+    }
+    #endif
+
     struct Measurements: Sendable {
+        #if DAYLIGHT_HOST_METRICS
+        var controlReads: ControlReads?
+        #endif
         private var trips: [Double] = []
         private var differences: [Double] = []
         private var previous: Double?
@@ -186,6 +237,9 @@ final class DirectHostMetrics: Sendable {
         let width, height, fps, maximumKbps: Int
         let codec: String
         let summary: Summary
+        #if DAYLIGHT_HOST_METRICS
+        var controlReads: ControlReads?
+        #endif
     }
 
     private let state = OSAllocatedUnfairLock<Measurements?>(initialState: nil)
@@ -216,18 +270,30 @@ final class DirectHostMetrics: Sendable {
     /// at start, every 30 seconds, and on disconnect or the five-minute limit.
     func record(local: Bool, configuration: DirectMediaConfiguration, elapsed: Duration, final: Bool) {
         let snapshot = state.withLock { current -> Measurements? in
-            if elapsed == .zero && !final { current = Measurements() }
+            if elapsed == .zero && !final {
+                current = Measurements()
+                #if DAYLIGHT_HOST_METRICS
+                if Self.traceControl { current?.controlReads = ControlReads(start: .now) }
+                #endif
+            }
             defer { if final { current = nil } }
             return current
         }
         guard let snapshot else { return }
         Self.output.async { [emit] in
-            emit(Event(event: final ? "finished" : (elapsed == .zero ? "started" : "progress"),
-                       path: local ? "local" : "internet",
-                       width: configuration.width, height: configuration.height, fps: configuration.fps,
-                       maximumKbps: configuration.maximumBitrateKbps,
-                       codec: configuration.codec == .hevc ? "HEVC" : "H.264",
-                       summary: snapshot.summary(duration: elapsed / .seconds(1))))
+            let event = Event(event: final ? "finished" : (elapsed == .zero ? "started" : "progress"),
+                              path: local ? "local" : "internet",
+                              width: configuration.width, height: configuration.height, fps: configuration.fps,
+                              maximumKbps: configuration.maximumBitrateKbps,
+                              codec: configuration.codec == .hevc ? "HEVC" : "H.264",
+                              summary: snapshot.summary(duration: elapsed / .seconds(1)))
+            #if DAYLIGHT_HOST_METRICS
+            var measured = event
+            measured.controlReads = snapshot.controlReads
+            emit(measured)
+            #else
+            emit(event)
+            #endif
         }
     }
 }

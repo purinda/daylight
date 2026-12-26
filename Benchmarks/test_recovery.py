@@ -1,7 +1,7 @@
 from unittest import TestCase
 
 from experiment import plan
-from recovery import as_csv, observations
+from recovery import as_csv, check_transport, observations
 from test_experiment import trial
 
 
@@ -32,6 +32,30 @@ class RecoveryTests(TestCase):
         self.assertEqual(stats["finalDecodeFps"], 60)
         self.assertEqual(stats["medianKeyframeBytes"], 1500)
         self.assertEqual(len(as_csv([self.row, {"failed": "TimeoutError"}]).splitlines()), 2)
+
+    def test_control_delivery_deficit_is_valid_but_bad_accounting_is_not(self):
+        self.row["host"]["controlReads"] = dict(headers=4, messages=3, requests=1, feedback=2)
+        self.row["receiver"]["controlWrites"] = dict(
+            requests=dict(attempted=4, processed=3, outstanding=1, errors=0),
+            feedback=dict(attempted=8, processed=7, outstanding=0, errors=1))
+        packet = dict(packets=1, bytes=42, forwarded=1, forwardedBytes=42, queueDrops=0)
+        self.row["network"].update(packets=2, bytes=84, queueDrops=0, delivered=2, deliveredBytes=84,
+                                   directions=[dict(direction=i, lastForwardMs=i * 20000, buckets=[packet])
+                                               for i in range(2)])
+        check_transport(self.row)
+        result = observations(self.row)
+        self.assertEqual(result["requestsProcessed"], 3)
+        self.assertEqual(result["requestsRead"], 1)
+        self.assertEqual(result["hostPartialHeaders"], 1)
+        self.assertEqual(result["hostForwardAgeMs"], 2005)
+        self.assertEqual(result["clientForwardAgeMs"], 22005)
+        self.row["network"]["bytes"] += 1
+        with self.assertRaisesRegex(ValueError, "Router total"):
+            check_transport(self.row)
+        self.row["network"]["bytes"] -= 1
+        self.row["receiver"]["controlWrites"]["requests"]["errors"] = 1
+        with self.assertRaisesRegex(ValueError, "Client write total"):
+            check_transport(self.row)
 
     def test_compact_audio_rate_only_covers_compact_packets(self):
         self.trace.update(compactPackets=0, compactBytes=0)

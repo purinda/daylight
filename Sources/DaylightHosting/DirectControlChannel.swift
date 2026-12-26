@@ -113,6 +113,9 @@ final class DirectControlChannel: @unchecked Sendable {
                 }
                 do {
                     let (kind, length) = try DirectControlFrame.header(data)
+                    #if DAYLIGHT_HOST_METRICS
+                    self.hostMetrics?.controlHeader()
+                    #endif
                     self.readPayload(kind, length)
                 } catch { self.fail(error) }
             }
@@ -133,6 +136,9 @@ final class DirectControlChannel: @unchecked Sendable {
                 let message: DirectControlMessage
                 do { message = try DirectControlFrame.decode(kind, data) }
                 catch { return self.fail(error) }
+                #if DAYLIGHT_HOST_METRICS
+                self.hostMetrics?.controlMessage(message)
+                #endif
                 switch message {
                 case .ping(let nonce): self.send(.pong(nonce))
                 case .pong(let nonce): self.measure(nonce)

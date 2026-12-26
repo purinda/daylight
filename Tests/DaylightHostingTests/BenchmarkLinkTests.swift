@@ -3,10 +3,10 @@ import XCTest
 
 final class BenchmarkLinkTests: XCTestCase {
     private func model(rate: Int = 8_000, loss: Int = 0, jitter: Int = 0,
-                       events: String = "[]") throws -> BenchmarkLink {
+                       events: String = "[]", traceRate: Bool = false) throws -> BenchmarkLink {
         let json = """
         {"scenario":"test","seed":42,"rttMs":150,"jitterMs":\(jitter),
-        "capacityKbps":\(rate),"lossPpm":\(loss),"events":\(events)}
+        "capacityKbps":\(rate),"lossPpm":\(loss),"events":\(events),"traceRate":\(traceRate)}
         """
         return try BenchmarkLink(profile: Data(json.utf8))
     }
@@ -51,6 +51,42 @@ final class BenchmarkLinkTests: XCTestCase {
         XCTAssertEqual(report.pending, 1)
         XCTAssertEqual(report.peakQueueMs, 2)
         XCTAssertEqual(report.deliveredBytes, 1000)
+        XCTAssertNil(report.directions)
+    }
+
+    func testRateTraceSeparatesDirectionsAndCountsAtActualForwardTime() throws {
+        var link = try model(events: #"[{"startMs":200,"endMs":700,"holdUntilEnd":true}]"#, traceRate: true)
+        let setup = try XCTUnwrap(link.schedule(bytes: 20, direction: 1, at: 0))
+        let start: UInt64 = 10_000_000
+        link.begin(at: start)
+        link.complete(setup, at: setup.deadline, sent: true)
+        let held = try XCTUnwrap(link.schedule(bytes: 1100, direction: 1, at: start + 249_999_999))
+        let reverse = try XCTUnwrap(link.schedule(bytes: 100, direction: 0, at: start + 250_000_000))
+        XCTAssertNil(link.schedule(bytes: 900, direction: 1, at: start + 250_000_000, full: true))
+        XCTAssertEqual(held.deadline, start + 775_000_000)
+        link.complete(held, at: start + 1_002_000_000, sent: true)
+        link.complete(reverse, at: start + 1_003_000_000, sent: false)
+        let report = link.report(at: start + 1_004_000_000)
+        let lanes = try XCTUnwrap(report.directions)
+        XCTAssertEqual(lanes.map(\.direction), [0, 1])
+        let client = try XCTUnwrap(lanes.first)
+        XCTAssertEqual(client.lastArrivalMs, 250)
+        XCTAssertNil(client.lastForwardMs)
+        XCTAssertEqual(client.buckets.map(\.startMs), [250])
+        XCTAssertEqual(client.buckets.map(\.bytes), [100])
+        let host = try XCTUnwrap(lanes.last)
+        XCTAssertEqual(host.lastArrivalMs, 250)
+        XCTAssertEqual(host.lastForwardMs, 1002)
+        XCTAssertEqual(host.buckets.map(\.startMs), [0, 250, 1000])
+        XCTAssertEqual(host.buckets.map(\.bytes), [1100, 900, 0])
+        XCTAssertEqual(host.buckets.map(\.queueDrops), [0, 1, 0])
+        XCTAssertEqual(host.buckets.map(\.forwardedBytes), [0, 0, 1100])
+        let totals = lanes.flatMap(\.buckets)
+        XCTAssertEqual(totals.reduce(0) { $0 + $1.packets }, report.packets)
+        XCTAssertEqual(totals.reduce(0) { $0 + $1.bytes }, report.bytes)
+        XCTAssertEqual(totals.reduce(0) { $0 + $1.queueDrops }, report.queueDrops)
+        XCTAssertEqual(totals.reduce(0) { $0 + $1.forwarded }, report.delivered)
+        XCTAssertEqual(totals.reduce(0) { $0 + $1.forwardedBytes }, report.deliveredBytes)
     }
 
     func testTimedOutageLossAndBottleneckEndOnSchedule() throws {
