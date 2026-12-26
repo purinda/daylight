@@ -3,6 +3,8 @@ import csv
 import io
 from statistics import median
 
+import delivery
+
 
 def check_transport(row):
     """Check accounting only. A delivery deficit is a result, not a harness error."""
@@ -162,6 +164,8 @@ def observations(row):
         stats.update(control_summary(row))
     if profile.get("mtu") == 1500:
         stats.update(mtu_summary(row))
+    if profile.get("clientTrace"):
+        stats.update(delivery.summary(row))
     return stats
 
 

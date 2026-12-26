@@ -39,6 +39,7 @@ class ExperimentTests(unittest.TestCase):
         current = list(experiment.plan(experiment.REALISTIC))
         self.assertEqual(len(current), 40)
         self.assertEqual(current, [dict(p, mtu=1500) for p in previous])
+        self.assertEqual(list(experiment.plan(experiment.CLIENT_TRACE)), [dict(p, clientTrace=True) for p in current])
 
     def test_only_unique_quic_summary_has_counters(self):
         text = ("quic_conn_log_summary\nConnection attempts: 1, PTOs: 3\n"

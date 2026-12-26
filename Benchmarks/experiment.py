@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import benchmark as b
+from delivery import check_delivery, frame_csv
 from recovery import as_csv, check_mtu, check_transport
 from report import fmt, median, rate_samples, validate
 
@@ -19,6 +20,7 @@ SCHEMA = "keyframe-experiment-v1"
 INDEPENDENT = "independent-recovery-v1"
 COMBINED = "combined-recovery-v1"
 REALISTIC = "ipv4-mtu-1500-v1"
+CLIENT_TRACE = "client-delivery-v1"
 
 
 def policies(schema):
@@ -26,7 +28,7 @@ def policies(schema):
         return ARMS
     if schema == INDEPENDENT:
         return ("baseline", "audio", "keyframe", "A", "probe")
-    if schema in (COMBINED, REALISTIC):
+    if schema in (COMBINED, REALISTIC, CLIENT_TRACE):
         return ("baseline", "A", "keyframe", "combined")
     raise ValueError("Unknown comparison")
 
@@ -47,8 +49,10 @@ def plan(schema=SCHEMA):
                 shift = offset if schema == SCHEMA else SCENARIOS.index(name)
                 arm = arms[(turn - i + 2 * shift) % len(arms)]
                 profile = dict(pair[name], experiment=arm)
-                if schema == REALISTIC:
+                if schema in (REALISTIC, CLIENT_TRACE):
                     profile["mtu"] = 1500
+                if schema == CLIENT_TRACE:
+                    profile["clientTrace"] = True
                 yield profile
 
 
@@ -66,10 +70,12 @@ def check_trace(row, schema=SCHEMA):
             not any(e["kind"] == "feedback" for e in events) or
             not media.get("keyframeTrace") or "assemblyNeedsKeyframe" not in media):
         raise ValueError("Missing or incomplete endpoint trace")
-    if schema in (COMBINED, REALISTIC):
+    if schema in (COMBINED, REALISTIC, CLIENT_TRACE):
         check_transport(row)
-        if schema == REALISTIC:
+        if schema in (REALISTIC, CLIENT_TRACE):
             check_mtu(row)
+        if schema == CLIENT_TRACE:
+            check_delivery(row)
         if row["profile"]["scenario"] == "step-1500k-hold" and row["network"]["heldPackets"] == 0:
             raise ValueError("No traffic experienced the scheduled hold")
 
@@ -99,6 +105,8 @@ def summary(data):
         REALISTIC: ("The four combined-experiment policies use a 1,500-byte IPv4 limit. "
                     "Both peers advertise a maximum UDP payload of 1,472 bytes. "
                     "QUIC transfer reports are separate views of one connection."),
+        CLIENT_TRACE: ("Same four policies and 1,500-byte IPv4 MTU. Client transport reports "
+                       "and packet counts for individual recovery pictures are enabled."),
     }[data["schema"]]
     lines = [
         "# Keyframe recovery experiment", "",
@@ -191,6 +199,8 @@ def run(simulator, resume=None, schema=SCHEMA):
         write(folder / "results.json", json.dumps(data, allow_nan=False) + "\n")
         write(folder / "summary.md", summary(data))
         write(folder / "recovery.csv", as_csv(rows))
+        if schema == CLIENT_TRACE:
+            write(folder / "frames.csv", frame_csv(rows))
     return data
 
 
@@ -204,6 +214,8 @@ def main():
                       help="Compare the three changes together against baseline, pacing and smaller frames")
     mode.add_argument("--mtu-1500", action="store_const", dest="schema", const=REALISTIC,
                       help="Repeat --combined with an IPv4 MTU of 1500 and QUIC diagnostics")
+    mode.add_argument("--client-trace", action="store_const", dest="schema", const=CLIENT_TRACE,
+                      help="Repeat --mtu-1500 with client QUIC and recovery packet counts")
     mode.add_argument("--resume", type=Path, metavar="DIRECTORY", help="Continue an interrupted run")
     mode.add_argument("--report", type=Path, metavar="RESULTS.json", help="Summarise without starting a simulator")
     args = parser.parse_args()

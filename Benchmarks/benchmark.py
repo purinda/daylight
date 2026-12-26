@@ -144,7 +144,8 @@ def read_session(device, attempt):
             for session in reversed(sessions):
                 if session.get("attemptID") == attempt:
                     return {k: session[k] for k in ("origin", "reason", "controlSilenceMs", "media",
-                                                   "controlError", "durationMs", "controlWrites") if k in session}
+                                                   "controlError", "durationMs", "controlWrites",
+                                                   "clientQUIC", "clientQUICTruncated", "clientEndUptimeMs") if k in session}
         time.sleep(0.1)
     raise RuntimeError("No receiver log matched this attempt")
 
@@ -217,6 +218,8 @@ def measure(profile, device):
                   "DAYLIGHT_BENCHMARK": "1"}
         if profile.get("mtu") == 1500:
             common["DAYLIGHT_BENCHMARK_MTU"] = "1500"
+        if profile.get("clientTrace"):
+            common["DAYLIGHT_BENCHMARK_CLIENT_TRACE"] = "1"
         output = exchange(root, device, common, profile["durationMs"])
         def read(name):
             return json.loads((root / (name + ".json")).read_text())
@@ -226,6 +229,11 @@ def measure(profile, device):
                    network=read("network"), sender=read("media"), receiver=read_session(device, attempt))
         if profile.get("mtu") == 1500:
             row["host"]["quicSummary"] = host_quic_summary(row["sender"].pop("quicPID"))
+        if profile.get("clientTrace"):
+            # The two processes share one machine's monotonic uptime. Keep only
+            # the difference in the trial, never a wall time or a device uptime.
+            end = row["receiver"].pop("clientEndUptimeMs")
+            row["receiver"]["endOnRouterMs"] = end - row["network"].pop("startUptimeMs")
         validate(row)
         return row
 
