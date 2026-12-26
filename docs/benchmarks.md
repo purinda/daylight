@@ -337,6 +337,16 @@ capacity probe compares against delivery-based pacing (A). The retry policy
 A zero means the corresponding change never ran in that trial. The same
 report and resume commands work for either experiment.
 
+For the [40-trial combination](../Benchmarks/combined-recovery.md) use
+`python3 -Bu Benchmarks/experiment.py --combined`. This requires matching
+control diagnostics in DaylightKit. The runner checks the two directional
+UDP totals, local write accounting and host control reads. Inspect the raw
+`network.directions` for 250 ms buckets. Direction 0 originates at the client
+and 1 at the host. The CSV records request and report counts across the
+whole session. Those counts can include warmup, while `requests` covers the
+armed sender trace only. A processed write is a local completion. Use
+`requestsRead` to check what reached the host's control stream.
+
 The runner verifies the selected policy flags in each sender trace. It writes
 `summary.md`, `results.json` and `recovery.csv` under the printed directory.
 The CSV includes valid trials with early endings and omits invalid attempts.
