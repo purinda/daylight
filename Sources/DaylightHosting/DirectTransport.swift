@@ -35,6 +35,9 @@ final class DirectTransport: @unchecked Sendable {
     /// The group's own queue. Network.framework creates streams only there.
     private let queue: DispatchQueue
     private let datagrams: NWConnection
+    #if DAYLIGHT_HOST_METRICS
+    var benchmarkDatagramConnection: NWConnection { datagrams }
+    #endif
     private let stopped = OSAllocatedUnfairLock(initialState: false)
     private let streams: Streams
 

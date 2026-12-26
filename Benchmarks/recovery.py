@@ -25,6 +25,53 @@ def check_transport(row):
             raise ValueError(f"Client write total mismatch for {kind}")
 
 
+def check_mtu(row):
+    if row["profile"].get("mtu") != 1500:
+        raise ValueError("Missing benchmark MTU")
+    for lane in row["network"]["directions"]:
+        peak = max((b["maxUDPPayloadBytes"] for b in lane["buckets"]), default=0)
+        if lane["above1472"] != 0 or not 0 < peak <= 1472 or peak != lane["maxUDPPayloadBytes"]:
+            raise ValueError("Unverified UDP payload limit")
+    sender = row["sender"]
+    if any(not 0 <= sample["localPending"] <= sample["datagrams"] for sample in sender["rateSamples"]):
+        raise ValueError("Invalid local send counters")
+    if {s["flow"] for s in sender["quic"]} != {"media", "control"}:
+        raise ValueError("Missing QUIC transfer reports")
+    for flow in ("media", "control"):
+        last = 0
+        for report in sender["quic"]:
+            if report["flow"] == flow:
+                if not last <= report["fromMs"] < report["toMs"]:
+                    raise ValueError("Overlapping QUIC transfer reports")
+                last = report["toMs"]
+
+
+def mtu_summary(row):
+    client, host = row["network"]["directions"]
+    rates = row["sender"]["rateSamples"]
+    # The path counters can be shared. Report one view, never their sum.
+    reports = [s for s in row["sender"]["quic"] if s["flow"] == "media"]
+    rtt = [s["smoothedRTTMs"] for s in reports if s["smoothedRTTMs"] > 0]
+    stats = dict(hostPeakUDPBytes=host["maxUDPPayloadBytes"], clientPeakUDPBytes=client["maxUDPPayloadBytes"],
+                 peakSampledLocalPending=max(s["localPending"] for s in rates),
+                 sendErrors=rates[-1]["sendErrors"] - rates[0]["sendErrors"],
+                 hostPTOs=row["host"]["quicSummary"].get("ptos"),
+                 peakSmoothedRTTMs=round(max(rtt), 2) if rtt else None,
+                 hostPacketsAfterHold=None, hostHandoffBytesAfterHold=None, quicPacketsAfterHold=None)
+    if row["profile"]["scenario"] == "step-1500k-hold" and row["network"]["elapsedMs"] >= 9500:
+        stats["hostPacketsAfterHold"] = sum(b["packets"] for b in host["buckets"] if 8500 <= b["startMs"] < 9500)
+        # Poll times can slip. Leave blank if a full matched second is unavailable.
+        def near(ms):
+            return next((s for s in rates if ms <= s["elapsedMs"] < ms + 50), None)
+        start, end = near(8500), near(9500)
+        if start and end:
+            stats["hostHandoffBytesAfterHold"] = end["bytes"] - start["bytes"]
+            window = [s for s in reports if start["elapsedMs"] <= s["fromMs"] and s["toMs"] <= end["elapsedMs"]]
+            if sum(s["toMs"] - s["fromMs"] for s in window) == end["elapsedMs"] - start["elapsedMs"]:
+                stats["quicPacketsAfterHold"] = sum(s["sentPackets"] for s in window)
+    return stats
+
+
 def control_summary(row):
     # Compare whole-session counts rather than measuring across endpoint clocks.
     # Router ages include all encrypted traffic, including acknowledgements.
@@ -113,6 +160,8 @@ def observations(row):
                      concealedAudio=row["host"]["summary"].get("concealedAudio"))
     if "controlWrites" in row["receiver"] and "controlReads" in row["host"] and "directions" in row["network"]:
         stats.update(control_summary(row))
+    if profile.get("mtu") == 1500:
+        stats.update(mtu_summary(row))
     return stats
 
 

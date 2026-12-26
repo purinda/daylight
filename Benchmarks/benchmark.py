@@ -4,6 +4,7 @@ import datetime
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -93,7 +94,7 @@ def build(device, field=False):
     run(["swift", "test", "--scratch-path", str(HOST_BUILD), "-c", "release",
          "-Xswiftc", "-DDAYLIGHT_HOST_METRICS", *extra, "--filter",
          "DirectHostMetricsTests|BenchmarkLinkTests|BenchmarkDesktopTests|DirectControlTests|ReferenceHostTests"
-         "|OtherClientTests.testRateTrace"], timeout=600)
+         "|OtherClientTests.testRateTrace|BenchmarkQUICTests"], timeout=600)
     log("Building optimised simulator client…")
     run(xcode("build-for-testing", device, field), cwd=IOS, timeout=600)
 
@@ -178,6 +179,35 @@ def exchange(root, device, common, duration_ms, field=False):
     return output
 
 
+def parse_quic_summary(text):
+    """Extract only scalar counters. A partial or absent Apple report is possible."""
+    if text.count("quic_conn_log_summary") != 1:
+        return {}
+    totals = {}
+    for key, pattern in (("ptos", r"PTOs: (\d+)"), ("smoothedRTTMs", r"smoothed (\d+) ms"),
+                         ("pathMTU", r"Path MTU: (\d+)"), ("minimumMSS", r"minimum MSS: (\d+)")):
+        match = re.search(pattern, text)
+        if match:
+            totals[key] = int(match[1])
+    for label, key in (("DATA_BLOCKED", "blocked"), ("STREAM_DATA_BLOCKED", "streamBlocked")):
+        match = re.search(r"^\s*" + label + r" frames sent/received: (\d+)/(\d+)", text, re.MULTILINE)
+        if match:
+            totals[key + "Sent"], totals[key + "Received"] = map(int, match.groups())
+    return totals
+
+
+def host_quic_summary(pid):
+    # Query only the finished test host, never the Mac app or general logs.
+    predicate = (f'processIdentifier == {int(pid)} AND process == "xctest" '
+                 'AND eventMessage CONTAINS "quic_conn_log_summary"')
+    try:
+        text = run(["/usr/bin/log", "show", "--style", "compact", "--info", "--last", "90s",
+                    "--predicate", predicate], timeout=6)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        return {}
+    return parse_quic_summary(text)
+
+
 def measure(profile, device):
     # Only this trial's synthetic identity, PIN and coordination files live here.
     with tempfile.TemporaryDirectory(prefix="trial-", dir=OUTPUT) as scratch:
@@ -185,6 +215,8 @@ def measure(profile, device):
         (root / "profile.json").write_text(json.dumps(profile))
         common = {"DAYLIGHT_OTHER_CLIENT": scratch, "DAYLIGHT_OTHER_CLIENT_INTERNET": "1",
                   "DAYLIGHT_BENCHMARK": "1"}
+        if profile.get("mtu") == 1500:
+            common["DAYLIGHT_BENCHMARK_MTU"] = "1500"
         output = exchange(root, device, common, profile["durationMs"])
         def read(name):
             return json.loads((root / (name + ".json")).read_text())
@@ -192,6 +224,8 @@ def measure(profile, device):
         attempt = client.pop("attemptID")
         row = dict(profile=profile, host=extract_host(output), client=client,
                    network=read("network"), sender=read("media"), receiver=read_session(device, attempt))
+        if profile.get("mtu") == 1500:
+            row["host"]["quicSummary"] = host_quic_summary(row["sender"].pop("quicPID"))
         validate(row)
         return row
 

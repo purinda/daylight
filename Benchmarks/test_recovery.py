@@ -1,7 +1,7 @@
 from unittest import TestCase
 
 from experiment import plan
-from recovery import as_csv, check_transport, observations
+from recovery import as_csv, check_mtu, check_transport, mtu_summary, observations
 from test_experiment import trial
 
 
@@ -56,6 +56,40 @@ class RecoveryTests(TestCase):
         self.row["receiver"]["controlWrites"]["requests"]["errors"] = 1
         with self.assertRaisesRegex(ValueError, "Client write total"):
             check_transport(self.row)
+
+    def test_mtu_boundaries_local_handoffs_and_shared_path_reports(self):
+        self.row["profile"].update(mtu=1500, scenario="step-1500k-hold")
+        self.row["host"]["quicSummary"] = {}
+        self.row["network"]["directions"] = [
+            dict(direction=i, maxUDPPayloadBytes=1472, above1472=0,
+                 buckets=[dict(startMs=t, packets=1, maxUDPPayloadBytes=1472) for t in (8250, 8500, 9250, 9500)])
+            for i in range(2)]
+        self.row["sender"].update(
+            rateSamples=[dict(elapsedMs=t, bytes=t * 5, localPending=1, datagrams=5, sendErrors=0)
+                         for t in (8501, 9502)],
+            quic=[dict(flow=f, fromMs=8501, toMs=9502, sentPackets=2, smoothedRTTMs=0)
+                  for f in ("media", "control")])
+        check_mtu(self.row)
+        result = mtu_summary(self.row)
+        self.assertIsNone(result["hostPTOs"])
+        self.assertIsNone(result["peakSmoothedRTTMs"])
+        self.assertEqual(result["hostPacketsAfterHold"], 2)
+        self.assertEqual(result["quicPacketsAfterHold"], 2)
+        self.assertEqual(result["hostHandoffBytesAfterHold"], 5005)
+        self.row["sender"]["quic"][0]["fromMs"] += 1
+        self.assertIsNone(mtu_summary(self.row)["quicPacketsAfterHold"])
+        for lane in self.row["network"]["directions"]:
+            lane["above1472"] = 1
+            with self.assertRaisesRegex(ValueError, "UDP payload"):
+                check_mtu(self.row)
+            lane["above1472"] = 0
+            lane["buckets"][0]["maxUDPPayloadBytes"] = 1473
+            with self.assertRaisesRegex(ValueError, "UDP payload"):
+                check_mtu(self.row)
+            lane["buckets"][0]["maxUDPPayloadBytes"] = 1472
+        self.row["sender"]["quic"].pop()
+        with self.assertRaisesRegex(ValueError, "Missing QUIC"):
+            check_mtu(self.row)
 
     def test_compact_audio_rate_only_covers_compact_packets(self):
         self.trace.update(compactPackets=0, compactBytes=0)

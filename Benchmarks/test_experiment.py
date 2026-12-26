@@ -34,6 +34,22 @@ def trial(profile):
 
 
 class ExperimentTests(unittest.TestCase):
+    def test_mtu_matches_combined_order_seed_and_parameters(self):
+        previous = list(experiment.plan(experiment.COMBINED))
+        current = list(experiment.plan(experiment.REALISTIC))
+        self.assertEqual(len(current), 40)
+        self.assertEqual(current, [dict(p, mtu=1500) for p in previous])
+
+    def test_only_unique_quic_summary_has_counters(self):
+        text = ("quic_conn_log_summary\nConnection attempts: 1, PTOs: 3\n"
+                "  STREAM_DATA_BLOCKED frames sent/received: 0/2\n"
+                "  DATA_BLOCKED frames sent/received: 1/3\n")
+        self.assertEqual(b.parse_quic_summary(text), dict(ptos=3, blockedSent=1, blockedReceived=3,
+                                                        streamBlockedSent=0, streamBlockedReceived=2))
+        self.assertEqual(b.parse_quic_summary(""), {})
+        self.assertEqual(b.parse_quic_summary(text + text), {})
+        self.assertEqual(b.parse_quic_summary("quic_conn_log_summary PTOs: 0"), dict(ptos=0))
+
     def test_wrong_policy_and_incomplete_traces_are_invalid(self):
         for profile in list(experiment.plan())[:8]:
             row = trial(profile)

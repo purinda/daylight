@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 import benchmark as b
-from recovery import as_csv, check_transport
+from recovery import as_csv, check_mtu, check_transport
 from report import fmt, median, rate_samples, validate
 
 
@@ -18,6 +18,7 @@ REPEATS = 5
 SCHEMA = "keyframe-experiment-v1"
 INDEPENDENT = "independent-recovery-v1"
 COMBINED = "combined-recovery-v1"
+REALISTIC = "ipv4-mtu-1500-v1"
 
 
 def policies(schema):
@@ -25,7 +26,7 @@ def policies(schema):
         return ARMS
     if schema == INDEPENDENT:
         return ("baseline", "audio", "keyframe", "A", "probe")
-    if schema == COMBINED:
+    if schema in (COMBINED, REALISTIC):
         return ("baseline", "A", "keyframe", "combined")
     raise ValueError("Unknown comparison")
 
@@ -45,7 +46,10 @@ def plan(schema=SCHEMA):
                 # Keep the original four-policy order for saved comparisons.
                 shift = offset if schema == SCHEMA else SCENARIOS.index(name)
                 arm = arms[(turn - i + 2 * shift) % len(arms)]
-                yield dict(pair[name], experiment=arm)
+                profile = dict(pair[name], experiment=arm)
+                if schema == REALISTIC:
+                    profile["mtu"] = 1500
+                yield profile
 
 
 def check_trace(row, schema=SCHEMA):
@@ -62,8 +66,10 @@ def check_trace(row, schema=SCHEMA):
             not any(e["kind"] == "feedback" for e in events) or
             not media.get("keyframeTrace") or "assemblyNeedsKeyframe" not in media):
         raise ValueError("Missing or incomplete endpoint trace")
-    if schema == COMBINED:
+    if schema in (COMBINED, REALISTIC):
         check_transport(row)
+        if schema == REALISTIC:
+            check_mtu(row)
         if row["profile"]["scenario"] == "step-1500k-hold" and row["network"]["heldPackets"] == 0:
             raise ValueError("No traffic experienced the scheduled hold")
 
@@ -90,6 +96,9 @@ def summary(data):
                       "Probe changes only the capacity recovery rule relative to A."),
         COMBINED: ("Combined enables delivery-based pacing (A), compact audio and smaller recovery frames. "
                    "Keyframe retry suppression and capacity probing are off in all four groups."),
+        REALISTIC: ("The four combined-experiment policies use a 1,500-byte IPv4 limit. "
+                    "Both peers advertise a maximum UDP payload of 1,472 bytes. "
+                    "QUIC transfer reports are separate views of one connection."),
     }[data["schema"]]
     lines = [
         "# Keyframe recovery experiment", "",
@@ -189,15 +198,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--simulator", choices=["iPhone 18 Pro", "iPhone 17"], default="iPhone 18 Pro")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--independent", action="store_true",
+    mode.add_argument("--independent", action="store_const", dest="schema", const=INDEPENDENT,
                       help="Compare audio, keyframe size and pacing recovery with matched controls")
-    mode.add_argument("--combined", action="store_true",
+    mode.add_argument("--combined", action="store_const", dest="schema", const=COMBINED,
                       help="Compare the three changes together against baseline, pacing and smaller frames")
+    mode.add_argument("--mtu-1500", action="store_const", dest="schema", const=REALISTIC,
+                      help="Repeat --combined with an IPv4 MTU of 1500 and QUIC diagnostics")
     mode.add_argument("--resume", type=Path, metavar="DIRECTORY", help="Continue an interrupted run")
     mode.add_argument("--report", type=Path, metavar="RESULTS.json", help="Summarise without starting a simulator")
     args = parser.parse_args()
     try:
-        schema = COMBINED if args.combined else INDEPENDENT if args.independent else SCHEMA
+        schema = args.schema or SCHEMA
         data = json.loads(args.report.read_text()) if args.report else run(args.simulator, args.resume, schema)
         check(data)
         b.log(summary(data))

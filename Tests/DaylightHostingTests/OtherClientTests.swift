@@ -62,6 +62,8 @@ final class OtherClientTests: LoopbackTestCase {
         var rateSamples: [RateSample]?
         #if DAYLIGHT_HOST_METRICS
         var recovery: DirectRecoveryTrace?
+        var quic: [BenchmarkQUIC.Sample]?
+        var quicPID: Int?
         #endif
         #if DEBUG || DAYLIGHT_HOST_METRICS
         var surfaceMS: DirectHostMetrics.Distribution?
@@ -82,6 +84,9 @@ final class OtherClientTests: LoopbackTestCase {
 
     private struct RateSample: Encodable {
         let elapsedMs, targetKbps, pictures, heldBack, keyframeRequests, keyframes, forcedKeyframes: Int
+        #if DAYLIGHT_HOST_METRICS
+        var datagrams = 0, bytes = 0, sendErrors = 0, localPending = 0
+        #endif
     }
 
     private struct RateTrace {
@@ -102,6 +107,13 @@ final class OtherClientTests: LoopbackTestCase {
                                       pictures: sender.pictures, heldBack: sender.skippedTicks,
                                       keyframeRequests: sender.keyframeRequests, keyframes: sender.keyframes,
                                       forcedKeyframes: sender.forcedKeyframes))
+            #if DAYLIGHT_HOST_METRICS
+            let i = samples.count - 1
+            samples[i].datagrams = sender.datagrams
+            samples[i].bytes = sender.bytes
+            samples[i].sendErrors = sender.sendErrors
+            samples[i].localPending = sender.localPending
+            #endif
         }
     }
 
@@ -125,11 +137,21 @@ final class OtherClientTests: LoopbackTestCase {
         sent.bitrateKbps = 5_000
         trace.sample(at: start, sent)
         sent.bitrateKbps = 1_000
+        #if DAYLIGHT_HOST_METRICS
+        sent.datagrams = 5
+        sent.bytes = 400
+        sent.localPending = 2
+        #endif
         for ms in [249, 256, 500, 1_008, 1_009] {
             trace.sample(at: start + .milliseconds(ms), sent)
         }
         XCTAssertEqual(trace.samples.map(\.elapsedMs), [0, 256, 500, 1_008])
         XCTAssertEqual(trace.samples.map(\.targetKbps), [5_000, 1_000, 1_000, 1_000])
+        #if DAYLIGHT_HOST_METRICS
+        XCTAssertEqual(trace.samples.map(\.localPending), [0, 2, 2, 2])
+        XCTAssertEqual(trace.samples.last?.datagrams, 5)
+        XCTAssertEqual(trace.samples.last?.bytes, 400)
+        #endif
     }
 
     /// Exercise the Mac's automatic clipboard observer and download handling
@@ -327,6 +349,9 @@ final class OtherClientTests: LoopbackTestCase {
         var servedInternetLink = false
         var started: BenchmarkUsage?
         var rateTrace: RateTrace?
+        #if DAYLIGHT_HOST_METRICS
+        var quic: BenchmarkQUIC?
+        #endif
         var nextReport = ContinuousClock.now
         let measuring = directory.appending(component: "measuring")
         func report(final: Bool) throws {
@@ -341,6 +366,10 @@ final class OtherClientTests: LoopbackTestCase {
                 state.rateSamples = rateTrace?.samples
                 #if DAYLIGHT_HOST_METRICS
                 state.recovery = media.sender?.recoveryTrace()
+                if let quic {
+                    state.quic = quic.measurements()
+                    state.quicPID = Int(ProcessInfo.processInfo.processIdentifier)
+                }
                 #endif
             }
             if final, let started {
@@ -370,6 +399,11 @@ final class OtherClientTests: LoopbackTestCase {
                     try $0.write(to: directory.appending(component: "acceptance"), options: .atomic)
                 }
                 try run.serveDirect(link, caller.peer)
+                #if DAYLIGHT_HOST_METRICS
+                if traceRate, environment["DAYLIGHT_BENCHMARK_MTU"] == "1500" {
+                    quic = BenchmarkQUIC(link.transport)
+                }
+                #endif
                 servedInternetLink = true
             }
             try await sharing?.advance(run)
@@ -390,6 +424,9 @@ final class OtherClientTests: LoopbackTestCase {
                 try Data().write(to: directory.appending(component: "armed"), options: .withoutOverwriting)
             }
             rateTrace?.sample(at: .now, media.sender?.statistics)
+            #if DAYLIGHT_HOST_METRICS
+            if let elapsed = rateTrace?.samples.last?.elapsedMs { quic?.sample(elapsedMs: elapsed) }
+            #endif
             if !benchmarking || ContinuousClock.now >= nextReport {
                 try report(final: false)
                 nextReport = .now + .milliseconds(500)

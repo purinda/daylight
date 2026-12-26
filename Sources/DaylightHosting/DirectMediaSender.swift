@@ -26,6 +26,10 @@ final class DirectMediaSender: @unchecked Sendable {
         var datagrams = 0
         var bytes = 0
         var sendErrors = 0
+        #if DAYLIGHT_HOST_METRICS
+        /// Local sends awaiting contentProcessed. This is not QUIC bytes in flight.
+        var localPending = 0
+        #endif
         var peakQueuedDatagrams = 0
         /// The encoder's and pacer's current video target.
         var bitrateKbps = 0
@@ -688,6 +692,9 @@ final class DirectMediaSender: @unchecked Sendable {
                 counters.withLock {
                     $0.datagrams += 1
                     $0.bytes += size
+                    #if DAYLIGHT_HOST_METRICS
+                    if trace != nil { $0.localPending = pacer.inFlight }
+                    #endif
                 }
                 link.sendDatagram(datagram) { [weak self] error in
                     self?.queue.async { self?.completed(error) }
@@ -756,6 +763,9 @@ final class DirectMediaSender: @unchecked Sendable {
         }
         #endif
         pacer.completed(failed: error != nil)
+        #if DAYLIGHT_HOST_METRICS
+        if trace != nil { counters.withLock { $0.localPending = pacer.inFlight } }
+        #endif
         if let error {
             counters.withLock { $0.sendErrors += 1 }
             consecutiveSendErrors += 1
