@@ -24,6 +24,7 @@ The tool never selects a physical device or creates a simulator.
 ```sh
 # From the Mac repository
 ./Scripts/benchmark.sh --scenario all
+./Scripts/benchmark.sh --scenario delay-control
 ./Scripts/benchmark.sh --scenario congested-5g --compare baseline
 ./Scripts/benchmark.sh --scenario unstable-mobile --repeats 1 --duration 20
 ./Scripts/benchmark.sh --scenario healthy-5g --repeats 1 --duration 150 \
@@ -91,6 +92,13 @@ Jitter is the maximum one-way variation in ms. Loss applies to packets.
 | congested-5g | 150 | 16 | 18 | 0.1% | 1.5 Mbps at 3–7 s. Loss rises to 2% at 3.5–4 and 8–8.4 s |
 | unstable-mobile | 175 | 35 | 12 | 0.3% | Blackouts at 4–5.4 and 9.5–10 s |
 | long-distance | 300 | 10 | 18 | 0.1% | Steady |
+
+The separate `delay-control` experiment alternates clean 20 ms and 150 ms
+links at 18 Mbps per direction. It uses identical content, duration and
+settings with zero injected loss, jitter or outages. Check the router's
+`queueDrops` and the receiver's missing media before drawing conclusions.
+These two profiles stay out of `all` and the original baseline. To repeat
+the experiment, compare against the previous delay-control results file.
 
 The two test routers shape encrypted UDP traffic in both directions. During
 setup they add base propagation delay only. After warmup, each direction

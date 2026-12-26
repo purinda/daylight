@@ -20,6 +20,12 @@ HOST_BUILD = MAC / ".build/daylight-host-swift"
 BUNDLE = HOST_BUILD / "release/DaylightHostingTests.xctest"
 OUTPUT = MAC / ".build/benchmarks"
 PROFILES = json.loads((HERE / "profiles.json").read_text())
+# Hold capacity fixed and remove injected impairments except propagation.
+# This experiment stays separate from the six profiles in the reference.
+DELAY_CONTROL = {
+    f"clean-{rtt}ms": dict(rttMs=rtt, jitterMs=0, capacityKbps=18_000, lossPpm=0, events=[])
+    for rtt in (20, 150)
+}
 ENV = {k: v for k, v in os.environ.items()
        if not k.startswith(("DAYLIGHT_", "TEST_RUNNER_DAYLIGHT_"))}
 
@@ -162,14 +168,21 @@ def measure(profile, device):
         return row
 
 
-def plan(names, repeats, duration):
+def plan(scenario, repeats, duration):
+    if scenario == "delay-control":
+        profiles = DELAY_CONTROL
+    elif scenario == "all":
+        profiles = PROFILES
+    else:
+        profiles = {scenario: PROFILES[scenario]}
+    names = list(profiles)
     # Rotate the order to avoid testing a particular profile only on a cold host.
     # The link indexes its pseudorandom draws by seed + packet number
     # and by ~seed + time slot. Disjoint blocks avoid shifted repeats.
     for i in range(repeats):
         offset = i % len(names)
         for name in names[offset:] + names[:offset]:
-            yield dict(PROFILES[name], seed=1001 + (i << 40), scenario=name, durationMs=duration * 1000)
+            yield dict(profiles[name], seed=1001 + (i << 40), scenario=name, durationMs=duration * 1000)
 
 
 def execute(args):
@@ -177,8 +190,7 @@ def execute(args):
     OUTPUT.mkdir(parents=True, exist_ok=True)
     build(device)
     meta = metadata(args.simulator, runtime)
-    names = list(PROFILES) if args.scenario == "all" else [args.scenario]
-    schedule = list(plan(names, args.repeats, args.duration))
+    schedule = list(plan(args.scenario, args.repeats, args.duration))
     folder = OUTPUT / datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     folder.mkdir()
     log(f"Results: {folder}")
@@ -204,7 +216,8 @@ def execute(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scenario", choices=["all", *PROFILES], default="all")
+    parser.add_argument("--scenario", choices=["all", *PROFILES, "delay-control"], default="all",
+                        help="all runs the six reference profiles. delay-control isolates RTT on a clean link")
     parser.add_argument("--repeats", type=int, default=5, choices=range(1, 21))
     parser.add_argument("--duration", type=int, default=15, metavar="SECONDS", help="12–180 seconds, default 15")
     parser.add_argument("--simulator", choices=["iPhone 18 Pro", "iPhone 17"], default="iPhone 18 Pro")

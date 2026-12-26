@@ -6,7 +6,7 @@ from report import validate, markdown, compare
 
 
 def fixture():
-    profile = next(plan(["healthy-5g"], 1, 15))
+    profile = next(plan("healthy-5g", 1, 15))
     row = dict(profile=profile, client=dict(profile, submitted=600, cursorSamples=800,
                 submissionFps=40, stalls250=1, longestGapMs=333, intervalP95Ms=25, stalledMs=233),
                host=dict(path="internet", width=1920, height=1080, codec="HEVC", fps=60,
@@ -27,7 +27,7 @@ class RunnerTests(unittest.TestCase):
             self.assertLess(host, 300)  # Mac recorder limit
 
     def test_profiles_use_identical_seeds_each_round(self):
-        rows = list(plan(list(PROFILES), 5, 15))
+        rows = list(plan("all", 5, 15))
         self.assertEqual(len(rows), 30)
         for name in PROFILES:
             self.assertEqual([r["seed"] for r in rows if r["scenario"] == name], [1001 + (i << 40) for i in range(5)])
@@ -35,9 +35,19 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue(all(e["endMs"] < 12000 for r in rows for e in r["events"]))
 
     def test_repeated_trials_do_not_share_counter_ranges(self):
-        seeds = [r["seed"] for r in plan(["typical-wifi"], 20, 35)]
+        seeds = [r["seed"] for r in plan("typical-wifi", 20, 35)]
         self.assertLess(max(seeds), 2 ** 53)
         self.assertTrue(all(b - a > 1_000_000_000 for a, b in zip(seeds, seeds[1:])))
+
+    def test_delay_control_alternates_links_and_only_changes_rtt(self):
+        rows = list(plan("delay-control", 5, 15))
+        self.assertEqual(len(rows), 10)
+        for i in range(5):
+            a, b = rows[i * 2:i * 2 + 2]
+            self.assertEqual([a["rttMs"], b["rttMs"]], [150, 20] if i % 2 else [20, 150])
+            self.assertEqual(dict(a, scenario=b["scenario"], rttMs=b["rttMs"]), b)
+            self.assertEqual((a["capacityKbps"], a["lossPpm"], a["jitterMs"], a["events"]), (18000, 0, 0, []))
+        self.assertTrue(set(r["scenario"] for r in rows).isdisjoint(PROFILES))
 
     def test_mismatched_import_is_not_compared(self):
         data = fixture()
