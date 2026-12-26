@@ -220,18 +220,25 @@ def compare(reference, candidate):
         if candidate["workload"] == REFERENCE:
             stats = [(align(a), align(b)) for a, b in pairs]
             if any(s["unreadable"] for pair in stats for s in pair):
-                movement.append(f"| {name} | incomplete marker coverage | — | — | — | — |")
+                movement.append(f"| {name} | incomplete marker coverage | {client('stalledMs')} | — | — | — | — | — |")
             else:
+                # A long freeze at either boundary can shorten the common
+                # span. Compare rates and expose the lost time alongside them.
                 movement.append(f"| {name} | " + " | ".join([
-                    change(lambda r: r["sourceSkipped"], stats),
-                    change(lambda r: r["missingMax"], stats),
-                    change(lambda r: r["repeated"], stats),
+                    change(lambda r: r["slots"], stats),
+                    client("stalledMs"),
+                    change(lambda r: 100 * r["sourceSkipped"] / r["slots"], stats),
+                    change(lambda r: 100 * r["missingMax"] / (r["uniqueReceived"] + r["missingMax"]), stats),
+                    change(lambda r: 100 * r["repeated"] / (r["uniqueReceived"] + r["repeated"]), stats),
                     change(lambda r: r["client"]["reference"]["lumaPsnrDb"]),
                     change(lambda r: r["client"]["reference"]["chromaPsnrDb"])]) + " |")
     if costs:
         lines += ["", "| Profile | p95 queue ms | p95 host frame ms | Overflows | Discarded | Host CPU points | Client CPU points |",
                   "|---|---:|---:|---:|---:|---:|---:|", *costs]
     if movement:
-        lines += ["", "| Profile | Source skipped | Unmatched IDs | Repeats | Y dB | UV dB |",
-                  "|---|---:|---:|---:|---:|---:|", *movement]
+        lines += ["", "| Profile | Matched slots | Stalled ms | Source skipped pp | Unmatched pp | Repeats pp | Y dB | UV dB |",
+                  "|---|---:|---:|---:|---:|---:|---:|---:|", *movement, "",
+                  "Rate changes are in percentage points (pp) of matched time slots, generated pictures "
+                  "and renderer submissions respectively. A freeze at either end can shorten the matched "
+                  "span. Check full-window stalled time before interpreting any change in rates."]
     return "\n".join(lines) + "\n"

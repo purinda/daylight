@@ -77,3 +77,16 @@ class ReferenceTests(unittest.TestCase):
         other["trials"][0]["client"]["reference"]["chromaPsnrDb"] = 38
         self.assertIn("-7.000 [-7.000, -7.000]", compare(data, other))
         self.assertNotIn("Clock and moving detail", markdown(fixture()))
+
+    def test_shorter_trace_cannot_win_just_by_exposing_fewer_frames(self):
+        before, after = sample(), sample()
+        # A freeze at the end leaves four generated pictures in the common
+        # span. One is missing, the same fraction as two of eight before.
+        before["trials"][0]["client"]["stalledMs"] = 0
+        client = after["trials"][0]["client"]
+        client.update(submitted=3, stalledMs=5000)
+        client["reference"].update(ids=[1, 2, 4], ticks=[2, 3, 5])
+        comparison = compare(before, after)
+        self.assertIn("Matched slots | Stalled ms | Source skipped pp | Unmatched pp", comparison)
+        self.assertIn("-4.000 [-4.000, -4.000] | +5000.000 [+5000.000, +5000.000] | "
+                      "+12.500 [+12.500, +12.500] | +0.000 [+0.000, +0.000]", comparison)
