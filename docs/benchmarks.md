@@ -347,6 +347,29 @@ whole session. Those counts can include warmup, while `requests` covers the
 armed sender trace only. A processed write is a local completion. Use
 `requestsRead` to check what reached the host's control stream.
 
+For the [same schedule with a 1,500-byte IPv4 MTU](../Benchmarks/mtu-recovery.md),
+run `python3 -Bu Benchmarks/experiment.py --mtu-1500`. Both benchmark
+peers advertise a maximum UDP payload of 1,472 bytes on IPv4 loopback.
+The router measures arrivals before applying queue drops. Any oversized
+packet invalidates that trial. No system interface setting changes.
+
+In these trials, `sender.rateSamples` reports cumulative media bytes and
+datagrams handed to the stack. `localPending` counts callbacks still due
+at each poll. In `sender.quic`, use one flow for transport counters because
+the two views share a connection. Application bytes are specific to each
+flow. Compare media `sentPackets` with arrivals in `network.directions[1]`.
+Compare control `applicationReceivedBytes` with the host's reads. Check
+`fromMs` and `toMs` since asynchronous samples can slip across bucket
+boundaries. Each trial ends without waiting for outstanding reports.
+
+The three CSV columns ending in `AfterHold` cover the first second after
+the pause. Router bins cover 8,500 to 9,500 ms, exclusive of the end.
+The two host measurements require polls within 50 ms after both boundaries.
+Only contiguous QUIC reports qualify. Blank means unavailable or inapplicable.
+The runner also checks the finished test host's QUIC summary in the macOS
+log. Only numeric fields go into `host.quicSummary`. A blank `hostPTOs`
+means the probe-timeout total was unavailable.
+
 The runner verifies the selected policy flags in each sender trace. It writes
 `summary.md`, `results.json` and `recovery.csv` under the printed directory.
 The CSV includes valid trials with early endings and omits invalid attempts.
