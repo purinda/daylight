@@ -1,3 +1,4 @@
+import DaylightDiscovery
 import SwiftUI
 import XCTest
 @testable import DaylightHosting
@@ -40,6 +41,60 @@ extension XCTestCase {
 }
 
 extension LoopbackStreamTests {
+    func testNativeStartingDisplayChoicesNeedNoScreenAccess() async throws {
+        let fixture = try HostPanelFixture()
+        fixture.screenAccess = false
+        fixture.displays = HostDisplayChoice.distinctLabels([.init(id: 41, title: "BenQ MA270U"),
+                                                            .init(id: 42, title: "BenQ MA270U")])
+        let standIn = InternetStandIn()
+        let model = await fixture.makeModel(internet: standIn.source)
+        defer { model.stop() }
+        try model.configureDirectory(AccountDiscovery(baseURL: XCTUnwrap(URL(string: "http://127.0.0.1:47996")),
+                                                      token: String(repeating: "0", count: 64)), stun: .loopback())
+        model.peer = ""
+        model.advertise = true
+        XCTAssertFalse(model.canPreviewDisplays)
+        XCTAssertEqual(model.displayID, 41)
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let wallpaper = try XCTUnwrap(NSImage(contentsOf: root.appending(path: "docs/mockups/alpine-dawn.png")))
+        let first = try XCTUnwrap(wallpaper.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let second = try XCTUnwrap(ImageRenderer(content: ZStack {
+            LinearGradient(colors: [.indigo, .teal], startPoint: .topLeading, endPoint: .bottomTrailing)
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Studio · Terminal").frame(maxWidth: .infinity)
+                Text("~/Studio    swift test\n\nBuilding for debugging…\nBuild complete!  1.4s")
+                Text("✓ 42 tests passed").foregroundStyle(.green)
+                Text("~/Studio    ▎")
+            }
+            .font(.system(size: 14, design: .monospaced))
+            .foregroundStyle(.white).padding(16)
+            .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 10)).padding(36)
+        }.frame(width: 512, height: 288)).cgImage)
+        @MainActor func panel(_ name: String, images: [CGDirectDisplayID: CGImage] = [:],
+                             width: CGFloat = 699, height: CGFloat = 650) throws {
+            let view = HostPanel(model: model, wallpaper: wallpaper, thumbnails: images)
+                .frame(width: width, height: height)
+                .background(Color(nsColor: .textBackgroundColor))
+            try renderHostView(view, named: name, width: width, maxHeight: height)
+        }
+        try panel("host-numbered")
+        model.displayID = 42
+        XCTAssertEqual(model.display?.title, "BenQ MA270U (2)")
+        try panel("host-start-display", images: [41: first, 42: second])
+        try panel("host-compact", images: [41: first, 42: second], width: 540, height: 550)
+        fixture.displays = [.init(id: 41, title: "BenQ MA270U")]
+        model.refreshDisplays()
+        XCTAssertEqual(model.displayID, 41)
+        try panel("host-one-display", images: [41: first])
+        fixture.displays = []
+        model.refreshDisplays()
+        XCTAssertNil(model.displayID)
+        XCTAssertFalse(model.canStart)
+        try panel("host-no-display")
+        XCTAssertEqual(fixture.screenRequests, 0)
+    }
+
     func testNativeHostViewsWithRealPairingAndSession() async throws {
         _ = NSApplication.shared
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()

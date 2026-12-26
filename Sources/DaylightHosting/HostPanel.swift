@@ -4,12 +4,18 @@ import SwiftUI
 package struct HostPanel: View {
     @ObservedObject private var model: HostPanelModel
     private let wallpaper: NSImage
+    @State private var thumbnails: [CGDirectDisplayID: CGImage]
     @State private var stopping = false
     @State private var ending: UUID?
 
     package init(model: HostPanelModel, wallpaper: NSImage) {
+        self.init(model: model, wallpaper: wallpaper, thumbnails: [:])
+    }
+
+    init(model: HostPanelModel, wallpaper: NSImage, thumbnails: [CGDirectDisplayID: CGImage]) {
         self.model = model
         self.wallpaper = wallpaper
+        _thumbnails = State(initialValue: thumbnails)
     }
 
     package var body: some View {
@@ -35,9 +41,10 @@ package struct HostPanel: View {
     private func content(compact: Bool) -> some View {
         VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: compact ? 10 : 16) {
+                VStack(alignment: .leading, spacing: compact ? 10 : (model.hosting ? 16 : 12)) {
                     heading
-                    HostSummary(model: model, wallpaper: wallpaper, compact: compact).padding(.top, compact ? 0 : 5)
+                    HostSummary(model: model, wallpaper: wallpaper, compact: compact)
+                        .padding(.top, !compact && model.hosting ? 5 : 0)
                     if model.connected {
                         VStack(alignment: .leading, spacing: 0) {
                             field(model.deviceName, "laptopcomputer") { address }
@@ -47,12 +54,12 @@ package struct HostPanel: View {
                     } else if model.hosting {
                         waiting
                     } else {
-                        configuration.disabled(model.starting)
+                        configuration(compact: compact).disabled(model.starting)
                     }
                 }
                 .padding(.horizontal, 32)
-                .padding(.top, compact ? 22 : 32)
-                .padding(.bottom, compact ? 10 : 24)
+                .padding(.top, compact ? 22 : (model.hosting ? 32 : 24))
+                .padding(.bottom, compact || !model.hosting ? 10 : 24)
             }
             .scrollBounceBehavior(.basedOnSize)
             VStack(spacing: 16) {
@@ -104,7 +111,8 @@ package struct HostPanel: View {
         }
     }
 
-    private func field(_ title: String, _ icon: String, @ViewBuilder value: () -> some View) -> some View {
+    private func field(_ title: String, _ icon: String, height: CGFloat = 49,
+                       @ViewBuilder value: () -> some View) -> some View {
         HStack(spacing: 10) {
             Image(systemName: icon).foregroundStyle(Color.hostDetail).frame(width: 19).accessibilityHidden(true)
             Text(verbatim: title)
@@ -112,23 +120,26 @@ package struct HostPanel: View {
             value().foregroundStyle(Color.hostDetail)
         }
         .font(.system(size: 14))
-        .frame(minHeight: model.connected ? 52 : 49)
+        .frame(minHeight: model.connected ? 52 : height)
     }
 
-    private var configuration: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            field("Display", "display") {
-                if model.displays.isEmpty {
-                    Text("No displays")
-                } else {
-                    Picker("Display", selection: $model.displayID) {
-                        ForEach(model.displays) { Text(verbatim: $0.title).tag(Optional($0.id)) }
-                    }
-                    .labelsHidden().frame(maxWidth: 240, alignment: .trailing)
+    private func configuration(compact: Bool) -> some View {
+        let height: CGFloat = compact ? 37 : 43
+        let ids = model.canPreviewDisplays ? model.displays.map(\.id) : []
+        return VStack(alignment: .leading, spacing: 0) {
+            HostDisplayPicker(displays: model.displays, selection: $model.displayID,
+                              thumbnails: thumbnails, compact: compact)
+                .padding(.bottom, compact ? 8 : 12)
+                .onChange(of: ids) { _, _ in thumbnails.removeAll() }
+                .task(id: ids) {
+                    guard !ids.isEmpty, !model.starting else { return }
+                    let images = await HostDisplayThumbnails.capture(ids)
+                    guard !Task.isCancelled else { return }
+                    thumbnails = images
                 }
-            }
+                .onDisappear { thumbnails.removeAll() }
             Divider()
-            field("Network", "globe") {
+            field("Network", "globe", height: height) {
                 if model.discovering {
                     ProgressView().controlSize(.small).accessibilityLabel("Looking for networks")
                 } else if model.networks.isEmpty {
@@ -142,7 +153,7 @@ package struct HostPanel: View {
             }
             Divider()
             let allowed = "\(model.allowedAddressTitle) (optional)"
-            field(allowed, "laptopcomputer") {
+            field(allowed, "laptopcomputer", height: height) {
                 TextField(allowed, text: $model.peer, prompt: Text("Any IP address"))
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
@@ -152,7 +163,7 @@ package struct HostPanel: View {
                     .disabled(model.network == nil)
             }
             Divider()
-            field("Show on Local Network", "wifi") {
+            field("Show on Local Network", "wifi", height: height) {
                 Toggle("Show on Local Network", isOn: $model.advertise).labelsHidden().toggleStyle(.switch)
             }
             Text(model.advertise
@@ -299,9 +310,9 @@ private struct HostSummary: View {
     @ViewBuilder private var detail: some View {
         switch model.session?.phase {
         case .approved, .starting:
-            Text("Starting the stream on \(model.display?.title ?? "this Mac")…")
+            Text("Starting the stream on \(model.sharedDisplay?.title ?? "this Mac")…")
         case .streaming(let width, let height, let fps):
-            Text(verbatim: "\(model.display?.title ?? "") · \(width) × \(height) · \(fps) fps")
+            Text(verbatim: "\(model.sharedDisplay?.title ?? "") · \(width) × \(height) · \(fps) fps")
             Text("\(model.access.input ? "Keyboard and mouse enabled" : "View only") · \(model.access.audio ? "Audio on" : "Audio off")")
         case nil:
             if !model.hosting {
@@ -324,39 +335,59 @@ private struct HostSummary: View {
     }
 
     var body: some View {
-        HStack(spacing: compact ? 20 : 36) {
-            monitor.scaleEffect(compact ? 0.62 : 1)
-                .frame(width: compact ? 137 : 220, height: compact ? 96 : 155)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Circle().fill(model.connected ? Color.accentColor : model.hosting ? .green : .gray)
-                        .frame(width: 10, height: 10).accessibilityHidden(true)
-                    Text(verbatim: title).font(.system(size: compact ? 19 : 22, weight: .bold))
+        summary
+            .background {
+                let dark = scheme == .dark
+                ZStack {
+                    LinearGradient(colors: dark ? [Color(red: 0.20, green: 0.27, blue: 0.31), Color(white: 0.19)] :
+                                    [Color(red: 0.86, green: 0.89, blue: 0.92), Color(red: 0.94, green: 0.95, blue: 0.97)],
+                                   startPoint: .bottomLeading, endPoint: .topTrailing)
+                    RadialGradient(colors: [dark ? Color(red: 0.32, green: 0.27, blue: 0.25) :
+                                                Color(red: 1, green: 0.93, blue: 0.86), .clear],
+                                   center: UnitPoint(x: 0.16, y: 0.05), startRadius: 15, endRadius: 305)
                 }
-                .padding(.bottom, 5)
-                detail.foregroundStyle(Color.hostDetail)
             }
-            .font(.system(size: 14))
-            .lineSpacing(2)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.horizontal, compact ? 20 : 38)
-        .padding(.vertical, compact ? 14 : 21)
-        .frame(maxWidth: .infinity, minHeight: compact ? 124 : 197)
-        .background {
-            let dark = scheme == .dark
-            ZStack {
-                LinearGradient(colors: dark ? [Color(red: 0.20, green: 0.27, blue: 0.31), Color(white: 0.19)] :
-                                [Color(red: 0.86, green: 0.89, blue: 0.92), Color(red: 0.94, green: 0.95, blue: 0.97)],
-                               startPoint: .bottomLeading, endPoint: .topTrailing)
-                RadialGradient(colors: [dark ? Color(red: 0.32, green: 0.27, blue: 0.25) :
-                                            Color(red: 1, green: 0.93, blue: 0.86), .clear],
-                               center: UnitPoint(x: 0.16, y: 0.05), startRadius: 15, endRadius: 305)
+            .clipShape(RoundedRectangle(cornerRadius: 13))
+            .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(.primary.opacity(0.1), lineWidth: 0.5))
+    }
+
+    @ViewBuilder private var summary: some View {
+        if model.hosting {
+            HStack(spacing: compact ? 20 : 36) {
+                monitor.scaleEffect(compact ? 0.62 : 1)
+                    .frame(width: compact ? 137 : 220, height: compact ? 96 : 155)
+                    .accessibilityHidden(true)
+                status(titleSize: compact ? 19 : 22)
+                    .font(.system(size: 14))
+                    .lineSpacing(2)
             }
+            .padding(.horizontal, compact ? 20 : 38)
+            .padding(.vertical, compact ? 14 : 21)
+            .frame(maxWidth: .infinity, minHeight: compact ? 124 : 197)
+        } else {
+            HStack(spacing: 14) {
+                Image(systemName: "airplayvideo")
+                    .font(.system(size: compact ? 26 : 34))
+                    .foregroundStyle(Color.hostDetail)
+                    .accessibilityHidden(true)
+                status(titleSize: 17).font(.system(size: 13))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 13))
-        .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(.primary.opacity(0.1), lineWidth: 0.5))
+    }
+
+    private func status(titleSize: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Circle().fill(model.connected ? Color.accentColor : model.hosting ? .green : .gray)
+                    .frame(width: 10, height: 10).accessibilityHidden(true)
+                Text(verbatim: title).font(.system(size: titleSize, weight: .bold))
+            }
+            .padding(.bottom, model.hosting ? 5 : 0)
+            detail.foregroundStyle(Color.hostDetail)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var monitor: some View {
