@@ -81,6 +81,20 @@ final class DirectHostSession: @unchecked Sendable {
     private var input: HostInputSink?
     private var pointer: HostPointerReporter?
     private var wantsCursor = false
+    private var followsPointer = false
+    private var requestedDisplays = false
+    private var advertisedDisplays: [HostDisplays.Entry] = []
+    private var currentDesktop: HostDesktop?
+    private var handoff: Handoff?
+    private var nextSelection = ContinuousClock.now
+    private struct Handoff {
+        let choice: DirectDisplayControl.Choice
+        let target: HostDisplays.Entry
+        let desktop: HostDesktop
+        let sample: HostCursorSource.Sample?
+        let controlling: Bool
+        var awaitingDecode = false
+    }
     private var processedInputs: UInt32 = 0
     // Chosen once on the session queue before starting capture. Only the
     // media queue reads it afterwards, when opening this desktop's source.
@@ -166,7 +180,7 @@ final class DirectHostSession: @unchecked Sendable {
             // inputs and motion suppressed before the first picture. This
             // counts processed messages, not events posted to WindowServer.
             processedInputs &+= 1
-            guard phase == .running, let sink = input else { return }
+            guard phase == .running, handoff == nil, let sink = input else { return }
             // A lost macOS permission or local takeover retires the device.
             guard sink.isAuthorized else { return retireInput() }
             sink.receive(payload)
@@ -182,9 +196,14 @@ final class DirectHostSession: @unchecked Sendable {
                 return
             }
             #endif
+            if let display = DirectDisplayControl(message) {
+                handleDisplay(display)
+                return
+            }
             if case .pointerPlaces(let wanted)? = DirectMediaControl(wire: message) {
                 // Zoom may stop following, but an independent cursor is
                 // required throughout playback once omitted from capture.
+                followsPointer = wanted
                 if !separateCursor.withLock({ $0 }) { pointer?.request(wanted) }
             } else if message != HostCursor.request { media?.receiveControl(message) }
         case .success(.end):
@@ -242,22 +261,11 @@ final class DirectHostSession: @unchecked Sendable {
         guard let granted = admission, let media else { return finish(.protocolError, notify: true) }
         phase = .starting
         let configuration = granted.reply.media
-        let send: HostPointerReporter.Send = { [channel] message, sent in
-            channel.send(.media(message)) { _ in sent() }
-        }
-        if wantsCursor, granted.reply.inputAllowed, granted.desktop.input != nil,
-           let sample = granted.desktop.cursor?.begin() {
-            separateCursor.withLock { $0 = true }
-            pointer = HostPointerReporter(queue: queue, record: { [weak self] in
-                let cursor = sample(configuration.width, configuration.height, self?.input)
-                return cursor.wire(acknowledging: self?.processedInputs ?? 0)
-            }, send: send)
-            pointer?.request(true)
-        } else if let place = granted.desktop.pointer {
-            pointer = HostPointerReporter(queue: queue, place: {
-                place(configuration.width, configuration.height)
-            }, send: send)
-        }
+        currentDesktop = granted.desktop
+        let sample = wantsCursor && granted.reply.inputAllowed && granted.desktop.input != nil
+            ? granted.desktop.cursor?.begin() : nil
+        separateCursor.withLock { $0 = sample != nil }
+        installPointer(for: granted.desktop, configuration: configuration, sample: sample)
         let id = granted.id
         // A first picture that never leaves would otherwise hold the desktop
         // and its link indefinitely, since keepalives continue.
@@ -304,6 +312,7 @@ final class DirectHostSession: @unchecked Sendable {
             }
         }
         pointer?.begin()
+        if requestedDisplays { advertiseDisplays() }
         streaming?(self, id, configuration)
     }
 
@@ -337,6 +346,9 @@ final class DirectHostSession: @unchecked Sendable {
         #endif
         media?.stop()
         media = nil
+        handoff = nil
+        currentDesktop = nil
+        if let screens = admission?.desktop.displays?.screens { _ = screens.activate(screens.first) }
         pointer?.stop()
         pointer = nil
         retireInput()
@@ -364,5 +376,105 @@ final class DirectHostSession: @unchecked Sendable {
     private func cancelTimers() {
         timers.forEach { $0.cancel() }
         timers.removeAll()
+    }
+}
+
+private extension DirectHostSession {
+    func installPointer(for desktop: HostDesktop, configuration: DirectMediaConfiguration,
+                        sample: HostCursorSource.Sample?) {
+        let send: HostPointerReporter.Send = { [channel] message, sent in
+            channel.send(.media(message)) { _ in sent() }
+        }
+        if let sample {
+            pointer = HostPointerReporter(queue: queue, record: { [weak self] in
+                let cursor = sample(configuration.width, configuration.height, self?.input)
+                return cursor.wire(acknowledging: self?.processedInputs ?? 0)
+            }, send: send)
+            pointer?.request(true)
+        } else if let place = desktop.pointer {
+            pointer = HostPointerReporter(queue: queue, place: {
+                place(configuration.width, configuration.height)
+            }, send: send)
+            pointer?.request(followsPointer)
+        } else { pointer = nil }
+    }
+
+    func advertiseDisplays() {
+        guard phase == .running, handoff == nil, let screens = admission?.desktop.displays?.screens else { return }
+        let entries = screens.entries
+        guard entries != advertisedDisplays,
+              let list = DirectDisplayControl.list(entries, active: screens.active.token) else { return }
+        advertisedDisplays = entries
+        channel.send(.media(list))
+    }
+
+    func handleDisplay(_ command: DirectDisplayControl) {
+        guard let selection = admission?.desktop.displays, let media = media as? DirectDisplayMedia else { return }
+        switch command {
+        case .list:
+            guard !requestedDisplays else { return }
+            requestedDisplays = true
+            advertiseDisplays()
+            schedule(after: .milliseconds(500), repeating: .milliseconds(500)) { [weak self] in
+                self?.advertiseDisplays()
+            }
+        case .select(let choice):
+            guard phase == .running, requestedDisplays, handoff == nil else { return }
+            let screens = selection.screens
+            guard ContinuousClock.now >= nextSelection,
+                  let target = advertisedDisplays.first(where: { $0.token == choice.token }),
+                  target != screens.active, screens.entries.contains(target) else {
+                channel.send(.media(choice.result(firstFrame: nil)))
+                return
+            }
+            nextSelection = .now + .milliseconds(200)
+            let desktop = selection.open(target.display.id)
+            let independent = separateCursor.withLock { $0 }
+            let sample = independent ? desktop.cursor?.begin() : nil
+            guard !independent || sample != nil else {
+                channel.send(.media(choice.result(firstFrame: nil)))
+                return
+            }
+            // Release held keys on the old screen before opening the next.
+            // An input grant retired earlier cannot be restored by a switch.
+            let controlling = input?.isAuthorized == true
+            retireInput()
+            pointer?.stop()
+            handoff = Handoff(choice: choice, target: target, desktop: desktop, sample: sample,
+                              controlling: controlling)
+            let open = independent ? desktop.cursor?.open ?? desktop.open : desktop.open
+            media.switchDisplay(to: open) { [weak self] frame in
+                self?.queue.async { self?.didSwitch(choice, firstFrame: frame) }
+            }
+        case .displayed(let choice):
+            guard let change = handoff, change.choice == choice, change.awaitingDecode else { return }
+            resumeInteraction(change)
+        }
+    }
+
+    func didSwitch(_ choice: DirectDisplayControl.Choice, firstFrame: UInt32?) {
+        guard phase == .running, let change = handoff, change.choice == choice,
+              let granted = admission, let screens = granted.desktop.displays?.screens else { return }
+        if firstFrame != nil {
+            guard screens.activate(change.target) else { return finish(.mediaFailed, notify: true) }
+            currentDesktop = change.desktop
+            installPointer(for: change.desktop, configuration: granted.reply.media, sample: change.sample)
+            handoff?.awaitingDecode = true
+            // Never send input blindly if the new picture couldn't be decoded.
+            queue.asyncAfter(deadline: .now() + .seconds(6)) { [weak self] in
+                guard let self, self.handoff?.choice == choice else { return }
+                self.finish(.timedOut, notify: true)
+            }
+        }
+        channel.send(.media(choice.result(firstFrame: firstFrame)))
+        if firstFrame == nil { resumeInteraction(change) }
+    }
+
+    private func resumeInteraction(_ change: Handoff) {
+        guard let config = admission?.reply.media else { return }
+        handoff = nil
+        if change.controlling { input = currentDesktop?.input?(config.width, config.height) }
+        pointer?.begin()
+        advertiseDisplays()
     }
 }

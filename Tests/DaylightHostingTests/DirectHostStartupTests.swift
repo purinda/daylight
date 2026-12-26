@@ -33,7 +33,8 @@ final class DirectHostStartupTests: LoopbackTestCase {
 
     private func startSession(gate: DirectStartGate, timeouts: DirectHostSession.Timeouts,
                               cursor: HostCursorSource? = nil, inputAllowed: Bool = true,
-                              pointer: HostDesktop.Pointer? = nil, local: Bool = false) async throws -> Started {
+                              pointer: HostDesktop.Pointer? = nil, local: Bool = false,
+                              selection: HostDisplaySelection? = nil) async throws -> Started {
         let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter(),
                                               store: HostIdentityStore(storage: MemoryHostIdentityStorage())))
         let run = try await host.start(name: "Studio", on: .loopback, streaming: true, sharing: false,
@@ -46,10 +47,11 @@ final class DirectHostStartupTests: LoopbackTestCase {
         let media = FakeDirectMediaFactory(gate: gate)
         let input = RecordingInput()
         let opened = OSAllocatedUnfairLock(initialState: 0)
-        let desktop = HostDesktop(input: { _, _ in
+        var desktop = HostDesktop(input: { _, _ in
             opened.withLock { $0 += 1 }
             return input
         }, pointer: pointer, cursor: cursor, open: HostDesktop.synthetic.open)
+        desktop.displays = selection
         let configuration = try XCTUnwrap(DirectMediaConfiguration(
             width: 1280, height: 720, fps: 60, codec: .h264, startBitrateKbps: 10_000,
             maximumBitrateKbps: 10_000, audio: false))
@@ -90,6 +92,47 @@ final class DirectHostStartupTests: LoopbackTestCase {
         started.controller.channel.send(.input(keyA))
         started.controller.channel.send(.media(Data([marker])))
         try await until { media.calls.controls.contains(Data([marker])) }
+    }
+
+    func testHandoffWaitsForDecodedFrameAndNeverGrantsNewControl() async throws {
+        for allowed in [true, false] {
+            let first = HostDisplayChoice(id: 80, title: "A"), second = HostDisplayChoice(id: 90, title: "B")
+            let screens = HostDisplays(choices: [first, second], first: first)
+            let other = RecordingInput()
+            let selection = HostDisplaySelection(screens: screens) { id in
+                XCTAssertEqual(id, 90)
+                return HostDesktop(input: { _, _ in other }, open: HostDesktop.synthetic.open)
+            }
+            let gate = DirectStartGate()
+            let started = try await startSession(gate: gate, timeouts: .standard, inputAllowed: allowed,
+                                                 selection: selection)
+            defer { started.controller.close(); started.host.stop() }
+            gate.release()
+            let media = try await play(started)
+            try await until { started.streamed.withLock { $0 } == 1 }
+            let channel = started.controller.channel
+            channel.send(.media(Data([1,10])))
+            let list = try await started.controller.message()
+            XCTAssertEqual(list, .media(Data([1,11,1,2,1,1,65,2,1,66])))
+            channel.send(.media(Data([1,12,90,0,0,0,1])))
+            let denied = try await started.controller.message()
+            XCTAssertEqual(denied, .media(Data([1,13,90,0,0,0,1,0,0,0,0,0])))
+            channel.send(.media(Data([1,12,2,0,0,0,2])))
+            let reply = try await started.controller.message()
+            XCTAssertEqual(reply, .media(Data([1,13,2,0,0,0,2,1,0,0,0,40])))
+            XCTAssertEqual(started.input.releases, allowed ? 1 : 0)
+            channel.send(.media(Data([1,14,2,0,0,0,1]))) // stale
+            try await sendInputAndSettle(started, media, marker: 21)
+            XCTAssertEqual(other.count, 0)
+            channel.send(.media(Data([1,14,2,0,0,0,2])))
+            try await sendInputAndSettle(started, media, marker: 22)
+            XCTAssertEqual(other.count, allowed ? 1 : 0)
+            XCTAssertEqual(started.input.count, 0)
+            XCTAssertEqual(screens.active.display, second)
+            XCTAssertTrue(screens.retain([second]))
+            let revised = try await started.controller.message()
+            XCTAssertEqual(revised, .media(Data([1,11,2,1,2,1,66])))
+        }
     }
 
     func testLocalDirectLaunchUsesTheLocalEncoderPolicy() async throws {
@@ -349,5 +392,11 @@ private extension DirectHostSession.Timeouts {
         var timeouts = self
         timeouts.start = start
         return timeouts
+    }
+}
+
+extension FakeDirectMedia: DirectDisplayMedia {
+    func switchDisplay(to open: @escaping HostDesktop.Open, completion: @escaping @Sendable (UInt32?) -> Void) {
+        completion(40)
     }
 }
