@@ -24,7 +24,7 @@ struct DirectRecoveryTrace: Encodable {
         let first, last: Int
     }
 
-    private enum CodingKeys: CodingKey { case events, truncated, audioBytes, videoBytes }
+    private enum CodingKeys: CodingKey { case events, truncated, audioBytes, videoBytes, paceFromDelivery, waitForProgress }
     private let start: UInt64
     private var pending: [Pending] = []
     private(set) var events: [Event] = []
@@ -32,7 +32,13 @@ struct DirectRecoveryTrace: Encodable {
     private(set) var audioBytes = 0
     private(set) var videoBytes = 0
 
-    init(start: UInt64) { self.start = start }
+    let paceFromDelivery, waitForProgress: Bool
+
+    init(start: UInt64, paceFromDelivery: Bool = false, waitForProgress: Bool = false) {
+        self.start = start
+        self.paceFromDelivery = paceFromDelivery
+        self.waitForProgress = waitForProgress
+    }
 
     mutating func record(_ kind: Kind, at time: UInt64, picture: UInt32? = nil,
                          sequence: UInt32? = nil, bytes: Int? = nil, rates: Rates? = nil) {

@@ -65,6 +65,37 @@ final class DirectMediaLinkTests: XCTestCase {
         XCTAssertNil(DirectMediaControl(wire: Data(report.dropLast())))
     }
 
+    #if DAYLIGHT_HOST_METRICS
+    func testRecoveryRetryUsesSequenceProgressAcrossWrapAndIgnoresOldFrames() {
+        var policy = DirectKeyframePolicy()
+        policy.waitForProgress = true
+        policy.emitted(keyframe: 12)
+        policy.sent(keyframe: 12, at: 1, finalSequence: .max)
+        policy.reported(through: UInt32.max - 1)
+        XCTAssertEqual(policy.request(newestFrame: 11, now: 600_000_000), .ignore)
+        policy.reported(through: 0)
+        XCTAssertEqual(policy.request(newestFrame: 11, now: 600_000_001), .force)
+        policy.emitted(keyframe: 14)
+        policy.sent(keyframe: 14, at: 700_000_000, finalSequence: 9)
+        policy.sent(keyframe: 12, at: 800_000_000, finalSequence: 2)
+        policy.reported(through: 2)
+        XCTAssertEqual(policy.request(newestFrame: 14, now: 900_000_000), .ignore)
+        policy.reported(through: 9)
+        XCTAssertEqual(policy.request(newestFrame: 14, now: 900_000_001), .force)
+    }
+
+    func testProgressWaitExpiresAndDoesNotHideNewerLoss() {
+        var policy = DirectKeyframePolicy()
+        policy.waitForProgress = true
+        policy.emitted(keyframe: 10)
+        policy.sent(keyframe: 10, at: 1, finalSequence: 20)
+        var newer = policy
+        XCTAssertEqual(newer.request(newestFrame: 11, now: 2), .force)
+        XCTAssertEqual(policy.request(newestFrame: 10, now: DirectKeyframePolicy.progressLimit), .ignore)
+        XCTAssertEqual(policy.request(newestFrame: 10, now: DirectKeyframePolicy.progressLimit + 1), .force)
+    }
+    #endif
+
     func testKeyframePolicyAnswersEachLossOnceAndLimitsTheRate() {
         var policy = DirectKeyframePolicy()
         let ms: UInt64 = 1_000_000

@@ -25,6 +25,20 @@ struct DirectKeyframePolicy {
     /// a lost keyframe brings another.
     static let answerWindow: UInt64 = 500_000_000
 
+    #if DAYLIGHT_HOST_METRICS
+    // The benchmark lets progress (including interleaved audio) end the
+    // duplicate suppression window. It does not imply successful decoding.
+    var waitForProgress = false
+    static let progressLimit: UInt64 = 1_500_000_000
+    private var outstanding: UInt32?
+
+    mutating func reported(through highest: UInt32) {
+        if let outstanding, Int32(bitPattern: highest &- outstanding) >= 0 {
+            self.outstanding = nil
+        }
+    }
+    #endif
+
     /// The newest keyframe, and when its last datagram left.
     private var newestKeyframe: (frame: UInt32, sent: UInt64?)?
     private var forced: UInt64?
@@ -55,14 +69,20 @@ struct DirectKeyframePolicy {
 
     /// The packetizer released a keyframe with this frame number.
     mutating func emitted(keyframe frame: UInt32) {
+        #if DAYLIGHT_HOST_METRICS
+        outstanding = nil
+        #endif
         newestKeyframe = (frame, nil)
         awaiting = false
     }
 
     /// The last datagram of that keyframe left for the client.
-    mutating func sent(keyframe frame: UInt32, at now: UInt64) {
+    mutating func sent(keyframe frame: UInt32, at now: UInt64, finalSequence: UInt32? = nil) {
         guard newestKeyframe?.frame == frame else { return }
         newestKeyframe?.sent = now
+        #if DAYLIGHT_HOST_METRICS
+        if waitForProgress { outstanding = finalSequence }
+        #endif
     }
 
     private mutating func force(at now: UInt64) {
@@ -77,6 +97,11 @@ struct DirectKeyframePolicy {
         guard let newestKeyframe, let newestFrame,
               Int32(bitPattern: newestKeyframe.frame &- newestFrame) >= 0 else { return false }
         guard let sent = newestKeyframe.sent else { return true }
+        #if DAYLIGHT_HOST_METRICS
+        if waitForProgress {
+            return outstanding != nil && now &- sent < Self.progressLimit
+        }
+        #endif
         return now < sent + Self.answerWindow
     }
 

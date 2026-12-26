@@ -69,7 +69,13 @@ final class OtherClientTests: LoopbackTestCase {
     }
 
     private struct BenchmarkOptions: Decodable {
+        enum Arm: String, Decodable {
+            case baseline, A, B, AB
+            var paceFromDelivery: Bool { self == .A || self == .AB }
+            var waitForProgress: Bool { self == .B || self == .AB }
+        }
         let traceRate: Bool?
+        let experiment: Arm?
     }
 
     private struct RateSample: Encodable {
@@ -95,6 +101,15 @@ final class OtherClientTests: LoopbackTestCase {
                                       keyframeRequests: sender.keyframeRequests, keyframes: sender.keyframes,
                                       forcedKeyframes: sender.forcedKeyframes))
         }
+    }
+
+    func testBenchmarkArmSelectsOnlyRequestedPolicies() throws {
+        for (name, a, b) in [("baseline", false, false), ("A", true, false), ("B", false, true), ("AB", true, true)] {
+            let arm = try XCTUnwrap(BenchmarkOptions.Arm(rawValue: name))
+            XCTAssertEqual(arm.paceFromDelivery, a)
+            XCTAssertEqual(arm.waitForProgress, b)
+        }
+        XCTAssertNil(BenchmarkOptions.Arm(rawValue: "invalid"))
     }
 
     func testRateTraceKeepsDeadlinesAndSkipsMissedPolls() {
@@ -243,9 +258,9 @@ final class OtherClientTests: LoopbackTestCase {
         defer { sharing?.stop() }
         let profile = benchmarking ? try Data(contentsOf: directory.appending(component: "profile.json")) : nil
         let reference = try profile.flatMap { try BenchmarkReference.from(profile: $0) }
-        let traceRate = try profile.map {
-            try JSONDecoder().decode(BenchmarkOptions.self, from: $0).traceRate == true
-        } ?? false
+        let options = try profile.map { try JSONDecoder().decode(BenchmarkOptions.self, from: $0) }
+        let arm = options?.experiment ?? .baseline
+        let traceRate = options?.traceRate == true
         let input = try WrittenInput(benchmarking || field ? nil : directory.appendingPathComponent("input"))
         let media = DirectMediaTaps()
         let preparation = BenchmarkDesktop.Preparation()
@@ -357,7 +372,8 @@ final class OtherClientTests: LoopbackTestCase {
                 internet.startBenchmark()
                 if traceRate {
                     #if DAYLIGHT_HOST_METRICS
-                    media.sender?.startRecoveryTrace()
+                    media.sender?.startRecoveryTrace(paceFromDelivery: arm.paceFromDelivery,
+                                                     waitForProgress: arm.waitForProgress)
                     #endif
                     let armed = ContinuousClock.now
                     rateTrace = RateTrace(armed: armed)

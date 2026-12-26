@@ -126,8 +126,13 @@ final class DirectMediaSender: @unchecked Sendable {
     private var trace: DirectRecoveryTrace?
 
     // Only the synthetic loopback fixture arms this after warmup.
-    func startRecoveryTrace() {
-        queue.sync { trace = DirectRecoveryTrace(start: now) }
+    func startRecoveryTrace(paceFromDelivery: Bool, waitForProgress: Bool) {
+        queue.sync {
+            bitrate?.paceFromDelivery = paceFromDelivery
+            keyframes.waitForProgress = waitForProgress
+            trace = DirectRecoveryTrace(start: now, paceFromDelivery: bitrate?.paceFromDelivery == true,
+                                        waitForProgress: keyframes.waitForProgress)
+        }
     }
 
     func recoveryTrace() -> DirectRecoveryTrace? {
@@ -506,6 +511,11 @@ final class DirectMediaSender: @unchecked Sendable {
         guard phase == .running, var bitrate else { return }
         let sent = DirectSentTotals(throughHighest: log.released(through: report.highestSequence),
                                     encoded: encodedBytes, released: log.released)
+        #if DAYLIGHT_HOST_METRICS
+        if keyframes.waitForProgress, report.receivedDatagrams > 0, sent.throughHighest != nil {
+            keyframes.reported(through: report.highestSequence)
+        }
+        #endif
         let changed = bitrate.receive(report, sent: sent, at: now)
         self.bitrate = bitrate
         pictureLog.reported(highestSequence: report.highestSequence, receivedDatagrams: report.receivedDatagrams)
@@ -654,7 +664,7 @@ final class DirectMediaSender: @unchecked Sendable {
                     }
                     if let keyframe = keyframeEnd, videoReleased >= keyframe.end {
                         keyframeEnd = nil
-                        keyframes.sent(keyframe: keyframe.frame, at: time)
+                        keyframes.sent(keyframe: keyframe.frame, at: time, finalSequence: sequence &- 1)
                         #if DEBUG || DAYLIGHT_HOST_METRICS
                         metrics?.releasedKeyframe(at: now)
                         #endif
