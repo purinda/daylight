@@ -1,7 +1,7 @@
 import unittest
 from copy import deepcopy
 
-from benchmark import plan, PROFILES, extract_host
+from benchmark import plan, PROFILES, extract_host, trial_timeouts
 from report import validate, markdown, compare
 
 
@@ -18,6 +18,14 @@ def fixture():
 
 
 class RunnerTests(unittest.TestCase):
+    def test_soak_deadlines_cover_setup_and_final_log_collection(self):
+        self.assertEqual(trial_timeouts(15_000), (105, 120))
+        for seconds in (119, 150, 180):
+            client, host = trial_timeouts(seconds * 1000)
+            self.assertGreaterEqual(client, seconds + 60)
+            self.assertGreater(host, client)
+            self.assertLess(host, 300)  # Mac recorder limit
+
     def test_profiles_use_identical_seeds_each_round(self):
         rows = list(plan(list(PROFILES), 5, 15))
         self.assertEqual(len(rows), 30)

@@ -119,6 +119,13 @@ def read_session(device, attempt):
     raise RuntimeError("No receiver log matched this attempt")
 
 
+def trial_timeouts(duration_ms):
+    # Xcode startup, pairing, warmup and log collection are outside the
+    # sample window. Keep the host alive until after the client deadline.
+    client = max(105, (duration_ms + 999) // 1000 + 60)
+    return client, client + 15
+
+
 def measure(profile, device):
     # Only this trial's synthetic identity, PIN and coordination files live here.
     with tempfile.TemporaryDirectory(prefix="trial-", dir=OUTPUT) as scratch:
@@ -126,14 +133,15 @@ def measure(profile, device):
         (root / "profile.json").write_text(json.dumps(profile))
         common = {"DAYLIGHT_OTHER_CLIENT": scratch, "DAYLIGHT_OTHER_CLIENT_INTERNET": "1",
                   "DAYLIGHT_BENCHMARK": "1"}
-        host_env = dict(ENV, **common, DAYLIGHT_HOST_METRICS="1", DAYLIGHT_OTHER_CLIENT_SECONDS="120")
+        client_timeout, host_timeout = trial_timeouts(profile["durationMs"])
+        host_env = dict(ENV, **common, DAYLIGHT_HOST_METRICS="1", DAYLIGHT_OTHER_CLIENT_SECONDS=str(host_timeout))
         client_env = dict(ENV, **{"TEST_RUNNER_" + k: v for k, v in common.items()})
         cmd = ["xcrun", "xctest", "-XCTest", "DaylightHostingTests.OtherClientTests", str(BUNDLE)]
         with subprocess.Popen(cmd, cwd=MAC, env=host_env, text=True, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT) as host:
             try:
                 wait_ready(root, host)
-                run(xcode("test-without-building", device), cwd=IOS, env=client_env, timeout=105)
+                run(xcode("test-without-building", device), cwd=IOS, env=client_env, timeout=client_timeout)
             finally:
                 (root / "done").touch()
                 try:
@@ -198,13 +206,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scenario", choices=["all", *PROFILES], default="all")
     parser.add_argument("--repeats", type=int, default=5, choices=range(1, 21))
-    parser.add_argument("--duration", type=int, default=15, metavar="SECONDS", help="12–35 seconds, default 15")
+    parser.add_argument("--duration", type=int, default=15, metavar="SECONDS", help="12–180 seconds, default 15")
     parser.add_argument("--simulator", choices=["iPhone 18 Pro", "iPhone 17"], default="iPhone 18 Pro")
     parser.add_argument("--report", type=Path, metavar="RESULTS.json", help="Read existing results without streaming")
     parser.add_argument("--compare", metavar="baseline|RESULTS.json", help="Compare matched scenarios and seeds")
     args = parser.parse_args()
-    if not 12 <= args.duration <= 35:
-        parser.error("--duration must be 12 to 35 seconds")
+    if not 12 <= args.duration <= 180:
+        parser.error("--duration must be 12 to 180 seconds")
     try:
         reference = None
         if args.compare:
