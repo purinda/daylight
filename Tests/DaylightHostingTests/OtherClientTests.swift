@@ -70,8 +70,10 @@ final class OtherClientTests: LoopbackTestCase {
 
     private struct BenchmarkOptions: Decodable {
         enum Arm: String, Decodable {
-            case baseline, A, B, AB, audio, keyframe, probe
-            var paceFromDelivery: Bool { self == .A || self == .AB || self == .probe }
+            case baseline, A, B, AB, audio, keyframe, probe, combined
+            var paceFromDelivery: Bool { self == .A || self == .AB || self == .probe || self == .combined }
+            var compactAudio: Bool { self == .audio || self == .combined }
+            var smallKeyframes: Bool { self == .keyframe || self == .combined }
             var waitForProgress: Bool { self == .B || self == .AB }
         }
         let traceRate: Bool?
@@ -105,10 +107,13 @@ final class OtherClientTests: LoopbackTestCase {
 
     func testBenchmarkArmSelectsOnlyRequestedPolicies() throws {
         for (name, a, b) in [("baseline", false, false), ("A", true, false), ("B", false, true), ("AB", true, true),
-                             ("audio", false, false), ("keyframe", false, false), ("probe", true, false)] {
+                             ("audio", false, false), ("keyframe", false, false), ("probe", true, false),
+                             ("combined", true, false)] {
             let arm = try XCTUnwrap(BenchmarkOptions.Arm(rawValue: name))
             XCTAssertEqual(arm.paceFromDelivery, a)
             XCTAssertEqual(arm.waitForProgress, b)
+            XCTAssertEqual(arm.compactAudio, name == "audio" || name == "combined")
+            XCTAssertEqual(arm.smallKeyframes, name == "keyframe" || name == "combined")
         }
         XCTAssertNil(BenchmarkOptions.Arm(rawValue: "invalid"))
     }
@@ -375,7 +380,7 @@ final class OtherClientTests: LoopbackTestCase {
                     #if DAYLIGHT_HOST_METRICS
                     media.sender?.startRecoveryTrace(paceFromDelivery: arm.paceFromDelivery,
                                                      waitForProgress: arm.waitForProgress,
-                                                     compactAudio: arm == .audio, smallKeyframes: arm == .keyframe,
+                                                     compactAudio: arm.compactAudio, smallKeyframes: arm.smallKeyframes,
                                                      probeDeliveryCapacity: arm == .probe)
                     #endif
                     let armed = ContinuousClock.now

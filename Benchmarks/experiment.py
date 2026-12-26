@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 import benchmark as b
-from recovery import as_csv
+from recovery import as_csv, check_transport
 from report import fmt, median, rate_samples, validate
 
 
@@ -16,9 +16,8 @@ ARMS = ("baseline", "A", "B", "AB")
 REPEATS = 5
 # Keep ordinary benchmark reports from pooling the four arms by scenario.
 SCHEMA = "keyframe-experiment-v1"
-
-
 INDEPENDENT = "independent-recovery-v1"
+COMBINED = "combined-recovery-v1"
 
 
 def policies(schema):
@@ -26,6 +25,8 @@ def policies(schema):
         return ARMS
     if schema == INDEPENDENT:
         return ("baseline", "audio", "keyframe", "A", "probe")
+    if schema == COMBINED:
+        return ("baseline", "A", "keyframe", "combined")
     raise ValueError("Unknown comparison")
 
 
@@ -47,20 +48,24 @@ def plan(schema=SCHEMA):
                 yield dict(pair[name], experiment=arm)
 
 
-def check_trace(row):
+def check_trace(row, schema=SCHEMA):
     arm = row["profile"]["experiment"]
     trace = row["sender"]["recovery"]
     media = row["receiver"]["media"]
     chosen = (trace["paceFromDelivery"], trace["waitForProgress"], trace.get("compactAudio", False),
               trace.get("smallKeyframes", False), trace.get("probeDeliveryCapacity", False))
-    if chosen != (arm in ("A", "AB", "probe"), arm in ("B", "AB"), arm == "audio",
-                  arm == "keyframe", arm == "probe"):
+    if chosen != (arm in ("A", "AB", "probe", "combined"), arm in ("B", "AB"), arm in ("audio", "combined"),
+                  arm in ("keyframe", "combined"), arm == "probe"):
         raise ValueError("The active sender policies did not match the trial")
     events = trace["events"]
     if (trace["truncated"] or not events or events[-1]["kind"] != "end" or
             not any(e["kind"] == "feedback" for e in events) or
             not media.get("keyframeTrace") or "assemblyNeedsKeyframe" not in media):
         raise ValueError("Missing or incomplete endpoint trace")
+    if schema == COMBINED:
+        check_transport(row)
+        if row["profile"]["scenario"] == "step-1500k-hold" and row["network"]["heldPackets"] == 0:
+            raise ValueError("No traffic experienced the scheduled hold")
 
 
 def check(data):
@@ -72,17 +77,20 @@ def check(data):
     for row in data["trials"]:
         if "failed" not in row:
             validate(row)
-            check_trace(row)
+            check_trace(row, data["schema"])
 
 
 def summary(data):
     rows = data["trials"]
     fixture = data["fixture"]
     arms = policies(data["schema"])
-    description = ("Audio and smaller recovery frames each run against baseline. "
-                   "Probe changes only the capacity recovery rule relative to A."
-                   if data["schema"] == INDEPENDENT else
-                   "A changes pacing during overload. B changes keyframe retries. AB enables both.")
+    description = {
+        SCHEMA: "A changes pacing during overload. B changes keyframe retries. AB enables both.",
+        INDEPENDENT: ("Audio and smaller recovery frames each run against baseline. "
+                      "Probe changes only the capacity recovery rule relative to A."),
+        COMBINED: ("Combined enables delivery-based pacing (A), compact audio and smaller recovery frames. "
+                   "Keyframe retry suppression and capacity probing are off in all four groups."),
+    }[data["schema"]]
     lines = [
         "# Keyframe recovery experiment", "",
         f"{data['startedUTC']} · {fixture['device']} simulator · {fixture['video']}", "",
@@ -163,7 +171,7 @@ def run(simulator, resume=None, schema=SCHEMA):
         b.log(f"[{len(rows)+1:02}/{len(schedule)}] {profile['scenario']} {profile['experiment']} seed {profile['seed']}")
         try:
             row = b.measure(profile, device)
-            check_trace(row)
+            check_trace(row, schema)
             c = row["client"]
             b.log(f"  {c['durationMs']:.0f} ms, worst gap {c['longestGapMs']:.0f} ms, "
                   f"end: {c.get('unexpectedEnd', 'scheduled')}")
@@ -183,11 +191,13 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--independent", action="store_true",
                       help="Compare audio, keyframe size and pacing recovery with matched controls")
+    mode.add_argument("--combined", action="store_true",
+                      help="Compare the three changes together against baseline, pacing and smaller frames")
     mode.add_argument("--resume", type=Path, metavar="DIRECTORY", help="Continue an interrupted run")
     mode.add_argument("--report", type=Path, metavar="RESULTS.json", help="Summarise without starting a simulator")
     args = parser.parse_args()
     try:
-        schema = INDEPENDENT if args.independent else SCHEMA
+        schema = COMBINED if args.combined else INDEPENDENT if args.independent else SCHEMA
         data = json.loads(args.report.read_text()) if args.report else run(args.simulator, args.resume, schema)
         check(data)
         b.log(summary(data))

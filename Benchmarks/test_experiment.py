@@ -20,8 +20,10 @@ def trial(profile):
                    keyframes=1, forcedKeyframes=0)
     row["sender"]["rateSamples"] = [initial, dict(initial, elapsedMs=21750, keyframeRequests=4, keyframes=3)]
     arm = profile["experiment"]
-    row["sender"]["recovery"] = dict(paceFromDelivery=arm in ("A", "AB", "probe"), waitForProgress=arm in ("B", "AB"),
-                                     compactAudio=arm == "audio", smallKeyframes=arm == "keyframe",
+    row["sender"]["recovery"] = dict(paceFromDelivery=arm in ("A", "AB", "probe", "combined"),
+                                     waitForProgress=arm in ("B", "AB"),
+                                     compactAudio=arm in ("audio", "combined"),
+                                     smallKeyframes=arm in ("keyframe", "combined"),
                                      probeDeliveryCapacity=arm == "probe",
                                      truncated=False, audioBytes=2000, events=[
                                          dict(kind="feedback"),
@@ -65,6 +67,32 @@ class ExperimentTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     experiment.check_trace(row)
                 trace[flag] = not trace[flag]
+
+    def test_combined_changes_have_fresh_controls_and_require_transport_counts(self):
+        series = list(experiment.plan(experiment.COMBINED))
+        self.assertEqual(len(series), 40)
+        for scenario in experiment.SCENARIOS:
+            selected = [p for p in series if p["scenario"] == scenario]
+            for i in range(0, 20, 4):
+                group = selected[i:i + 4]
+                self.assertCountEqual([p["experiment"] for p in group], ["baseline", "A", "keyframe", "combined"])
+                self.assertTrue(all(dict(p, experiment="same") == dict(group[0], experiment="same") for p in group))
+        row = trial(next(p for p in series if p["experiment"] == "combined"))
+        with self.assertRaisesRegex(ValueError, "Missing router"):
+            experiment.check_trace(row, experiment.COMBINED)
+        with patch.object(experiment, "check_transport") as verify:
+            experiment.check_trace(row, experiment.COMBINED)
+            verify.assert_called_once_with(row)
+            trace = row["sender"]["recovery"]
+            for flag in ("paceFromDelivery", "waitForProgress", "compactAudio", "smallKeyframes", "probeDeliveryCapacity"):
+                trace[flag] = not trace[flag]
+                with self.assertRaisesRegex(ValueError, "active sender policies"):
+                    experiment.check_trace(row, experiment.COMBINED)
+                trace[flag] = not trace[flag]
+            paused = trial(next(p for p in series if p["scenario"] == "step-1500k-hold"))
+            paused["network"]["heldPackets"] = 0
+            with self.assertRaisesRegex(ValueError, "scheduled hold"):
+                experiment.check_trace(paused, experiment.COMBINED)
 
     def test_matched_schedule_rotates_positions(self):
         schedule = list(experiment.plan())
