@@ -315,6 +315,32 @@ to exclude setup and ignore samples after the client measurement window.
 The encoder target alone cannot tell you the wire rate or whether the
 client received a complete picture.
 
+### Matched recovery experiment
+
+Run the [40-trial experiment](../Benchmarks/keyframe-recovery.md) from the Mac checkout
+using the existing booted simulator and matching DaylightKit diagnostics.
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+python3 -Bu Benchmarks/experiment.py
+# Use the directory printed by the runner for RUN.
+python3 -B Benchmarks/experiment.py --report "$RUN/results.json"
+python3 -Bu Benchmarks/experiment.py --resume "$RUN"
+```
+
+The runner verifies both policy flags in each sender trace. It writes
+`summary.md`, `results.json` and `recovery.csv` under the printed directory.
+The CSV includes valid trials with early endings and omits invalid attempts.
+Check the summary for invalid counts. Exit 2 indicates observed disconnects.
+Resuming requires matching source revisions and fixture settings. Keep the
+checkouts clean for comparisons.
+
+Sender times are milliseconds since arming. Receiver times are ages at
+teardown. Match keyframes by picture number across endpoints. Compare
+durations within each endpoint's own clock. The host counts video and
+audio bytes released to QUIC, including parity and excluding QUIC overhead.
+The receiver records assembly and decoder wait states separately.
+
 ## Interpreting an observation
 
 - **Stability** counts unexpected endings separately from incomplete trials.
