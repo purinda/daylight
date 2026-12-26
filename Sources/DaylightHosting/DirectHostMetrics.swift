@@ -10,6 +10,17 @@ final class DirectHostMetrics: Sendable {
     static let enabled = ProcessInfo.processInfo.environment["DAYLIGHT_HOST_METRICS"] == "1"
     private static let output = DispatchQueue(label: "app.daylight.host.metrics", qos: .utility)
 
+    // Optional direct media extension. Older clients ignore it. New clients
+    // answer once per recovery with an elapsed time on their own clock.
+    static func requestRecoveryTiming(_ enabled: Bool) -> Data {
+        Data([DirectMediaProtocol.version, 8, enabled ? 1 : 0])
+    }
+
+    static func recoveryMilliseconds(_ bytes: Data) -> Int? {
+        guard bytes.count == 4, bytes.starts(with: [DirectMediaProtocol.version, 9]) else { return nil }
+        return bytes.suffix(2).reduce(0) { ($0 << 8) | Int($1) }
+    }
+
     enum DeferredVideo { case idle, backlog }
 
     struct Distribution: Encodable, Equatable {
@@ -37,6 +48,12 @@ final class DirectHostMetrics: Sendable {
         private var acceleratedKeyframes = 0
         private var keyframeStart: UInt64?
         private var keyframeTimes: [Double] = []
+        private var keyframeSizes: [Double] = []
+        private var clientRecovery: [Double] = []
+        private var pacingRates: [Double] = []
+        private var targetRates: [Double] = []
+        private var blockedAt: UInt64?
+        private var blockedNS: UInt64 = 0
         private var queues: [Double] = []
         private var report: DirectReceiverReport?
 
@@ -67,7 +84,10 @@ final class DirectHostMetrics: Sendable {
 
         // The sender tracks the newest queued keyframe until its last
         // datagram is released. An incomplete one never gets a duration.
-        mutating func queuedKeyframe(at time: UInt64, accelerated: Bool) {
+        mutating func queuedKeyframe(at time: UInt64, accelerated: Bool, bytes: Int = 0) {
+            if bytes > 0, keyframeSizes.count < seconds * DirectMediaConfiguration.frameRates.upperBound {
+                keyframeSizes.append(Double(bytes))
+            }
             keyframeStart = time
             if accelerated { acceleratedKeyframes += 1 }
         }
@@ -80,7 +100,22 @@ final class DirectHostMetrics: Sendable {
             }
         }
 
-        mutating func feedback(_ value: DirectReceiverReport) {
+        mutating func recovered(milliseconds: Int) {
+            if clientRecovery.count < seconds * 5 { clientRecovery.append(Double(milliseconds)) }
+        }
+
+        mutating func stackBlocked(_ blocked: Bool, at time: UInt64) {
+            if blocked {
+                blockedAt = blockedAt ?? time
+            } else if let start = blockedAt {
+                if time > start { blockedNS += time - start }
+                blockedAt = nil
+            }
+        }
+
+        mutating func feedback(_ value: DirectReceiverReport, target: Int? = nil, pacing: Double? = nil) {
+            if let target, targetRates.count < seconds * 20 { targetRates.append(Double(target)) }
+            if let pacing, pacingRates.count < seconds * 20 { pacingRates.append(pacing) }
             // Expected once per 100 ms. Bound memory even for a misbehaving client.
             if queues.count < seconds * 20 { queues.append(Double(value.queueDelayMilliseconds)) }
             report = value
@@ -102,6 +137,9 @@ final class DirectHostMetrics: Sendable {
                            rttChangeMS: Distribution(differences), queueMS: Distribution(queues),
                            hostFrameMS: Distribution(frames), idleTicks: idleTicks,
                            pacerSkippedTicks: pacerSkippedTicks, keyframeSendMS: Distribution(keyframeTimes),
+                           keyframeBytes: Distribution(keyframeSizes), requestToDecodeMS: Distribution(clientRecovery),
+                           pacingKbps: Distribution(pacingRates), targetKbps: Distribution(targetRates),
+                           stackBlockedMS: Double(blockedNS) / 1_000_000,
                            acceleratedKeyframes: acceleratedKeyframes, datagrams: expected, missing: gaps,
                            skippedFrames: report?.skippedPictures, recoveredPackets: report?.recoveredPackets)
         }
@@ -117,6 +155,11 @@ final class DirectHostMetrics: Sendable {
         let idleTicks: Int
         let pacerSkippedTicks: Int
         let keyframeSendMS: Distribution?
+        let keyframeBytes: Distribution?
+        let requestToDecodeMS: Distribution?
+        let pacingKbps: Distribution?
+        let targetKbps: Distribution?
+        let stackBlockedMS: Double
         let acceleratedKeyframes: Int
         let datagrams: Int?
         let missing: Int?
@@ -146,11 +189,15 @@ final class DirectHostMetrics: Sendable {
     func ping(_ time: Duration?) { state.withLock { $0?.ping(time) } }
     func frame(nanoseconds: UInt64) { state.withLock { $0?.frame(nanoseconds: nanoseconds) } }
     func deferred(_ reason: DeferredVideo) { state.withLock { $0?.deferred(reason) } }
-    func queuedKeyframe(at time: UInt64, accelerated: Bool) {
-        state.withLock { $0?.queuedKeyframe(at: time, accelerated: accelerated) }
+    func queuedKeyframe(at time: UInt64, accelerated: Bool, bytes: Int = 0) {
+        state.withLock { $0?.queuedKeyframe(at: time, accelerated: accelerated, bytes: bytes) }
     }
     func releasedKeyframe(at time: UInt64) { state.withLock { $0?.releasedKeyframe(at: time) } }
-    func feedback(_ value: DirectReceiverReport) { state.withLock { $0?.feedback(value) } }
+    func feedback(_ value: DirectReceiverReport, target: Int, pacing: Double) {
+        state.withLock { $0?.feedback(value, target: target, pacing: pacing) }
+    }
+    func recovered(milliseconds: Int) { state.withLock { $0?.recovered(milliseconds: milliseconds) } }
+    func stackBlocked(_ blocked: Bool, at time: UInt64) { state.withLock { $0?.stackBlocked(blocked, at: time) } }
 
     /// Begin after the first picture. The session's serial queue calls this
     /// at start, every 30 seconds, and on disconnect or the five-minute limit.

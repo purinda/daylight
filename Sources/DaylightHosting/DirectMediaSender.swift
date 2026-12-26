@@ -106,6 +106,7 @@ final class DirectMediaSender: @unchecked Sendable {
     }
     private var submissions = [Submission]()
     #if DEBUG || DAYLIGHT_HOST_METRICS
+    private var waitingOnStack = false
     let metrics = DirectHostMetrics.enabled ? DirectHostMetrics() : nil
     #endif
     private static let submissionLimit = 8
@@ -355,7 +356,7 @@ final class DirectMediaSender: @unchecked Sendable {
                                                          fps: configuration.fps,
                                                          keyframeKbps: bitrate?.keyframeKbps(at: time), at: time)
         #if DEBUG || DAYLIGHT_HOST_METRICS
-        if keyframe, frame != nil { metrics?.queuedKeyframe(at: time, accelerated: accelerated) }
+        if keyframe, frame != nil { metrics?.queuedKeyframe(at: time, accelerated: accelerated, bytes: bytes.count) }
         #endif
         encodedBytes += UInt64(bytes.count)
         let queued = pacer.queuedDatagrams, unprotected = !parity
@@ -430,9 +431,6 @@ final class DirectMediaSender: @unchecked Sendable {
     /// Reports that arrive before media runs have nothing to measure.
     private func receiveReport(_ report: DirectReceiverReport) {
         guard phase == .running, var bitrate else { return }
-        #if DEBUG || DAYLIGHT_HOST_METRICS
-        metrics?.feedback(report)
-        #endif
         let sent = DirectSentTotals(throughHighest: log.released(through: report.highestSequence),
                                     encoded: encodedBytes, released: log.released)
         let changed = bitrate.receive(report, sent: sent, at: now)
@@ -447,6 +445,9 @@ final class DirectMediaSender: @unchecked Sendable {
             $0.parityCeilingKbps = ceiling
         }
         retarget(changed)
+        #if DEBUG || DAYLIGHT_HOST_METRICS
+        metrics?.feedback(report, target: bitrate.kbps, pacing: pacer.bytesPerSecond / 125)
+        #endif
     }
 
     /// The pacer follows a new target at once and the encoder from its next
@@ -567,7 +568,15 @@ final class DirectMediaSender: @unchecked Sendable {
                         #endif
                     }
                 }
-            case .blocked, .idle:
+            case .blocked:
+                #if DEBUG || DAYLIGHT_HOST_METRICS
+                if !waitingOnStack {
+                    waitingOnStack = true
+                    metrics?.stackBlocked(true, at: now)
+                }
+                #endif
+                return
+            case .idle:
                 return
             case .wait(let until):
                 return schedulePacing(at: until)
@@ -592,6 +601,12 @@ final class DirectMediaSender: @unchecked Sendable {
 
     private func completed(_ error: NWError?) {
         guard phase == .running else { return }
+        #if DEBUG || DAYLIGHT_HOST_METRICS
+        if waitingOnStack {
+            waitingOnStack = false
+            metrics?.stackBlocked(false, at: now)
+        }
+        #endif
         pacer.completed(failed: error != nil)
         if let error {
             counters.withLock { $0.sendErrors += 1 }

@@ -71,6 +71,29 @@ final class DirectHostMetricsTests: XCTestCase {
         XCTAssertEqual(stats.acceleratedKeyframes, 1)
     }
 
+    func testRecoveryTimingAndStackPressureAreIndependentOfKeyframeRelease() throws {
+        XCTAssertEqual(DirectHostMetrics.requestRecoveryTiming(true), Data([1, 8, 1]))
+        XCTAssertEqual(DirectHostMetrics.requestRecoveryTiming(false), Data([1, 8, 0]))
+        let sample = Data([1, 9, 1, 44])
+        let ms = try XCTUnwrap(DirectHostMetrics.recoveryMilliseconds(sample))
+        XCTAssertEqual(ms, 300)
+        for invalid in [Data([1, 8, 0, 1]), sample + Data([0]), Data(sample.dropLast()), Data([2, 9, 1, 44])] {
+            XCTAssertNil(DirectHostMetrics.recoveryMilliseconds(invalid))
+        }
+        var m = DirectHostMetrics.Measurements()
+        m.queuedKeyframe(at: 0, accelerated: false, bytes: 120_000)
+        m.stackBlocked(true, at: 1_000_000)
+        m.stackBlocked(true, at: 2_000_000)
+        m.stackBlocked(false, at: 5_000_000)
+        m.releasedKeyframe(at: 60_000_000)
+        m.recovered(milliseconds: ms)
+        let s = m.summary(duration: 1)
+        XCTAssertEqual(s.stackBlockedMS, 4)
+        XCTAssertEqual(s.keyframeBytes?.median, 120_000)
+        XCTAssertEqual(s.keyframeSendMS?.median, 60)
+        XCTAssertEqual(s.requestToDecodeMS?.median, 300)
+    }
+
     func testOnlyTheStreamingWindowIsReportedAndTheLastSampleIsEmittedOnce() throws {
         let events = OSAllocatedUnfairLock(initialState: [DirectHostMetrics.Event]())
         let done = expectation(description: "Finished")

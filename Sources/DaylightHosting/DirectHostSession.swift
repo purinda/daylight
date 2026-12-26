@@ -176,6 +176,12 @@ final class DirectHostSession: @unchecked Sendable {
             // and nothing is kept to replay later.
             break
         case .success(.media(let message)) where phase == .starting || phase == .running:
+            #if DEBUG || DAYLIGHT_HOST_METRICS
+            if let metrics = channel.hostMetrics, let ms = DirectHostMetrics.recoveryMilliseconds(message) {
+                metrics.recovered(milliseconds: ms)
+                return
+            }
+            #endif
             if case .pointerPlaces(let wanted)? = DirectMediaControl(wire: message) {
                 // Zoom may stop following, but an independent cursor is
                 // required throughout playback once omitted from capture.
@@ -280,6 +286,7 @@ final class DirectHostSession: @unchecked Sendable {
         #if DEBUG || DAYLIGHT_HOST_METRICS
         if let metrics = (media as? DirectMediaSender)?.metrics {
             channel.hostMetrics = metrics
+            channel.send(.media(DirectHostMetrics.requestRecoveryTiming(true)))
             metricsStarted = .now
             metrics.record(local: source != nil, configuration: configuration, elapsed: .zero, final: false)
             schedule(after: .seconds(30), repeating: .seconds(30)) { [weak self] in
@@ -308,6 +315,7 @@ final class DirectHostSession: @unchecked Sendable {
         channel.hostMetrics?.record(local: source != nil, configuration: configuration,
                                     elapsed: elapsed, final: final)
         if final {
+            if !ending { channel.send(.media(DirectHostMetrics.requestRecoveryTiming(false))) }
             metricsStarted = nil
             channel.hostMetrics = nil
         }
