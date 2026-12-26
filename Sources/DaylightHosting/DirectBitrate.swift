@@ -50,11 +50,12 @@ struct DirectSentTotals: Equatable {
 /// drive the rate down for no gain. A standing queue is how far the least
 /// delay of a report interval sits above the least of the last ten seconds.
 ///
-/// A standing queue above 30 ms means the path is overloaded, and so does
-/// clear loss with a short standing queue, as an active queue manager or a
-/// shallow buffer keeps, or loss that rises clearly soon after the rate
-/// grew, as a policer causes: the rate drops just below what the path
-/// delivered, which drains any queue at once. Other clear loss above 10%
+/// A standing queue above 30 ms while delivery falls behind the sender
+/// means the path is overloaded, and so does clear loss with a short
+/// standing queue, as an active queue manager or a shallow buffer keeps,
+/// or loss that rises clearly soon after the rate grew, as a policer
+/// causes. The rate drops just below what the path delivered, which
+/// drains any queue at once. Other clear loss above 10%
 /// cuts the rate in proportion to the loss, as a poor radio link needs. A
 /// cut relative to the rate comes at most every half second. Clear loss, a
 /// standing queue or a report without new datagrams holds the rate.
@@ -143,8 +144,8 @@ struct DirectBitrateController {
     static let heavyLoss = 0.10
     static let someLoss = 0.02
     /// Milliseconds of standing queue that make loss a sign of a full
-    /// buffer rather than a poor link, that hold growth, and that alone
-    /// mean the path is overloaded.
+    /// buffer rather than a poor link, that hold growth, and that signal
+    /// overload when the sender is outpacing delivery.
     static let congestionQueue = 3
     static let fullQueue = 5
     static let overloadedQueue = 30
@@ -217,7 +218,9 @@ struct DirectBitrateController {
 
     private var rate: Double
     private var opening: Opening?
-    private var lastHighest: UInt32?
+    private var previousReport: (report: DirectReceiverReport, sent: DirectSentTotals, time: UInt64)?
+    /// Clean video delivery in the last report, even before a loss sample closes.
+    private var cleanWireKbps: Double?
     private var previousQueue = 0
     private var lastGrowth: UInt64?
     /// Samples of the hold evidence's length, and their loss over the
@@ -288,8 +291,8 @@ struct DirectBitrateController {
               let newest = samples.last, now &- newest.time <= 500_000_000,
               queueDelayMilliseconds < Self.congestionQueue,
               let loss = recent.loss, max(loss, newest.sample.loss) < 0.005,
-              let releasedKbps else { return nil }
-        return min(80_000, 4 * min(newest.sample.wireKbps, releasedKbps))
+              let releasedKbps, let cleanWireKbps else { return nil }
+        return min(80_000, 4 * min(newest.sample.wireKbps, releasedKbps, cleanWireKbps))
     }
 
     /// Take one report and the sender's totals when it arrived. Returns the
@@ -302,9 +305,11 @@ struct DirectBitrateController {
             parityCeiling = nil
             parityReleased = now
         }
-        let arrived = report.highestSequence != lastHighest
-        lastHighest = report.highestSequence
+        let arrived = report.highestSequence != previousReport?.report.highestSequence
         measureUsage(sent, at: now)
+        let delivery = deliverySinceLastReport(report, sent: sent, at: now)
+        previousReport = (report, sent, now)
+        cleanWireKbps = delivery?.cleanKbps
         let fresh = sample(report, sent, at: now)
         if let fresh { record(fresh, at: now) }
         var transmission = 0.0
@@ -331,19 +336,23 @@ struct DirectBitrateController {
         if let fresh { newest.add(fresh) }
         let clearLoss = max(windowed, newest.lowerBound)
         let grew = lastGrowth.map { now &- $0 < Self.growthEvidence } ?? false
-        let overloaded = queue > Self.overloadedQueue
-            || (clearLoss >= Self.someLoss && queue >= Self.congestionQueue)
+        let congestiveLoss = (clearLoss >= Self.someLoss && queue >= Self.congestionQueue)
             || (grew && clearLoss >= baselineLoss + Self.someLoss)
         // A queue that shrinks after a cut shows the cut working. Cutting
         // again on the delivered rate meanwhile only follows its noise down.
         let draining = queue < previousQueue
             && lastDecrease.map { now &- $0 < Self.drainingInterval } ?? false
         previousQueue = queue
-        if overloaded, !draining {
-            if let delivered = latest?.deliveredKbps {
+        if !draining, let delivery, let share = videoShare {
+            // At 2 Mbps a full loss sample can take half a second. Act
+            // on this interval's throughput as soon as a queue confirms
+            // it, without shortening the window used to judge loss.
+            if queue > Self.overloadedQueue, delivery.fallingBehind {
+                absolute = Self.drain * delivery.wireKbps * min(1, share)
+                capacityKbps = delivery.wireKbps
+            } else if congestiveLoss, let fresh, let delivered = fresh.deliveredKbps {
                 absolute = Self.drain * delivered
-            } else {
-                relative = min(relative, Self.drain * rate)
+                capacityKbps = fresh.wireKbps
             }
         }
         let waited = lastDecrease.map { now &- $0 >= Self.decreaseInterval } ?? true
@@ -353,13 +362,9 @@ struct DirectBitrateController {
             lastDecrease = now
             abandonProbe(at: now)
         }
-        if absolute.isFinite, let wire = latest?.wireKbps, wire > 0 {
-            // The path just saturated, so it delivered what it can carry.
-            capacityKbps = wire
-        }
         if probe != nil {
             concludeProbe(at: now)
-        } else if fresh != nil {
+        } else if fresh != nil, delivery != nil {
             startProbe(queue: queue, at: now)
         }
 
@@ -492,6 +497,33 @@ struct DirectBitrateController {
         guard probe != nil else { return }
         probe = nil
         nextProbe = now &+ probeInterval
+    }
+
+    /// An idle desktop can keep reporting hundreds of small audio packets
+    /// per second. Its throughput says nothing about video capacity. Match
+    /// the receiver's newest interval to the sender's log, requiring enough
+    /// offered video for a smaller encoder target to make a difference.
+    /// Check both the latest interval and the usage window so the first
+    /// burst after idle does not validate an earlier trickle of traffic.
+    private func deliverySinceLastReport(_ report: DirectReceiverReport, sent: DirectSentTotals, at now: UInt64)
+        -> (wireKbps: Double, fallingBehind: Bool, cleanKbps: Double?)? {
+        guard let previousReport, let start = previousReport.sent.throughHighest,
+              let end = sent.throughHighest, report.intervalMilliseconds > 0,
+              now > previousReport.time, let releasedKbps,
+              let encodedKbps, encodedKbps >= Double(floorKbps) else { return nil }
+        let received = Double(report.receivedBytes &- previousReport.report.receivedBytes)
+        let expected = Double(end &- start)
+        let datagrams = report.receivedDatagrams &- previousReport.report.receivedDatagrams
+        let largestAudio = DirectMediaDatagram.headerSize + DirectAudioPacket.parityLength
+        let elapsedMS = Double(now - previousReport.time) / 1e6
+        let encoded = Double(sent.encoded - previousReport.sent.encoded) * 8 / elapsedMS
+        guard received <= expected, received > Double(datagrams) * Double(largestAudio),
+              encoded >= Double(floorKbps) else { return nil }
+        let wire = received * 8 / Double(report.intervalMilliseconds)
+        let offered = Double(sent.released - previousReport.sent.released) * 8 / elapsedMS
+        // A later clean interval cannot clear loss pending in the open sample.
+        let complete = opening.map { end &- $0.through == report.receivedBytes &- $0.report.receivedBytes }
+        return (wire, wire < min(offered, releasedKbps), received == expected && complete == true ? wire : nil)
     }
 
     /// Close a sample once enough datagrams were expected since it opened.

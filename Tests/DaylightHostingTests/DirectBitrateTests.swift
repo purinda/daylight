@@ -64,7 +64,7 @@ final class DirectBitrateTests: XCTestCase {
         var queueMilliseconds: Double { Double(free > now ? free - now : 0) / 1e6 }
 
         /// Run for this long. Returns the target after each report.
-        mutating func run(seconds: Double) -> [Int] {
+        mutating func run(seconds: Double, additionalDelayMS: Int = 0) -> [Int] {
             var targets = [Int]()
             for _ in 0..<Int(seconds * 1000) {
                 now += DirectBitrateTests.millisecond
@@ -80,7 +80,8 @@ final class DirectBitrateTests: XCTestCase {
                 if audio, millisecond % 5 == 0 { release(Self.audioSize, lost: false) }
                 forward()
                 if now % DirectMediaFeedback.reportInterval == 0 {
-                    let report = feedback.report(skippedPictures: 0, recoveredPackets: 0, concealedAudio: 0, at: now)
+                    var report = feedback.report(skippedPictures: 0, recoveredPackets: 0, concealedAudio: 0, at: now)
+                    report.queueDelayMilliseconds += additionalDelayMS
                     let sent = DirectSentTotals(throughHighest: log.released(through: report.highestSequence),
                                                 encoded: UInt64(encoded), released: log.released)
                     _ = controller.receive(report, sent: sent, at: now)
@@ -205,6 +206,108 @@ final class DirectBitrateTests: XCTestCase {
             _ = affected.receive(report, sent: sent, at: time)
             XCTAssertNil(affected.keyframeKbps(at: time))
         }
+    }
+
+    func testIncompleteLossSampleImmediatelyWithdrawsKeyframeHeadroom() {
+        var controller = DirectBitrateController(startKbps: 5_000, maximumKbps: 5_000, at: 0)
+        var ledger = Ledger()
+        for _ in 1...6 {
+            let (report, sent, time) = ledger.next(milliseconds: 100)
+            _ = controller.receive(report, sent: sent, at: time)
+        }
+        XCTAssertNotNil(controller.keyframeKbps(at: ledger.time))
+        // Sequences are still moving, but this report cannot yet close a loss sample.
+        for lost in [4, 0, 0] {
+            let (report, sent, time) = ledger.next(datagrams: 30, lost: lost, milliseconds: 100)
+            _ = controller.receive(report, sent: sent, at: time)
+            XCTAssertEqual(controller.latest?.loss, 0)
+            XCTAssertNil(controller.keyframeKbps(at: time))
+        }
+    }
+
+    func testSuddenDelayWhileIdleCannotTeachThePacerAnAudioRate() {
+        for demand in [0.0, 240.0] {
+            var path = Simulation(start: 5_000, maximum: 5_000)
+            path.audio = true
+            _ = path.run(seconds: 3)
+            path.demandKbps = demand
+            // The radio pauses, then delivers the backlog with a large
+            // delay offset. The desktop is static or barely changing.
+            let targets = path.run(seconds: 1.8, additionalDelayMS: 1_837)
+            XCTAssertEqual(Set(targets), [5_000], Self.describe(targets))
+            XCTAssertNil(path.controller.pacingKbps)
+            XCTAssertNil(path.controller.keyframeKbps(at: path.now))
+            _ = path.run(seconds: 1)
+            XCTAssertNil(path.controller.keyframeKbps(at: path.now))
+            path.demandKbps = nil
+            XCTAssertEqual(Set(path.run(seconds: 2)), [5_000])
+            XCTAssertNil(path.controller.pacingKbps)
+            XCTAssertNotNil(path.controller.keyframeKbps(at: path.now))
+        }
+    }
+
+    func testDelayOffsetAtUnchangedDeliveryHoldsGrowthWithoutRepeatedCuts() {
+        var path = Simulation(start: 5_000, maximum: 8_000)
+        _ = path.run(seconds: 2)
+        let targets = path.run(seconds: 1.8, additionalDelayMS: 1_837)
+        XCTAssertEqual(Set(targets), [5_000], Self.describe(targets))
+        XCTAssertNil(path.controller.pacingKbps)
+        XCTAssertNil(path.controller.keyframeKbps(at: path.now))
+    }
+
+    func testFirstPictureAfterIdleDoesNotLearnThePreviousTrickleAsCapacity() {
+        var controller = DirectBitrateController(startKbps: 5_000, maximumKbps: 5_000, at: 0)
+        var ledger = Ledger()
+        for _ in 1...12 {
+            let (report, sent, time) = ledger.next(datagrams: 30, size: 154, milliseconds: 100)
+            _ = controller.receive(report, sent: sent, at: time)
+        }
+        // The first new picture is in flight. This report still describes
+        // an old, nearly static screen with audio and a few video packets.
+        var (report, sent, time) = ledger.next(datagrams: 30, size: 200, queue: 1_837, milliseconds: 100)
+        sent.encoded += 50_000
+        sent.released += 60_000
+        _ = controller.receive(report, sent: sent, at: time)
+        XCTAssertEqual(controller.kbps, 5_000)
+        XCTAssertNil(controller.pacingKbps)
+    }
+
+    func testSuddenTwoMegabitBottleneckWithAudioAndRecovery() {
+        for limit in [60.0, 2_000.0] {
+            var path = Simulation(start: 5_000, maximum: 5_000)
+            path.audio = true
+            path.queueLimit = limit
+            _ = path.run(seconds: 3)
+            path.capacityKbps = 2_000
+            let onset = path.run(seconds: 0.2)
+            print("Simulated 2 Mbps bottleneck, \(Int(limit)) ms buffer: \(Self.describe(onset)) kbps")
+            XCTAssertLessThanOrEqual(path.controller.kbps, 1_500, Self.describe(onset))
+            XCTAssertGreaterThan(path.controller.kbps, 1_100, Self.describe(onset))
+            XCTAssertNil(path.controller.keyframeKbps(at: path.now))
+            _ = path.run(seconds: 5)
+            let lost = path.dropped
+            let held = path.run(seconds: 8)
+            XCTAssertEqual(path.dropped, lost, Self.describe(held))
+            XCTAssertGreaterThan(held.min()!, 1_100, Self.describe(held))
+            XCTAssertLessThan(held.max()!, 1_600, Self.describe(held))
+            XCTAssertNil(path.controller.keyframeKbps(at: path.now))
+            path.capacityKbps = nil
+            let restored = path.run(seconds: 24)
+            XCTAssertEqual(restored.max(), 5_000)
+            XCTAssertEqual(restored.last, 5_000)
+            XCTAssertNil(path.controller.pacingKbps)
+        }
+    }
+
+    func testGenuineOverloadBelowTheEncoderFloorStillCutsToTheFloor() {
+        var path = Simulation(start: 5_000, maximum: 5_000)
+        path.audio = true
+        path.queueLimit = 2_000
+        _ = path.run(seconds: 3)
+        path.capacityKbps = 750
+        let targets = path.run(seconds: 0.3)
+        XCTAssertEqual(targets.last, path.controller.floorKbps, Self.describe(targets))
+        XCTAssertNil(path.controller.keyframeKbps(at: path.now))
     }
 
     func testCleanBusyPathGrowsEightPercentASecondAfterTwoCalmSeconds() {
