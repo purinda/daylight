@@ -60,6 +60,9 @@ final class OtherClientTests: LoopbackTestCase {
         var peakRSSBytes: Int?
         var referenceTicks: [Int]?
         var rateSamples: [RateSample]?
+        #if DAYLIGHT_HOST_METRICS
+        var recovery: DirectRecoveryTrace?
+        #endif
         #if DEBUG || DAYLIGHT_HOST_METRICS
         var surfaceMS: DirectHostMetrics.Distribution?
         #endif
@@ -315,6 +318,9 @@ final class OtherClientTests: LoopbackTestCase {
                 state.referenceTicks = reference?.ticks
                 rateTrace?.sample(at: .now, sent)
                 state.rateSamples = rateTrace?.samples
+                #if DAYLIGHT_HOST_METRICS
+                state.recovery = media.sender?.recoveryTrace()
+                #endif
             }
             if final, let started {
                 let last = try BenchmarkUsage()
@@ -350,6 +356,9 @@ final class OtherClientTests: LoopbackTestCase {
                 started = try BenchmarkUsage()
                 internet.startBenchmark()
                 if traceRate {
+                    #if DAYLIGHT_HOST_METRICS
+                    media.sender?.startRecoveryTrace()
+                    #endif
                     let armed = ContinuousClock.now
                     rateTrace = RateTrace(armed: armed)
                     rateTrace?.sample(at: armed, media.sender?.statistics)

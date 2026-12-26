@@ -1,0 +1,65 @@
+#if DAYLIGHT_HOST_METRICS
+/// Benchmark only. One writer on the media queue. Sequence progress is an
+/// observation of later traffic, never an acknowledgement of a whole frame.
+struct DirectRecoveryTrace: Encodable {
+    enum Kind: String, Encodable {
+        case request, ignored, deferred, force, queued, first, last, feedback, end
+    }
+
+    struct Event: Encodable {
+        let elapsedMs: Int
+        let kind: Kind
+        let picture, sequence: UInt32?
+        let bytes: Int?
+        let rates: Rates?
+    }
+
+    struct Rates: Encodable {
+        let targetKbps, pacingKbps, queuedBytes: Int
+        let capacityKbps, releasedKbps, receivedKbps: Int?
+    }
+
+    private struct Pending {
+        let picture: UInt32
+        let first, last: Int
+    }
+
+    private enum CodingKeys: CodingKey { case events, truncated, audioBytes, videoBytes }
+    private let start: UInt64
+    private var pending: [Pending] = []
+    private(set) var events: [Event] = []
+    private(set) var truncated = false
+    private(set) var audioBytes = 0
+    private(set) var videoBytes = 0
+
+    init(start: UInt64) { self.start = start }
+
+    mutating func record(_ kind: Kind, at time: UInt64, picture: UInt32? = nil,
+                         sequence: UInt32? = nil, bytes: Int? = nil, rates: Rates? = nil) {
+        guard events.count < 8_192 else { truncated = true; return }
+        events.append(Event(elapsedMs: Int((time - start) / 1_000_000), kind: kind,
+                            picture: picture, sequence: sequence, bytes: bytes, rates: rates))
+    }
+
+    // Track video ordinals separately from packet sequences. Audio can
+    // interleave and a new keyframe can be queued before the last one leaves.
+    mutating func queued(_ picture: UInt32, bytes: Int, first: Int, last: Int,
+                         rates: Rates, at time: UInt64) {
+        guard pending.count < 64 else { truncated = true; return }
+        pending.append(Pending(picture: picture, first: first, last: last))
+        record(.queued, at: time, picture: picture, bytes: bytes, rates: rates)
+    }
+
+    mutating func releasedAudio(bytes: Int) { audioBytes += bytes }
+
+    mutating func released(video: Int, bytes: Int, sequence: UInt32, at time: UInt64) {
+        videoBytes += bytes
+        guard let next = pending.first else { return }
+        if video == next.first { record(.first, at: time, picture: next.picture, sequence: sequence) }
+        if video == next.last {
+            record(.last, at: time, picture: next.picture, sequence: sequence)
+            pending.removeFirst()
+        }
+    }
+}
+#endif

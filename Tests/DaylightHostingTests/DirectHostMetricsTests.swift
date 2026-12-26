@@ -5,6 +5,31 @@ import XCTest
 @testable import DaylightHosting
 
 final class DirectHostMetricsTests: XCTestCase {
+    #if DAYLIGHT_HOST_METRICS
+    func testRecoveryTraceUsesVideoOrdinalsAndActualInterleavedSequences() {
+        var trace = DirectRecoveryTrace(start: 100)
+        let rates = DirectRecoveryTrace.Rates(targetKbps: 1000, pacingKbps: 2500, queuedBytes: 2000,
+                                              capacityKbps: nil, releasedKbps: nil, receivedKbps: nil)
+        trace.queued(11, bytes: 1700, first: 3, last: 4, rates: rates, at: 100)
+        trace.queued(12, bytes: 700, first: 5, last: 5, rates: rates, at: 100)
+        trace.released(video: 2, bytes: 111, sequence: 4, at: 100)
+        trace.released(video: 3, bytes: 1000, sequence: 5, at: 1_000_100)
+        trace.releasedAudio(bytes: 150)
+        trace.released(video: 4, bytes: 1000, sequence: 7, at: 3_000_100)
+        trace.released(video: 5, bytes: 800, sequence: 8, at: 4_000_100)
+        XCTAssertEqual(trace.events.map(\.kind), [.queued, .queued, .first, .last, .first, .last])
+        XCTAssertEqual(trace.events.compactMap(\.sequence), [5, 7, 8, 8])
+        XCTAssertEqual(trace.events.compactMap(\.picture), [11, 12, 11, 11, 12, 12])
+        XCTAssertEqual(trace.events.map(\.elapsedMs), [0, 0, 1, 3, 4, 4])
+        XCTAssertEqual(trace.audioBytes, 150)
+        XCTAssertEqual(trace.videoBytes, 2911)
+        XCTAssertFalse(trace.truncated)
+        for _ in 0..<10_000 { trace.record(.request, at: 5_000_100) }
+        XCTAssertTrue(trace.truncated)
+        XCTAssertEqual(trace.events.count, 8192)
+    }
+    #endif
+
     func testMedianAndNearestRankPercentiles() throws {
         let values = try XCTUnwrap(DirectHostMetrics.Distribution((1...20).reversed().map(Double.init)))
         XCTAssertEqual(values.count, 20)

@@ -122,6 +122,30 @@ final class DirectMediaSender: @unchecked Sendable {
     private var waitingOnStack = false
     let metrics = DirectHostMetrics.enabled ? DirectHostMetrics() : nil
     #endif
+    #if DAYLIGHT_HOST_METRICS
+    private var trace: DirectRecoveryTrace?
+
+    // Only the synthetic loopback fixture arms this after warmup.
+    func startRecoveryTrace() {
+        queue.sync { trace = DirectRecoveryTrace(start: now) }
+    }
+
+    func recoveryTrace() -> DirectRecoveryTrace? {
+        queue.sync {
+            guard var snapshot = trace else { return nil }
+            if phase != .stopped { snapshot.record(.end, at: now, rates: rates) }
+            return snapshot
+        }
+    }
+
+    private var rates: DirectRecoveryTrace.Rates {
+        .init(targetKbps: bitrate?.kbps ?? configuration.startBitrateKbps,
+              pacingKbps: Int((pacer.bytesPerSecond / 125).rounded()), queuedBytes: pacer.queuedVideoBytes,
+              capacityKbps: bitrate?.capacityKbps.map { Int($0.rounded()) },
+              releasedKbps: bitrate?.releasedKbps.map { Int($0.rounded()) },
+              receivedKbps: bitrate?.latest.map { Int($0.wireKbps.rounded()) })
+    }
+    #endif
     private static let submissionLimit = 8
     private var pictureLog = DirectPictureLog()
 
@@ -257,6 +281,9 @@ final class DirectMediaSender: @unchecked Sendable {
         // Waits for a delivery in progress, which only queues work here.
         encoder?.stop()
         encoder = nil
+        #if DAYLIGHT_HOST_METRICS
+        trace?.record(.end, at: now, rates: rates)
+        #endif
         pacer.removeQueued()
         streamingActivity = nil
     }
@@ -399,6 +426,11 @@ final class DirectMediaSender: @unchecked Sendable {
         #if DEBUG || DAYLIGHT_HOST_METRICS
         if keyframe, frame != nil { metrics?.queuedKeyframe(at: time, accelerated: accelerated, bytes: bytes.count) }
         #endif
+        #if DAYLIGHT_HOST_METRICS
+        if keyframe, let frame {
+            trace?.queued(frame, bytes: bytes.count, first: previous + 1, last: videoQueued, rates: rates, at: time)
+        }
+        #endif
         encodedBytes += UInt64(bytes.count)
         let queued = pacer.queuedDatagrams, unprotected = !parity
         counters.withLock {
@@ -488,6 +520,10 @@ final class DirectMediaSender: @unchecked Sendable {
             $0.parityCeilingKbps = ceiling
         }
         retarget(changed)
+        #if DAYLIGHT_HOST_METRICS
+        trace?.record(.feedback, at: now, sequence: report.receivedDatagrams > 0 ? report.highestSequence : nil,
+                      rates: rates)
+        #endif
         #if DEBUG || DAYLIGHT_HOST_METRICS
         metrics?.feedback(report, target: bitrate.kbps, pacing: pacer.bytesPerSecond / 125)
         #endif
@@ -523,11 +559,22 @@ final class DirectMediaSender: @unchecked Sendable {
 
     private func requestKeyframe(newestFrame: UInt32?) {
         counters.withLock { $0.keyframeRequests += 1 }
+        #if DAYLIGHT_HOST_METRICS
+        trace?.record(.request, at: now, picture: newestFrame)
+        #endif
         protectPictures(newestFrame: newestFrame)
         switch keyframes.request(newestFrame: newestFrame, now: now) {
         case .force: forceNextPicture()
-        case .ignore: break
-        case .wait(let until): scheduleKeyframe(at: until)
+        case .ignore:
+            #if DAYLIGHT_HOST_METRICS
+            trace?.record(.ignored, at: now, picture: newestFrame)
+            #endif
+            break
+        case .wait(let until):
+            #if DAYLIGHT_HOST_METRICS
+            trace?.record(.deferred, at: now, picture: newestFrame)
+            #endif
+            scheduleKeyframe(at: until)
         }
     }
 
@@ -551,6 +598,9 @@ final class DirectMediaSender: @unchecked Sendable {
 
     private func forceNextPicture() {
         forceKeyframe = true
+        #if DAYLIGHT_HOST_METRICS
+        trace?.record(.force, at: now)
+        #endif
         counters.withLock { $0.forcedKeyframes += 1 }
     }
 
@@ -589,8 +639,14 @@ final class DirectMediaSender: @unchecked Sendable {
                 link.sendDatagram(datagram) { [weak self] error in
                     self?.queue.async { self?.completed(error) }
                 }
+                #if DAYLIGHT_HOST_METRICS
+                if priority == .audio { trace?.releasedAudio(bytes: size) }
+                #endif
                 if priority == .video {
                     videoReleased += 1
+                    #if DAYLIGHT_HOST_METRICS
+                    trace?.released(video: videoReleased, bytes: size, sequence: sequence &- 1, at: time)
+                    #endif
                     if !firstKeyframeSent, let end = firstKeyframeEnd, videoReleased >= end {
                         firstKeyframeSent = true
                         awaitingFirstKeyframe?.resume()
