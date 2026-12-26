@@ -52,6 +52,13 @@ def cursor_coverage(row):
     return 100 * row["client"]["cursorSamples"] / (row["profile"]["durationMs"] * 60 / 1000)
 
 
+def decoder_count(row, key):
+    # Counters are cumulative. Summing the receiver's half-second reports
+    # would count the same overflow repeatedly.
+    reports = row["receiver"].get("media", {}).get("recent", [])
+    return reports[-1].get(key) if reports else None
+
+
 def markdown(result):
     groups = grouped(result)
     fixture = result["fixture"]
@@ -67,7 +74,7 @@ def markdown(result):
         "| Profile | Completed | Unexpected ends | Invalid | FPS | p95 interval ms | Worst gap ms | Gaps >250 ms | RTT ms | p95 queue ms |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
     ]
-    details, recovery, coverage = [], [], []
+    details, recovery, coverage, decoder = [], [], [], []
     for name, rows in groups.items():
         valid = [r for r in rows if "failed" not in r]
         complete = [r for r in valid if not r["client"].get("unexpectedEnd")]
@@ -90,6 +97,9 @@ def markdown(result):
         recovery.append(f"| {name} | {fmt(missing, 2)} | {fmt(median(h.get('skippedFrames') for h in hosts), 0)} | "
                         f"{fmt(median(h.get('concealedAudio') for h in hosts), 0)} | {recoveries if hosts else '—'} | "
                         f"{host('requestToDecodeMS', 'median')} | {host('requestToDecodeMS', 'p95')} |")
+        counts = [fmt(median(decoder_count(r, key) for r in complete), 1)
+                  for key in ("overflows", "discarded", "refused")]
+        decoder.append(f"| {name} | {host('targetKbps', 'median')} | " + " | ".join(counts) + " |")
         rates = [c["submissionFps"] for c in clients]
         span = f"{min(rates):.1f}–{max(rates):.1f}" if rates else "—"
         cursor = min((cursor_coverage(r) for r in complete), default=None)
@@ -102,6 +112,12 @@ def markdown(result):
               "|---|---:|---:|---:|---:|---:|---:|", *recovery, "",
               "Missing media comes from endpoint feedback. It can differ from the loss injected into the link. "
               "Only completed recoveries have timings. A dash means no sample. Small counts make p95 noisy.", "",
+              "## Encoder target and decoder queue", "",
+              "| Profile | Target kbps | Queue overflows | Pictures discarded | Decode failures |",
+              "|---|---:|---:|---:|---:|", *decoder, "",
+              "Each trial uses the last available cumulative receiver counters, including warmup. "
+              "Queue overflows count occasions when an incoming picture had no room to wait. "
+              "Discarded pictures can also include those waiting for a keyframe.", "",
               "## Responsiveness, fidelity and cost", "",
               "| Profile | Startup ms | Excess stall ms | p95 cursor ms | p95 correction px | Luma dB | p95 host ms | Host CPU % | Client CPU % |",
               "|---|---:|---:|---:|---:|---:|---:|---:|---:|", *details, "",
@@ -160,8 +176,9 @@ def compare(reference, candidate):
         costs.append(f"| {name} | " + " | ".join([
             change(lambda r: r["host"]["summary"].get("queueMS", {}).get("p95")),
             change(lambda r: r["host"]["summary"].get("hostFrameMS", {}).get("p95")),
+            change(lambda r: decoder_count(r, "overflows")), change(lambda r: decoder_count(r, "discarded")),
             change(lambda r: r["sender"].get("cpuPercent")), client("cpuPercent")]) + " |")
     if costs:
-        lines += ["", "| Profile | p95 queue ms | p95 host frame ms | Host CPU points | Client CPU points |",
-                  "|---|---:|---:|---:|---:|", *costs]
+        lines += ["", "| Profile | p95 queue ms | p95 host frame ms | Overflows | Discarded | Host CPU points | Client CPU points |",
+                  "|---|---:|---:|---:|---:|---:|---:|", *costs]
     return "\n".join(lines) + "\n"

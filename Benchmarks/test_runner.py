@@ -124,6 +124,15 @@ class RunnerTests(unittest.TestCase):
         host.update(requestToDecodeMS=dict(count=2, median=150, p95=180))
         self.assertIn("| 0.50 | 2 | 4 | 2 | 150.0 | 180.0 |", markdown(data))
 
+    def test_receiver_counters_are_cumulative_and_may_be_absent(self):
+        data = fixture()
+        row = data["trials"][0]
+        row["host"]["summary"]["targetKbps"] = dict(median=1000)
+        self.assertIn("| 1000.0 | — | — | — |", markdown(data))
+        row["receiver"]["media"] = {"recent": [
+            dict(overflows=1, discarded=10, refused=1), dict(overflows=1, discarded=15, refused=2)]}
+        self.assertIn("| 1000.0 | 1.0 | 15.0 | 2.0 |", markdown(data))
+
     def test_cost_and_quality_changes_are_paired(self):
         data = fixture()
         row = data["trials"][0]
