@@ -1,0 +1,89 @@
+import unittest
+from copy import deepcopy
+
+from benchmark import plan, PROFILES, extract_host
+from report import validate, markdown, compare
+
+
+def fixture():
+    profile = next(plan(["healthy-5g"], 1, 15))
+    row = dict(profile=profile, client=dict(profile, submitted=600, cursorSamples=800,
+                submissionFps=40, stalls250=1, longestGapMs=333, intervalP95Ms=25, stalledMs=233),
+               host=dict(path="internet", width=1920, height=1080, codec="HEVC", fps=60,
+                         maximumKbps=5000, summary=dict(datagrams=8000)),
+               network=dict(profile, packets=105, delivered=95, sendErrors=0, randomDrops=1, queueDrops=2,
+                            outageDrops=3, pending=4, elapsedMs=15005), receiver=dict(origin="clientStop"), sender={})
+    return dict(schema=1, workload="scroll-v1", startedUTC="test", fixture=dict(cpu="test", device="test",
+                video="fixture"), revisions={}, planned=1, trials=[row])
+
+
+class RunnerTests(unittest.TestCase):
+    def test_profiles_use_identical_seeds_each_round(self):
+        rows = list(plan(list(PROFILES), 5, 15))
+        self.assertEqual(len(rows), 30)
+        for name in PROFILES:
+            self.assertEqual([r["seed"] for r in rows if r["scenario"] == name], list(range(1001, 1006)))
+        self.assertNotEqual(rows[0]["scenario"], rows[6]["scenario"])
+        self.assertTrue(all(e["endMs"] < 12000 for r in rows for e in r["events"]))
+
+    def test_uses_final_record_only(self):
+        with self.assertRaises(RuntimeError):
+            extract_host('{"event":"progress"}')
+        self.assertEqual(extract_host('prefix\n{"event":"progress"}\n{"event":"finished"}\nfooter'),
+                         {"event": "finished"})
+
+    def test_invalid_runs_cannot_look_like_success(self):
+        row = fixture()["trials"][0]
+        validate(row)
+        for section, key, value in [("network", "seed", 777), ("network", "pending", 0),
+                                    ("client", "durationMs", 100), ("host", "width", 1280),
+                                    ("network", "elapsedMs", 100), ("client", "cursorSamples", 0),
+                                    ("receiver", "origin", "controlTimeout")]:
+            altered = deepcopy(row)
+            altered[section][key] = value
+            with self.assertRaises(ValueError):
+                validate(altered)
+
+    def test_outage_really_dropped_traffic(self):
+        row = fixture()["trials"][0]
+        row["profile"]["events"] = [{"outage": True}]
+        row["network"].update(outageDrops=0, delivered=98)
+        with self.assertRaises(ValueError):
+            validate(row)
+
+    def test_rejects_unmatched_workload_device_seed_or_duration(self):
+        for field in ["workload", "fixture", "seed", "durationMs", "planned"]:
+            b = fixture()
+            if field in b:
+                b[field] = "changed"
+            else:
+                b["trials"][0]["profile"][field] = 2
+            with self.assertRaises(ValueError):
+                compare(fixture(), b)
+
+    def test_pairing_is_by_seed_and_reports_spread(self):
+        data = fixture()
+        second = deepcopy(data["trials"][0])
+        second["profile"]["seed"] += 1
+        second["client"]["submissionFps"] += 12
+        data["trials"].append(second)
+        data["planned"] = 2
+        other = deepcopy(data)
+        other["trials"].reverse()
+        other["trials"][0]["client"]["submissionFps"] += 4
+        self.assertIn("+2.000 [+0.000, +4.000]", compare(data, other))
+        self.assertIn("2/2", markdown(data))
+
+    def test_disconnect_and_missing_trial_are_explicit(self):
+        ended = fixture()
+        ended["trials"][0]["client"]["unexpectedEnd"] = "lost"
+        self.assertIn("0/1 | 1 | 0", markdown(ended))
+        self.assertIn("incomplete", compare(fixture(), ended))
+        missing = fixture()
+        missing["trials"][0]["failed"] = "TimeoutError"
+        self.assertIn("0/1 | 0 | 1", markdown(missing))
+        self.assertIn("incomplete", compare(fixture(), missing))
+
+
+if __name__ == "__main__":
+    unittest.main()

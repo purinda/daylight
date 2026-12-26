@@ -1,0 +1,29 @@
+{
+  "excellent-lan": {
+    "rttMs": 5, "jitterMs": 0, "capacityKbps": 100000, "lossPpm": 0, "events": []
+  },
+  "typical-wifi": {
+    "rttMs": 20, "jitterMs": 3, "capacityKbps": 40000, "lossPpm": 500, "events": []
+  },
+  "healthy-5g": {
+    "rttMs": 150, "jitterMs": 12, "capacityKbps": 18000, "lossPpm": 1000, "events": []
+  },
+  "congested-5g": {
+    "rttMs": 150, "jitterMs": 16, "capacityKbps": 18000, "lossPpm": 1000,
+    "events": [
+      {"startMs": 3000, "endMs": 7000, "capacityKbps": 1500},
+      {"startMs": 3500, "endMs": 4000, "lossPpm": 20000},
+      {"startMs": 8000, "endMs": 8400, "lossPpm": 20000}
+    ]
+  },
+  "unstable-mobile": {
+    "rttMs": 175, "jitterMs": 35, "capacityKbps": 12000, "lossPpm": 3000,
+    "events": [
+      {"startMs": 4000, "endMs": 5400, "outage": true},
+      {"startMs": 9500, "endMs": 10000, "outage": true}
+    ]
+  },
+  "long-distance": {
+    "rttMs": 300, "jitterMs": 10, "capacityKbps": 18000, "lossPpm": 1000, "events": []
+  }
+}
