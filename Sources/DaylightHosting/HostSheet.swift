@@ -176,7 +176,7 @@ private struct HostSessionDetails: View {
     var body: some View {
         Text("Session Details").font(.title2.bold())
         HostIdentityCard(name: model.deviceName, address: model.sessionAddress, state: "Connected")
-        row("Display", "display", model.display?.title ?? "")
+        row("Display", "display", model.sharedDisplay?.title ?? "")
         row("Keyboard and mouse", "keyboard", model.access.input ? "On" : "Off")
         row("System audio", "speaker.wave.2", model.access.audio ? "On" : "Off")
         let clipboard = sharing.permissions.direction(.sendText, .receiveText)

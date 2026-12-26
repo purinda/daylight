@@ -16,8 +16,8 @@ protocol HostMediaSource: AnyObject, Sendable {
     func stop()
 }
 
-/// Only a local authorization supplies this configuration. A remote
-/// launch may negotiate a stream size, never change the selected display.
+/// The host supplies the desktop and any displays this launch may select.
+/// Legacy sessions and hosts without a selection always use the initial one.
 struct HostDesktop: Sendable {
     typealias Open = @Sendable (_ width: Int, _ height: Int, _ fps: Int,
                                 _ failed: @escaping @Sendable () -> Void) throws -> HostMediaSource
@@ -30,6 +30,7 @@ struct HostDesktop: Sendable {
     let pointer: Pointer?
     let cursor: HostCursorSource?
     var open: Open
+    var displays: HostDisplaySelection?
 
     // The datagram boundary sees sealed packets only. Exercising loss here
     // leaves encoding, sequencing, parity and the client's decoder intact.

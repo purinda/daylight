@@ -78,6 +78,10 @@ package final class HostPanelModel: ObservableObject {
 
     private let host: EmbeddedHost?
     private let configuration: HostConfigurationSource
+    private var previewEnabled = false
+    private var runDisplays: HostDisplays?
+    private var displayChanges: AnyCancellable?
+    @Published private var activeDisplay: HostDisplayChoice?
     private let identity: HostIdentityStore
     private let desktop: DesktopFactory
     private let internet: HostInternetSource
@@ -98,6 +102,7 @@ package final class HostPanelModel: ObservableObject {
                   name: computer ?? "Daylight Mac", hostname: local.map { "\($0).local" } ?? "") { display, access, gate in
             .display(display, systemAudio: access.audio, remoteInput: access.input, gate: gate)
         }
+        previewEnabled = true
     }
 
     init(host: EmbeddedHost?, configuration: HostConfigurationSource, identity: HostIdentityStore,
@@ -162,6 +167,8 @@ package final class HostPanelModel: ObservableObject {
         return false
     }
 
+    var canPreviewDisplays: Bool { previewEnabled && configuration.screenAccess() }
+    var sharedDisplay: HostDisplayChoice? { connected ? activeDisplay ?? display : display }
     var display: HostDisplayChoice? { displays.first { $0.id == displayID } }
     var network: HostNetworkChoice? { networks.first { $0.id == networkID } }
     var address: String { peer.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -235,12 +242,13 @@ package final class HostPanelModel: ObservableObject {
 
     func refreshDisplays() {
         let choices = configuration.displays()
-        if (hosting || starting || reviewingBeforeStart), !choices.contains(where: { $0.id == displayID }) {
+        let stillPresent = runDisplays?.retain(choices) ?? choices.contains { $0.id == displayID }
+        if (hosting || starting || reviewingBeforeStart), !stillPresent {
             stop()
             issue = "The selected display disconnected. Select a display and start hosting again."
         }
         displays = choices
-        if display == nil { displayID = choices.first?.id }
+        if display == nil { displayID = runDisplays?.first.display.id ?? choices.first?.id }
     }
 
     func checkSettings() {
@@ -289,9 +297,14 @@ package final class HostPanelModel: ObservableObject {
         }
         // Every run can serve an internet desktop, so configuring the account
         // later needs no restart. Only answered requests ever reach it.
+        let screens = HostDisplays(choices: displays, first: display)
+        runDisplays = screens
+        // The hosting session outlives the sidebar view.
+        displayChanges = NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .receive(on: DispatchQueue.main).sink { [weak self] _ in self?.refreshDisplays() }
         let policy = HostRuntime.SavedHosting(inputReady: mode == .normal,
                                               directMedia: internet.media) { [desktop] access in
-            desktop(display.id, access, access.input ? gate : nil)
+            screens.desktop { desktop($0, access, access.input ? gate : nil) }
         }
         starting = true
         lifetime = Task { [weak self, name, identity, advertise] in
@@ -326,6 +339,8 @@ package final class HostPanelModel: ObservableObject {
             } catch {
                 guard let self, !Task.isCancelled else { return }
                 controls.end()
+                runDisplays = nil
+                displayChanges = nil
                 starting = false
                 switch error {
                 case HostRuntime.SetupRequired.review(let list):
@@ -386,6 +401,9 @@ package final class HostPanelModel: ObservableObject {
         lifetime?.cancel()
         lifetime = nil
         host?.stop()
+        runDisplays = nil
+        activeDisplay = nil
+        displayChanges = nil
         controls.end()
         clearAccess()
         run = nil
@@ -421,6 +439,8 @@ package final class HostPanelModel: ObservableObject {
     }
 
     private func apply(_ status: HostActivity) {
+        let active = runDisplays?.active.display
+        if activeDisplay != active { activeDisplay = active }
         loadDevices(status.devices)
         if blockedAttempt != status.blockedAttempt {
             blockedAttempt = status.blockedAttempt
