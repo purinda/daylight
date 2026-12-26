@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "workload": "scroll-v1",
+  "startedUTC": "2026-12-26T07:13:57.750746+00:00",
+  "fixture": {
+    "cpu": "Apple M4 Pro",
+    "os": "27.3",
+    "xcode": "Xcode 27.3\nBuild version 27C47",
+    "device": "iPhone 18 Pro",
+    "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-27-3",
+    "hostBuild": "release+metrics",
+    "clientBuild": "debug-O+diagnostics",
+    "video": "1920x1080 HEVC 60 fps 5000 kbps",
+    "path": "loopback-internet"
+  },
+  "planned": 1,
+  "revisions": {
+    "daylight": {
+      "commit": "665b6213870a70e5dd53e6e63120f16727b1e01e",
+      "dirty": false
+    },
+    "daylight-ios": {
+      "commit": "626f684249be2a0daaab232ef32d286448bdd1ac",
+      "dirty": false
+    },
+    "daylight-kit": {
+      "commit": "35b4ca28c51faa491a7500e98c410150de8c4d0a",
+      "dirty": false
+    }
+  },
+  "streamingBaseline": {
+    "daylight": "9deaacf85ab1c5ce90b0a49cbf9aff9f09619a22",
+    "daylight-ios": "a8cc26868cb639448828a6fcf7ac96488023ded6",
+    "daylight-kit": "35b4ca28c51faa491a7500e98c410150de8c4d0a"
+  },
+  "trials": [
+    {
+      "profile": {"rttMs":150,"jitterMs":12,"capacityKbps":18000,"lossPpm":1000,"events":[],"seed":1001,"scenario":"healthy-5g","durationMs":150000},
+      "host": {"path":"internet","codec":"HEVC","fps":60,"height":1080,"width":1920,"maximumKbps":5000,"summary":{"seconds":150.80642533300002,"hostFrameMS":{"p95":15.646625,"p99":16.936959,"median":13.630458,"count":8851},"keyframeSendMS":{"p95":848.745042,"count":4,"median":826.6565415,"p99":848.745042},"keyframeBytes":{"p95":183232,"count":4,"median":179060.5,"p99":183232},"targetKbps":{"p95":1000,"count":1508,"median":1000,"p99":1000},"pacingKbps":{"p95":2500,"count":1508,"median":2500,"p99":2500},"requestToDecodeMS":{"p95":1310,"count":3,"median":895,"p99":1310},"queueMS":{"p95":69,"p99":187,"median":9,"count":1508},"roundTripMS":{"p95":185.092958,"count":75,"median":150.828125,"p99":1072.979666},"rttChangeMS":{"p95":153.98183300000002,"count":74,"median":9.5701665,"p99":924.232457},"missedPings":0,"stackBlockedMS":0,"datagrams":78745,"missing":84,"skippedFrames":33,"pacerSkippedTicks":197,"recoveredPackets":14,"concealedAudio":30}},
+      "sender": {"cpuPercent":25.084865228843505,"peakRSSBytes":78086144,"surfaceMS":{"count":8853,"p95":0.701333,"median":0.223542,"p99":1.354666},"pictures":8852,"heldBack":202,"keyframeRequests":13,"reports":1509,"sendErrors":0,"bitrateKbps":1000},
+      "client": {"scenario":"healthy-5g","seed":1001,"durationMs":150001.094583,"startupMs":1688.287958,"decoded":8762,"submitted":7593,"replaced":1169,"submissionFps":50.61963061741907,"intervalP50Ms":16.670207999999548,"intervalP95Ms":33.3655829999916,"intervalP99Ms":83.41391599999952,"longestGapMs":1366.3876250000176,"stalls100":46,"stalls250":4,"stalledMs":4072.694125999995,"cursorSamples":9000,"cursorP95Ms":0.177625,"correctionSamples":8293,"correctionP95Px":1,"patchSamples":600,"patchPsnrDb":68.05667952013775,"cpuPercent":38.46107267442459,"peakRSSBytes":486326272},
+      "network": {"scenario":"healthy-5g","seed":1001,"packets":120685,"delivered":120511,"queueDrops":0,"randomDrops":114,"outageDrops":0,"pending":60,"sendErrors":0,"elapsedMs":150042.739625,"peakQueueMs":12.854461,"maxSchedulerLagMs":11.19496,"meanDelayMs":75.15047074891957,"maxDelayMs":95.215458,"bytes":43698075,"deliveredBytes":43634041},
+      "receiver": {"origin":"clientStop","reason":"disconnected","controlSilenceMs":16,"durationMs":150974,"media":{"recent":[{"overflows":1,"discarded":37,"refused":0,"decoded":8771,"ageMs":74}]}}
+    }
+  ]
+}

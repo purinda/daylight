@@ -82,3 +82,12 @@ Cursor timing ends at the local UI update. Neither cursor nor frame timing confi
 Cursor coverage is the fraction of scheduled positions that moved the local pointer. Comparisons with less than 95% coverage omit cursor timing.
 
 The host samples from the first frame through teardown. Client and network measurement start after warmup. These are synthetic links and a simulator. See docs/benchmarks.md for limits.
+
+## Separate 150-second healthy 5G trial
+
+The [longer trial](healthy-5g-150s.json) ran past the two-minute mark and
+ended on schedule. It averaged 50.6 frame submissions per second. Four gaps
+exceeded 250 ms, with a maximum of 1.37 s. The receiver reported one decoder
+queue overflow, 33 skipped pictures and three completed recoveries. Median
+control RTT was 150.8 ms. This one run cannot rule out intermittent disconnects
+on a physical cellular connection. It is excluded from the tables above.

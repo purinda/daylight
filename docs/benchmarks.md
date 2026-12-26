@@ -26,7 +26,8 @@ The tool never selects a physical device or creates a simulator.
 ./Scripts/benchmark.sh --scenario all
 ./Scripts/benchmark.sh --scenario congested-5g --compare baseline
 ./Scripts/benchmark.sh --scenario unstable-mobile --repeats 1 --duration 20
-./Scripts/benchmark.sh --scenario healthy-5g --repeats 1 --duration 150
+./Scripts/benchmark.sh --scenario healthy-5g --repeats 1 --duration 150 \
+  --compare Benchmarks/healthy-5g-150s.json
 ./Scripts/benchmark.sh --report Benchmarks/baseline.json
 # Set RUN to the results folder printed by an earlier five-repeat run.
 ./Scripts/benchmark.sh --report "$RUN/results.json" --compare baseline
