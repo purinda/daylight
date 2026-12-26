@@ -87,6 +87,21 @@ final class HostRuntime: @unchecked Sendable {
         let desktop: @Sendable (HostAccess) -> HostDesktop
         /// Encodes and sends a direct desktop. Without it, direct launches are refused.
         let directMedia: DirectHostMediaFactory?
+        #if DAYLIGHT_REFERENCE_STREAM
+        // A policy cannot be re-labelled as a field test after it has
+        // acquired a real desktop factory. Only this factory sets the bit.
+        private(set) var referenceOnly = false
+
+        static func referenceHost(output: URL? = nil) -> Self {
+            // Keep stored grants and future PIN defaults unchanged. A saved
+            // input grant cannot create a sink on this synthetic desktop.
+            var policy = Self(inputReady: true, directMedia: DirectMediaSender.make) { _ in
+                ReferenceHost(output: output).desktop
+            }
+            policy.referenceOnly = true
+            return policy
+        }
+        #endif
 
         init(inputReady: Bool, directMedia: DirectHostMediaFactory? = nil,
              desktop: @escaping @Sendable (HostAccess) -> HostDesktop) {
@@ -302,6 +317,16 @@ final class HostRuntime: @unchecked Sendable {
                 bind: @escaping HostNetwork.Bind = HostNetwork.bind) async throws -> HostRun {
         try Task.checkCancellation()
         guard !name.utf8.contains(0), streaming || (!sharing && !allowHEVC) else { throw Failure.invalidConfiguration }
+        #if DAYLIGHT_REFERENCE_STREAM
+        // Ordinary isolated integration tests still run on loopback. Never
+        // expose their configurable desktops on a real interface.
+        guard route.interface == nil || savedHosting?.referenceOnly == true else {
+            throw Failure.invalidConfiguration
+        }
+        if savedHosting?.referenceOnly == true && (sharing || !streaming || !allowHEVC) {
+            throw Failure.invalidConfiguration
+        }
+        #endif
         let generation = UUID()
         // Keychain access can require user interaction on a new build. Leave
         // the control queue free so stop and sleep can cancel the pending run.
@@ -643,6 +668,11 @@ final class HostRuntime: @unchecked Sendable {
         // its own earlier desktop, so every direct launch starts afresh.
         if service.current != nil { return .failure(.busy) }
         guard let directMedia = saved.directMedia else { return .failure(.unavailable) }
+        #if DAYLIGHT_REFERENCE_STREAM
+        if saved.referenceOnly && !ReferenceHost.accepts(request, hevcAvailable: service.hevc != nil) {
+            return .failure(.invalidRequest)
+        }
+        #endif
         // Bitrates are preferences. Size and rate must match exactly, as on LAN.
         let bitrates = DirectMediaConfiguration.bitrates
         let maximum = min(max(request.maximumBitrateKbps, bitrates.lowerBound), bitrates.upperBound)
@@ -739,6 +769,12 @@ final class HostRuntime: @unchecked Sendable {
         // The control listener rejects NUL and duplicate fields before dispatch.
         let fingerprint = peer.map { Array(SHA256.hash(data: $0)) } ?? []
         let launching = path == "/launch" || path == "/resume"
+        #if DAYLIGHT_REFERENCE_STREAM
+        // A GameStream/RTSP fallback is not a direct measurement.
+        if launching && service.savedHosting?.referenceOnly == true {
+            return .init(#"<root status_code="403"/>"#)
+        }
+        #endif
         var approvalID: UUID?
         var inputAllowed: Bool?
         var next: HostedStream?

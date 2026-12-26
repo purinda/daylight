@@ -99,6 +99,10 @@ struct HostDisplayPicker: View {
 /// the numbered placeholder usable. Only Start Hosting requests access.
 enum HostDisplayThumbnails {
     static func capture(_ ids: [CGDirectDisplayID]) async -> [CGDirectDisplayID: CGImage] {
+        #if DAYLIGHT_REFERENCE_STREAM
+        // No screen capture in this build, even if a future picker requests it.
+        return [:]
+        #else
         guard !ids.isEmpty, !Task.isCancelled, CGPreflightScreenCaptureAccess(),
               let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false),
               let app = content.applications.first(where: { $0.processID == getpid() }) else { return [:] }
@@ -115,5 +119,6 @@ enum HostDisplayThumbnails {
                                                                                   configuration: configuration)
         }
         return images
+        #endif
     }
 }

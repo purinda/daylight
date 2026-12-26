@@ -1,10 +1,17 @@
+#if DAYLIGHT_HOST_TESTS || DAYLIGHT_REFERENCE_STREAM
 import CoreGraphics
 import CoreText
 import CoreVideo
 import Darwin
 import Foundation
 import os
+#if DAYLIGHT_HOST_TESTS
 @testable import DaylightHosting
+#endif
+
+// This file is linked into the host module for dedicated field builds.
+// Ordinary builds compile the fixture only in the test target.
+#if !DAYLIGHT_REFERENCE_STREAM || !DAYLIGHT_HOST_TESTS
 
 /// A scrolling synthetic dashboard. Draw the reference document once, then
 /// scroll its rows into video-range NV12 buffers on the serial video worker.
@@ -227,6 +234,9 @@ final class BenchmarkReference: Sendable {
     }
 }
 
+#endif
+
+#if DAYLIGHT_HOST_TESTS
 /// Includes the fixture and simulated network in this process. Darwin
 /// reports resident high-water usage in bytes, including startup.
 struct BenchmarkUsage {
@@ -252,3 +262,5 @@ struct BenchmarkUsage {
         return 100 * (cpuSeconds - previous.cpuSeconds) / elapsed
     }
 }
+#endif
+#endif

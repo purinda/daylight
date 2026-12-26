@@ -37,7 +37,13 @@ enum DirectControlError: Error, Equatable {
 /// A client's request. The host treats every field as a preference and
 /// answers with the configuration it actually uses.
 struct DirectLaunchRequest: Equatable, Sendable {
+    #if DAYLIGHT_REFERENCE_STREAM
+    // A diagnostic phone must not launch a real desktop (or vice versa).
+    // DaylightKit requires this version in both the request and reply.
+    static let version: UInt8 = 0xf2
+    #else
     static let version: UInt8 = 1
+    #endif
     static let size = 18
 
     /// Part of the version 1 format. A host ends a device's earlier desktop

@@ -7,7 +7,13 @@ import os
 /// The worker sorts samples and writes JSON away from both streaming queues.
 final class DirectHostMetrics: Sendable {
     static let seconds = 300
+    #if DAYLIGHT_REFERENCE_STREAM
+    // A Finder launch does not inherit the environment of the build shell.
+    static let enabled = true
+    var referenceMeasurements: Measurements? { state.withLock { $0 } }
+    #else
     static let enabled = ProcessInfo.processInfo.environment["DAYLIGHT_HOST_METRICS"] == "1"
+    #endif
     private static let output = DispatchQueue(label: "app.daylight.host.metrics", qos: .utility)
 
     /// A short-lived test process waits for the final report after stopping its host.

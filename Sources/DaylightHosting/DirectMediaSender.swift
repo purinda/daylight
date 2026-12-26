@@ -152,6 +152,12 @@ final class DirectMediaSender: @unchecked Sendable {
 
     var statistics: Statistics { counters.withLock { $0 } }
 
+    #if DAYLIGHT_REFERENCE_STREAM
+    /// Call only after stop. A surface read already queued on this worker
+    /// can finish after the encoder stops, so settle it before saving IDs.
+    func settleReferenceFrames() { videoWorker.sync {} }
+    #endif
+
     /// Open the desktop source and start streaming once it runs. Returns
     /// once every datagram of the first picture, a keyframe, has gone to
     /// the link, as a LAN stream opens input only after its first keyframe.

@@ -72,6 +72,9 @@ final class DirectHostSession: @unchecked Sendable {
     #if DEBUG || DAYLIGHT_HOST_METRICS
     private var metricsStarted: ContinuousClock.Instant?
     #endif
+    #if DAYLIGHT_REFERENCE_STREAM
+    private var referenceStart: ReferenceHost.Start?
+    #endif
     private var phase = Phase.idle {
         didSet { if phase == .ended { endedFlag.withLock { $0 = true } } }
     }
@@ -261,6 +264,14 @@ final class DirectHostSession: @unchecked Sendable {
         guard let granted = admission, let media else { return finish(.protocolError, notify: true) }
         phase = .starting
         let configuration = granted.reply.media
+        #if DAYLIGHT_REFERENCE_STREAM
+        if granted.desktop.reference != nil {
+            referenceStart = ReferenceHost.Start()
+            // Bound the host even when a connected controller never ends
+            // its 150-second run or keeps sending feedback after a stall.
+            schedule(after: ReferenceHost.limit) { [weak self] in self?.finish(.timedOut, notify: true) }
+        }
+        #endif
         currentDesktop = granted.desktop
         let sample = wantsCursor && granted.reply.inputAllowed && granted.desktop.input != nil
             ? granted.desktop.cursor?.begin() : nil
@@ -341,10 +352,25 @@ final class DirectHostSession: @unchecked Sendable {
         guard phase != .ended else { return }
         phase = .ended
         cancelTimers()
+        #if DAYLIGHT_REFERENCE_STREAM
+        let measurements = channel.hostMetrics?.referenceMeasurements
+        #endif
         #if DEBUG || DAYLIGHT_HOST_METRICS
         reportMetrics(ending: true)
         #endif
         media?.stop()
+        #if DAYLIGHT_REFERENCE_STREAM
+        if let start = referenceStart, let reference = admission?.desktop.reference,
+           let sender = media as? DirectMediaSender {
+            sender.settleReferenceFrames()
+            do {
+                try reference.finish(start: start, local: source != nil, counters: sender.statistics,
+                                     measurements: measurements)
+            } catch {
+                Logger(subsystem: "app.daylight", category: "benchmark").error("Could not write host measurements")
+            }
+        }
+        #endif
         media = nil
         handoff = nil
         currentDesktop = nil

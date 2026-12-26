@@ -38,11 +38,24 @@ if [ "$#" -ne 0 ]; then
   exit 2
 fi
 
+if [ "${DAYLIGHT_REFERENCE_STREAM:-}" = 1 ]; then
+  if [ "$identity" = - ] || [ "$distribution" = true ] || [ "$configuration" != release ] ||
+     [ "${DAYLIGHT_HOST_METRICS:-}" != 1 ]; then
+    echo "The generated desktop requires DAYLIGHT_HOST_METRICS=1 and release --local with a development signature." >&2
+    exit 2
+  fi
+  # Never leave a test-only desktop in the normal local build location.
+  app=.build/daylight-host-app/reference/Daylight.app
+fi
+
 ./Scripts/prepare-dependencies.sh
 # Opt in to host measurements on an optimised local build only. Distribution
 # builds never include the recorder, even if the variable is set in the shell.
 if [ "${DAYLIGHT_HOST_METRICS:-}" = 1 ] && [ "$identity" != - ] && [ "$distribution" = false ]; then
   set -- -Xswiftc -DDAYLIGHT_HOST_METRICS
+  if [ "${DAYLIGHT_REFERENCE_STREAM:-}" = 1 ]; then
+    set -- "$@" -Xswiftc -DDAYLIGHT_REFERENCE_STREAM
+  fi
 fi
 swift build --scratch-path "$scratch" -c "$configuration" --product Daylight "$@"
 bin=$(swift build --scratch-path "$scratch" -c "$configuration" --show-bin-path)

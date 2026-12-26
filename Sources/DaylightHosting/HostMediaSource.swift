@@ -31,6 +31,9 @@ struct HostDesktop: Sendable {
     let cursor: HostCursorSource?
     var open: Open
     var displays: HostDisplaySelection?
+    #if DAYLIGHT_REFERENCE_STREAM
+    var reference: ReferenceHost?
+    #endif
 
     // The datagram boundary sees sealed packets only. Exercising loss here
     // leaves encoding, sequencing, parity and the client's decoder intact.

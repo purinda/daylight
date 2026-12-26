@@ -79,6 +79,9 @@ package final class HostPanelModel: ObservableObject {
     private let host: EmbeddedHost?
     private let configuration: HostConfigurationSource
     private var previewEnabled = false
+    #if DAYLIGHT_REFERENCE_STREAM
+    private var referenceOnly = false
+    #endif
     private var runDisplays: HostDisplays?
     private var displayChanges: AnyCancellable?
     @Published private var activeDisplay: HostDisplayChoice?
@@ -98,11 +101,22 @@ package final class HostPanelModel: ObservableObject {
     package convenience init(host: EmbeddedHost?) {
         let computer = SCDynamicStoreCopyComputerName(nil, nil) as String?
         let local = SCDynamicStoreCopyLocalHostName(nil) as String?
+        #if DAYLIGHT_REFERENCE_STREAM
+        var configuration = HostConfigurationSource.live
+        configuration.displays = { [HostDisplayChoice(id: 0, title: "Reference stream")] }
+        self.init(host: host, configuration: configuration, identity: HostIdentityStore(storage: HostKeychainStorage()),
+                  name: computer ?? "Daylight Mac", hostname: local.map { "\($0).local" } ?? "") { _, _, _ in
+            // A real desktop factory is never available, even on an error.
+            HostDesktop { _, _, _, _ in throw HostRuntime.Failure.invalidConfiguration }
+        }
+        referenceOnly = true
+        #else
         self.init(host: host, configuration: .live, identity: HostIdentityStore(storage: HostKeychainStorage()),
                   name: computer ?? "Daylight Mac", hostname: local.map { "\($0).local" } ?? "") { display, access, gate in
             .display(display, systemAudio: access.audio, remoteInput: access.input, gate: gate)
         }
         previewEnabled = true
+        #endif
     }
 
     init(host: EmbeddedHost?, configuration: HostConfigurationSource, identity: HostIdentityStore,
@@ -280,6 +294,14 @@ package final class HostPanelModel: ObservableObject {
         guard canStart, sheet == nil, let host, let display, let route = network?.route(peer: address) else { return }
         issue = nil
         permission = nil
+        #if DAYLIGHT_REFERENCE_STREAM
+        if referenceOnly {
+            // No capture or accessibility preflight, previews, input gate,
+            // physical screen list, switch observer or sharing listener.
+            listen(host, mode: mode, route: route, policy: .referenceHost(), sharing: false)
+            return
+        }
+        #endif
         guard configuration.screenAccess() || configuration.requestScreenAccess() else {
             issue = "Allow Screen Recording in System Settings, then try again."
             permission = .screenRecording
@@ -306,11 +328,16 @@ package final class HostPanelModel: ObservableObject {
                                               directMedia: internet.media) { [desktop] access in
             screens.desktop { desktop($0, access, access.input ? gate : nil) }
         }
+        listen(host, mode: mode, route: route, policy: policy, sharing: true)
+    }
+
+    private func listen(_ host: EmbeddedHost, mode: StartMode, route: HostRoute,
+                        policy: HostRuntime.SavedHosting, sharing: Bool) {
         starting = true
         lifetime = Task { [weak self, name, identity, advertise] in
             do {
                 try Task.checkCancellation()
-                let run = try await host.start(name: name, on: route, streaming: true, sharing: true,
+                let run = try await host.start(name: name, on: route, streaming: true, sharing: sharing,
                                                advertise: advertise, allowHEVC: true, lanStore: identity,
                                                savedHosting: policy)
                 let initial = await run.activity()
@@ -478,6 +505,10 @@ package final class HostPanelModel: ObservableObject {
             if session?.id != current.id {
                 clearAccess()
                 access = permissions[current.peer] ?? HostAccess()
+                #if DAYLIGHT_REFERENCE_STREAM
+                // Only the active session changes. Leave saved grants alone.
+                if referenceOnly { access = HostAccess(connections: access.connections) }
+                #endif
                 selectedDevice = devices.first { $0.id == current.peer }
                 issue = nil
             }

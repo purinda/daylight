@@ -22,6 +22,24 @@ final class DirectControlTests: XCTestCase {
         return try DirectControlFrame.decode(kind, frame.dropFirst(DirectControlFrame.headerSize))
     }
 
+    func testRegularAndGeneratedDesktopsCannotLaunchEachOther() throws {
+        #if DAYLIGHT_REFERENCE_STREAM
+        let expected: UInt8 = 0xf2
+        #else
+        let expected: UInt8 = 1
+        #endif
+        var other = request.wire
+        XCTAssertEqual(other[0], expected)
+        other[0] = expected == 1 ? 0xf2 : 1
+        XCTAssertThrowsError(try DirectLaunchRequest(wire: other)) {
+            XCTAssertEqual($0 as? DirectRefusal, .unsupportedVersion)
+        }
+        var response = try reply().wire
+        XCTAssertEqual(response[0], expected)
+        response[0] = other[0]
+        XCTAssertThrowsError(try DirectLaunchReply(wire: response))
+    }
+
     func testEveryMessageKindRoundTripsExactly() throws {
         let messages: [DirectControlMessage] = [
             .launch(request), .launched(try reply()), .refused(.busy), .play, .input(Data([0, 0, 0, 0x06, 2, 0, 0, 0, 1])),

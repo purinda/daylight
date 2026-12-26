@@ -30,6 +30,9 @@ import XCTest
 /// routers. A measuring/armed handshake starts the timed network events.
 /// The fixture never records input, taps a real screen or hosts off loopback.
 ///
+/// In a dedicated reference build, DAYLIGHT_REFERENCE_STREAM=1 exercises
+/// the app's restricted host policy on loopback. Its trace is field-host.json.
+///
 /// With `DAYLIGHT_OTHER_CLIENT_SHARING=1`, the client sends a copy and
 /// file first. This test writes `sharing-received` after checking both
 /// and `sharing-sent` once the return file is acknowledged. Both markers
@@ -180,12 +183,18 @@ final class OtherClientTests: LoopbackTestCase {
         }
         let directory = URL(fileURLWithPath: path, isDirectory: true)
         let seconds = environment["DAYLIGHT_OTHER_CLIENT_SECONDS"].flatMap(Int.init) ?? 60
-        let sharing = environment["DAYLIGHT_OTHER_CLIENT_SHARING"] == "1" ? try SharingCheck(in: directory) : nil
-        defer { sharing?.stop() }
+        let field = environment["DAYLIGHT_REFERENCE_STREAM"] == "1"
         let benchmarking = environment["DAYLIGHT_BENCHMARK"] == "1"
+        let checkSharing = environment["DAYLIGHT_OTHER_CLIENT_SHARING"] == "1"
+        guard !field || (!benchmarking && !checkSharing) else { throw HostRuntime.Failure.invalidConfiguration }
+        #if !DAYLIGHT_REFERENCE_STREAM
+        guard !field else { throw HostRuntime.Failure.invalidConfiguration }
+        #endif
+        let sharing = checkSharing ? try SharingCheck(in: directory) : nil
+        defer { sharing?.stop() }
         let profile = benchmarking ? try Data(contentsOf: directory.appending(component: "profile.json")) : nil
         let reference = try profile.flatMap { try BenchmarkReference.from(profile: $0) }
-        let input = try WrittenInput(benchmarking ? nil : directory.appendingPathComponent("input"))
+        let input = try WrittenInput(benchmarking || field ? nil : directory.appendingPathComponent("input"))
         let media = DirectMediaTaps()
         let preparation = BenchmarkDesktop.Preparation()
         let host = try XCTUnwrap(EmbeddedHost(workspace: NotificationCenter(),
@@ -199,7 +208,7 @@ final class OtherClientTests: LoopbackTestCase {
         let studio = HostDisplayChoice(id: 71, title: "Studio")
         let laptop = HostDisplayChoice(id: 48, title: "Laptop")
         let screens = HostDisplays(choices: [laptop, studio], first: studio)
-        let settings = HostRuntime.SavedHosting(inputReady: true, directMedia: media.host) { access in
+        let standard = HostRuntime.SavedHosting(inputReady: true, directMedia: media.host) { access in
             screens.desktop { id in
                 let factory: HostInputFactory?
                 if access.input { factory = { _, _ in input } } else { factory = nil }
@@ -220,7 +229,13 @@ final class OtherClientTests: LoopbackTestCase {
                 return HostDesktop(input: factory, pointer: { input.place(width: $0, height: $1) }, cursor: cursor, open: open)
             }
         }
-        let run = try await host.start(name: "Harbor", on: .loopback, streaming: true, sharing: true,
+        #if DAYLIGHT_REFERENCE_STREAM
+        let fieldOutput = directory.appending(component: "field-host.json")
+        let settings = field ? HostRuntime.SavedHosting.referenceHost(output: fieldOutput) : standard
+        #else
+        let settings = standard
+        #endif
+        let run = try await host.start(name: "Harbor", on: .loopback, streaming: true, sharing: !field,
                                        allowHEVC: true, savedHosting: settings)
         let internet: LoopbackInternet?
         if let profile {
@@ -294,6 +309,14 @@ final class OtherClientTests: LoopbackTestCase {
             let counters = try XCTUnwrap(internet?.benchmarkReport())
             try counters.write(to: directory.appending(component: "network.json"), options: .atomic)
         }
+        #if DAYLIGHT_REFERENCE_STREAM
+        if field {
+            XCTAssertNil(run.sharing())
+            host.stop()
+            XCTAssertTrue(FileManager.default.fileExists(atPath: fieldOutput.path), "Missing field trace")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appending(component: "input").path))
+        }
+        #endif
         XCTAssertTrue(isApproved, "No client came")
         if let internet {
             XCTAssertTrue(servedInternetLink, "The host did not serve an authenticated Internet link")

@@ -28,7 +28,8 @@ hostingTargets = [
         dependencies: ["Daylight", "DaylightHosting", "DaylightHosts", "DaylightPairing",
                        "DaylightDesktop", "DaylightStream", "DaylightClipboard", "DaylightDiscovery",
                        "ContactsGuard"],
-        resources: [.copy("Fixtures")]
+        resources: [.copy("Fixtures")],
+        swiftSettings: [.define("DAYLIGHT_HOST_TESTS")]
     )
 ]
 #endif
