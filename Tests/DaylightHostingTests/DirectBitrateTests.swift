@@ -187,6 +187,37 @@ final class DirectBitrateTests: XCTestCase {
     /// Reports in each second of simulated time.
     private static let perSecond = Int(1_000_000_000 / DirectMediaFeedback.reportInterval)
 
+    #if DAYLIGHT_HOST_METRICS
+    func testDeliveryPacingIgnoresSenderBurstsUntilFreshCleanDelivery() throws {
+        var measured = DirectBitrateController(startKbps: 5000, maximumKbps: 5000, at: 0)
+        var baseline = measured
+        measured.paceFromDelivery = true
+        var ledger = Ledger()
+        func report(size: Int, queue: Int, lost: Int = 0) {
+            let (r, sent, time) = ledger.next(lost: lost, size: size, queue: queue)
+            _ = measured.receive(r, sent: sent, at: time)
+            _ = baseline.receive(r, sent: sent, at: time)
+        }
+        report(size: 1000, queue: 0)
+        report(size: 1000, queue: 0)
+        report(size: 150, queue: 120)
+        XCTAssertEqual(measured.kbps, 1000)
+        XCTAssertEqual(baseline.kbps, measured.kbps)
+        XCTAssertEqual(measured.pacingKbps, 480)
+        XCTAssertGreaterThan(try XCTUnwrap(baseline.pacingKbps), 480)
+        var pacer = DirectPacer(videoKbps: 5000)
+        pacer.setRate(videoKbps: measured.kbps, capacityKbps: measured.pacingKbps)
+        XCTAssertEqual(pacer.bytesPerSecond, 60_000)
+        report(size: 150, queue: 0)
+        XCTAssertEqual(measured.pacingKbps, 480)
+        XCTAssertNil(baseline.capacityKbps)
+        report(size: 300, queue: 0, lost: 5)
+        XCTAssertEqual(measured.pacingKbps, 480)
+        report(size: 300, queue: 0)
+        XCTAssertNil(measured.pacingKbps)
+    }
+    #endif
+
     // MARK: Controller on a simulated path
 
     func testKeyframeHeadroomNeedsFreshSustainedDeliveryWithoutLossOrQueue() {

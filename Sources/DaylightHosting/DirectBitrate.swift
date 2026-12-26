@@ -205,6 +205,11 @@ struct DirectBitrateController {
     /// What the path delivered when it last saturated, in wire bits, until
     /// the sender's average exceeds it by a margin.
     private(set) var capacityKbps: Double?
+    #if DAYLIGHT_HOST_METRICS
+    // Opted into by the synthetic benchmark only. Releasing bytes to QUIC
+    // cannot by itself demonstrate that the path has gained capacity.
+    var paceFromDelivery = false
+    #endif
 
     private struct Opening {
         var report: DirectReceiverReport
@@ -275,7 +280,10 @@ struct DirectBitrateController {
     /// keyframe waits in the sender rather than overflowing the path's
     /// buffer. Nil paces at the default multiple of the target.
     var pacingKbps: Double? {
-        capacityKbps.map { max($0, Self.pacingHeadroom * (releasedKbps ?? 0)) }
+        #if DAYLIGHT_HOST_METRICS
+        if paceFromDelivery { return capacityKbps }
+        #endif
+        return capacityKbps.map { max($0, Self.pacingHeadroom * (releasedKbps ?? 0)) }
     }
 
     /// Recent delivery can justify a short, separately bounded keyframe
@@ -353,6 +361,13 @@ struct DirectBitrateController {
             lastDecrease = now
             abandonProbe(at: now)
         }
+        #if DAYLIGHT_HOST_METRICS
+        if paceFromDelivery, let capacityKbps, let fresh, !overloaded,
+           queue < Self.congestionQueue, fresh.loss < Self.someLoss,
+           fresh.wireKbps > Self.capacityExceeded * capacityKbps {
+            self.capacityKbps = nil
+        }
+        #endif
         if absolute.isFinite, let wire = latest?.wireKbps, wire > 0 {
             // The path just saturated, so it delivered what it can carry.
             capacityKbps = wire
@@ -545,6 +560,9 @@ struct DirectBitrateController {
         encodedKbps = encoded * 8 / seconds / 1000
         releasedKbps = released * 8 / seconds / 1000
         if released > 0 { videoShare = encoded / released }
+        #if DAYLIGHT_HOST_METRICS
+        if paceFromDelivery { return }
+        #endif
         if let capacityKbps, let releasedKbps, releasedKbps > Self.capacityExceeded * capacityKbps {
             self.capacityKbps = nil
         }
