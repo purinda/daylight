@@ -317,7 +317,7 @@ whenever hosting is on.
 
 1. Open Daylight 1.4.0 on both Macs. Connect them to the same trusted
    private network. On the host, choose **Host This Mac** and select the
-   display and network. Leave **Allowed Device IP** empty to accept requests
+   starting display and network. Leave the optional IP field empty to accept requests
    from any IPv4 address reaching that interface, or enter the other Mac’s
    IPv4 address to restrict it. Both modes require pairing. Keep
    **Show on Local Network** off for a direct test.
@@ -363,12 +363,26 @@ Turn on **Allow Connections** for the ones you trust, then choose
 **Save & Start Hosting**. After saving, use this build or a newer compatible
 build to read the updated Keychain record.
 
-If the selected network or display disappears, review the selection and start
+If the selected network or active display disappears, review the selection and start
 hosting again. If port 47989 is busy, check for another active host. After
 quitting an older build, allow about 30 seconds for a recently closed
 connection to expire before trying **Start Hosting** again.
-Keep sensitive windows and notifications off the shared display. Keyboard
-and mouse access lets a trusted peer operate apps on this Mac.
+Keep sensitive windows and notifications off all displays available to the
+client. Keyboard and mouse access lets a trusted peer operate apps on this Mac.
+
+### Switching displays from iPhone or iPad
+
+Select a thumbnail under **Start sharing with** before starting the Mac host.
+If Screen Recording access is still pending, Daylight shows numbered tiles.
+An authorised iPhone or iPad can view any of the listed displays, including
+when keyboard and mouse access is disabled. Open **Display** in the session
+toolbar and choose a screen. Each connection starts on the Mac’s choice.
+
+If a switch fails, the previous screen stays active. Try again from the alert.
+Unplugging the active screen ends sharing. If you connect a new display,
+restart hosting to make it available. The menu appears only when a compatible
+Daylight host offers multiple displays. Sunshine and existing Mac clients
+keep their previous controls.
 
 ### Mac-to-Mac sharing
 

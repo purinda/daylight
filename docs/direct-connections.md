@@ -385,9 +385,11 @@ cannot hide lost video. It judges loss over the last second's reports, and
 for signs of overload also over the newest one, and acts only when the
 datagrams counted make the loss clear, so random loss cannot drive the rate
 down by chance. Its controller follows WebRTC's congestion control. A
-standing queue above 30 ms, clear loss with a short queue, or loss that rises
-clearly soon after growth drops the target to 85% of what the path
-delivered. Other clear loss above 10% cuts it in proportion, and any other
+standing queue above 30 ms with delivery falling behind the sender, clear
+loss with a short queue, or loss that rises clearly soon after growth drops
+the target to 85% of fresh measured delivery. A short delivery measurement
+can identify a sudden bottleneck before enough datagrams arrive to estimate
+loss. A delay shift during an idle desktop cannot lock pacing to audio throughput. Other clear loss above 10% cuts it in proportion, and any other
 clear loss or queue holds it. Loss that stays steady without a queue may come
 from a policer, so the target then drops to 85% of what the path delivered
 for three seconds. It stays there if the loss clears and returns if it does
@@ -529,3 +531,43 @@ opens a view-only desktop without changing the saved local endpoint.
   Direct desktops already use 8,192 frames.
 - [ ] Lower the audio delay on outputs that read thousands of frames at a
   time. It needs playback timed to the output's reads.
+
+## Mobile recovery and live display selection
+
+On internet HEVC streams, supported hardware receives a half-second burst
+budget of 1.5 times the average target over that interval, with a minimum
+scaled by pixel count to preserve text during recovery. The network pacer
+still limits delivery. The host falls back to average bitrate control if
+the encoder rejects the limit. H.264 and local encoding are unchanged.
+
+The iOS receiver checks for unresolved gaps every 100 ms. A dependency
+missing for 100 ms can prompt recovery while still accepting late repair.
+New pieces of an arriving keyframe defer repeats up to the existing stall
+deadline. The [host metrics](host-metrics.md) build uses optional media
+kinds 8 and 9 for request-to-decode timing.
+
+The following optional version 1 media messages use the paired connection’s
+ordered control stream. Multi-byte values are big-endian. Message numbers
+below are decimal. Older peers ignore the extension.
+
+| Kind | Direction | Payload after version and kind |
+| --- | --- | --- |
+| 10 | Client to host | Request display list after playback begins |
+| 11 | Host to client | Active token, count, then token, byte length and UTF-8 name per display |
+| 12 | Client to host | Target token and 32-bit request serial |
+| 13 | Host to client | Token, serial, success byte and 32-bit first frame number |
+| 14 | Client to host | Token and serial acknowledging decode |
+
+The list contains at most ten entries. Tokens, lengths and counts occupy
+one byte each. A token is a nonzero run-local identifier. Names use up to
+96 UTF-8 bytes. The host validates each token against the original list
+and currently available screens. Newly connected monitors require a new run.
+
+The host releases held input while opening the other capture. The old
+stream continues during warm-up. A failure or two-second preparation
+timeout keeps the previous display. A successful handoff begins with a
+keyframe in the same sequence. Audio, sharing and connection state persist.
+Both ends hold input until the client decodes that frame or a newer one.
+The host then reopens the input device on the new display only if control
+was already authorised. A missing confirmation ends the session after
+six seconds. The client also ends an unanswered handoff after eight seconds.

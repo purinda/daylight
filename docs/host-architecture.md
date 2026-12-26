@@ -189,7 +189,11 @@ the actual sheets while the client performs this exchange on loopback.
 
 The app delegate owns a single [host model](../Sources/DaylightHosting/HostPanelModel.swift).
 The [panel](../Sources/DaylightHosting/HostPanel.swift) enumerates displays
-and active private LANs while visible. Editing the allowed IP or opening
+and active private LANs while visible. With existing Screen Recording
+permission, the Mac requests small local thumbnails for this picker and
+excludes Daylight’s own windows. It keeps them in memory while the picker
+is visible. Numbered placeholders work without permission or if the
+capture fails. Editing the allowed IP or opening
 the panel never starts a listener. Starting requests screen access,
 opens the Keychain identity and binds the chosen route. Startup can be
 cancelled while the Keychain is waiting. Discovery is opt-in for the run.
@@ -457,9 +461,13 @@ Sustained loss on an actual LAN still needs measurement.
 For each launch or resume the [control queue](../Sources/DaylightHosting/HostRuntime.swift)
 checks the authenticated controller's certificate against the current
 saved settings. A blocked controller receives a 403. A second controller
-cannot replace the current one. The operator selects the display once per
-host run. The desktop factory uses the saved input and audio switches and
-scopes the four sharing directions to this stream. The launch reply tells
+cannot replace the current one. The operator chooses a starting display.
+[HostDisplays](../Sources/DaylightHosting/HostDisplays.swift) fixes the set
+of available screens when hosting starts. Each direct session can switch
+among them. Unplugging a screen removes it from that set until hosting
+restarts. A lost active screen ends sharing. The desktop factory uses the
+saved input and audio switches and scopes the four sharing directions to
+this stream. The launch reply tells
 verified Daylight clients whether to capture local input via `DaylightInput`.
 The host enforces the same limit even when a client ignores the hint.
 The isolated media tests can still use explicit one-shot grants. That
@@ -492,8 +500,10 @@ media queue pauses input and releases held keys and drags. These controls
 do not isolate other apps on the Mac. Only grant input to a trusted device.
 A missing display, denied permission, blanked screen, capture failure or
 ten seconds without the first picture ends the session. Another monitor
-can never substitute for the selected one. ScreenCaptureKit retains the
-aspect ratio and captures the cursor. It supplies video-range NV12 SDR
+is never selected automatically mid-session. The optional direct display
+messages allow an explicit switch from iPhone or iPad. ScreenCaptureKit
+retains the aspect ratio and captures the cursor unless the client renders
+it locally. It supplies video-range NV12 SDR
 surfaces directly to VideoToolbox. The media clock pulls the latest
 surface, including on a static desktop. Shutdown rejects late callbacks.
 
