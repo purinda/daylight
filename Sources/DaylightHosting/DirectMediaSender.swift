@@ -124,14 +124,19 @@ final class DirectMediaSender: @unchecked Sendable {
     #endif
     #if DAYLIGHT_HOST_METRICS
     private var trace: DirectRecoveryTrace?
+    private var recoveryWindow = RecoveryWindow()
 
     // Only the synthetic loopback fixture arms this after warmup.
-    func startRecoveryTrace(paceFromDelivery: Bool, waitForProgress: Bool) {
+    func startRecoveryTrace(paceFromDelivery: Bool, waitForProgress: Bool, compactAudio: Bool,
+                            smallKeyframes: Bool, probeDeliveryCapacity: Bool) {
         queue.sync {
             bitrate?.paceFromDelivery = paceFromDelivery
+            bitrate?.probeDeliveryCapacity = probeDeliveryCapacity
             keyframes.waitForProgress = waitForProgress
             trace = DirectRecoveryTrace(start: now, paceFromDelivery: bitrate?.paceFromDelivery == true,
-                                        waitForProgress: keyframes.waitForProgress)
+                                        waitForProgress: keyframes.waitForProgress,
+                                        compactAudio: compactAudio, smallKeyframes: smallKeyframes,
+                                        probeDeliveryCapacity: bitrate?.probeDeliveryCapacity == true)
         }
     }
 
@@ -358,12 +363,25 @@ final class DirectMediaSender: @unchecked Sendable {
         }
         if pending != nil { candidate?.submittedAt = time }
         let force = forceKeyframe || pending != nil
+        #if DAYLIGHT_HOST_METRICS
+        let reduce = force && pending == nil && firstKeyframeSent && trace?.smallKeyframes == true
+            && recoveryWindow.active(at: time)
+        let recoveryKbps = Int(bitrate?.capacityKbps ?? Double(targetKbps))
+        #endif
         forceKeyframe = false
         videoWorker.async { [weak self] in
             let submitted: Bool
             do {
                 if let buffer = source.latestVideo() {
+                    #if DAYLIGHT_HOST_METRICS
+                    if reduce {
+                        try encoder.encodeRecovery(buffer, frame: tick, capacityKbps: recoveryKbps)
+                    } else {
+                        try encoder.encode(buffer, frame: tick, forceKeyframe: force)
+                    }
+                    #else
                     try encoder.encode(buffer, frame: tick, forceKeyframe: force)
+                    #endif
                     submitted = true
                 } else { submitted = false }
             } catch HostVideoEncoder.Failure.backpressure {
@@ -375,6 +393,9 @@ final class DirectMediaSender: @unchecked Sendable {
             self?.queue.async {
                 guard let self, self.encoder === encoder else { return }
                 self.preparingVideo = false
+                #if DAYLIGHT_HOST_METRICS
+                if submitted, reduce { self.trace?.record(.smallRecovery, at: self.now, rates: self.rates) }
+                #endif
                 if submitted { self.cadence.submitted(generation, forced: urgent, at: time) }
                 if !submitted, self.candidate?.id == captureID { self.candidate?.submittedAt = nil }
                 if force && !submitted { self.forceKeyframe = true }
@@ -477,6 +498,9 @@ final class DirectMediaSender: @unchecked Sendable {
     /// host clock even when timer firings coalesce.
     private func audioTick() {
         guard phase == .running, let audioTimer, let audio else { return }
+        #if DAYLIGHT_HOST_METRICS
+        if trace?.compactAudio == true { audio.compact = recoveryWindow.active(at: now) }
+        #endif
         do {
             for _ in 0..<audio.packetsDue(elapsedTicks: max(1, audioTimer.data)) {
                 for packet in try audio.next(from: source) {
@@ -500,7 +524,17 @@ final class DirectMediaSender: @unchecked Sendable {
                        leeway: .milliseconds(10))
         timer.setEventHandler { [weak self] in
             guard let self, self.phase == .running else { return }
-            self.retarget(self.bitrate?.tick(at: self.now))
+            #if DAYLIGHT_HOST_METRICS
+            let prior = self.bitrate?.pacingKbps
+            #endif
+            let changed = self.bitrate?.tick(at: self.now)
+            self.retarget(changed)
+            #if DAYLIGHT_HOST_METRICS
+            if changed == nil, let controller = self.bitrate, controller.probeDeliveryCapacity,
+               controller.pacingKbps != prior {
+                self.pacer.setRate(videoKbps: controller.kbps, capacityKbps: controller.pacingKbps)
+            }
+            #endif
         }
         feedbackTimer = timer
         timer.resume()
@@ -515,6 +549,10 @@ final class DirectMediaSender: @unchecked Sendable {
         if keyframes.waitForProgress, report.receivedDatagrams > 0, sent.throughHighest != nil {
             keyframes.reported(through: report.highestSequence)
         }
+        #endif
+        #if DAYLIGHT_HOST_METRICS
+        let previousTarget = bitrate.kbps
+        let probes = bitrate.probeCount
         #endif
         let changed = bitrate.receive(report, sent: sent, at: now)
         self.bitrate = bitrate
@@ -531,6 +569,11 @@ final class DirectMediaSender: @unchecked Sendable {
         }
         retarget(changed)
         #if DAYLIGHT_HOST_METRICS
+        if trace != nil {
+            recoveryWindow.observe(at: now, queueMs: bitrate.queueDelayMilliseconds, loss: bitrate.recentLoss ?? 0,
+                                   cut: bitrate.kbps < previousTarget)
+            if bitrate.probeCount > probes { trace?.record(.capacityProbe, at: now, rates: rates) }
+        }
         trace?.record(.feedback, at: now, sequence: report.receivedDatagrams > 0 ? report.highestSequence : nil,
                       rates: rates)
         #endif
@@ -650,7 +693,10 @@ final class DirectMediaSender: @unchecked Sendable {
                     self?.queue.async { self?.completed(error) }
                 }
                 #if DAYLIGHT_HOST_METRICS
-                if priority == .audio { trace?.releasedAudio(bytes: size) }
+                if priority == .audio {
+                    trace?.releasedAudio(bytes: size, compact: datagram[DirectMediaDatagram.headerSize + 1]
+                                         == DirectAudioPacket.compactType)
+                }
                 #endif
                 if priority == .video {
                     videoReleased += 1

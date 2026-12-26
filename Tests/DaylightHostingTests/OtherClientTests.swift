@@ -70,8 +70,8 @@ final class OtherClientTests: LoopbackTestCase {
 
     private struct BenchmarkOptions: Decodable {
         enum Arm: String, Decodable {
-            case baseline, A, B, AB
-            var paceFromDelivery: Bool { self == .A || self == .AB }
+            case baseline, A, B, AB, audio, keyframe, probe
+            var paceFromDelivery: Bool { self == .A || self == .AB || self == .probe }
             var waitForProgress: Bool { self == .B || self == .AB }
         }
         let traceRate: Bool?
@@ -104,7 +104,8 @@ final class OtherClientTests: LoopbackTestCase {
     }
 
     func testBenchmarkArmSelectsOnlyRequestedPolicies() throws {
-        for (name, a, b) in [("baseline", false, false), ("A", true, false), ("B", false, true), ("AB", true, true)] {
+        for (name, a, b) in [("baseline", false, false), ("A", true, false), ("B", false, true), ("AB", true, true),
+                             ("audio", false, false), ("keyframe", false, false), ("probe", true, false)] {
             let arm = try XCTUnwrap(BenchmarkOptions.Arm(rawValue: name))
             XCTAssertEqual(arm.paceFromDelivery, a)
             XCTAssertEqual(arm.waitForProgress, b)
@@ -373,7 +374,9 @@ final class OtherClientTests: LoopbackTestCase {
                 if traceRate {
                     #if DAYLIGHT_HOST_METRICS
                     media.sender?.startRecoveryTrace(paceFromDelivery: arm.paceFromDelivery,
-                                                     waitForProgress: arm.waitForProgress)
+                                                     waitForProgress: arm.waitForProgress,
+                                                     compactAudio: arm == .audio, smallKeyframes: arm == .keyframe,
+                                                     probeDeliveryCapacity: arm == .probe)
                     #endif
                     let armed = ContinuousClock.now
                     rateTrace = RateTrace(armed: armed)

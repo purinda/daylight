@@ -6,6 +6,23 @@ import XCTest
 
 final class DirectHostMetricsTests: XCTestCase {
     #if DAYLIGHT_HOST_METRICS
+    func testRecoveryWindowEntersOnQueueLossCutOrSilenceAndExitsAfterCleanFeedback() {
+        var window = RecoveryWindow()
+        XCTAssertFalse(window.active(at: 0))
+        window.observe(at: 0, queueMs: 0, loss: 0, cut: false)
+        XCTAssertFalse(window.active(at: 999_999_999))
+        XCTAssertTrue(window.active(at: 1_000_000_000))
+        for i in 1...5 { window.observe(at: UInt64(i) * 500_000_000 + 500_000_000, queueMs: 0, loss: 0, cut: false) }
+        XCTAssertFalse(window.active(at: 3_000_000_000))
+        for (ms, loss, cut) in [(45, 0.0, false), (0, 0.03, false), (0, 0.0, true)] {
+            var test = window
+            test.observe(at: 3_100_000_000, queueMs: ms, loss: loss, cut: cut)
+            XCTAssertTrue(test.active(at: 3_100_000_000))
+            for i in 1...4 { test.observe(at: 3_100_000_000 + UInt64(i) * 500_000_000, queueMs: 0, loss: 0, cut: false) }
+            XCTAssertFalse(test.active(at: 5_100_000_000))
+        }
+    }
+
     func testRecoveryTraceUsesVideoOrdinalsAndActualInterleavedSequences() {
         var trace = DirectRecoveryTrace(start: 100)
         let rates = DirectRecoveryTrace.Rates(targetKbps: 1000, pacingKbps: 2500, queuedBytes: 2000,

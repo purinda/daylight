@@ -4,6 +4,7 @@
 struct DirectRecoveryTrace: Encodable {
     enum Kind: String, Encodable {
         case request, ignored, deferred, force, queued, first, last, feedback, end
+        case smallRecovery, capacityProbe
     }
 
     struct Event: Encodable {
@@ -24,7 +25,10 @@ struct DirectRecoveryTrace: Encodable {
         let first, last: Int
     }
 
-    private enum CodingKeys: CodingKey { case events, truncated, audioBytes, videoBytes, paceFromDelivery, waitForProgress }
+    private enum CodingKeys: CodingKey {
+        case events, truncated, audioBytes, videoBytes, paceFromDelivery, waitForProgress
+        case compactAudio, smallKeyframes, probeDeliveryCapacity, compactBytes, compactPackets
+    }
     private let start: UInt64
     private var pending: [Pending] = []
     private(set) var events: [Event] = []
@@ -32,12 +36,19 @@ struct DirectRecoveryTrace: Encodable {
     private(set) var audioBytes = 0
     private(set) var videoBytes = 0
 
+    private(set) var compactPackets = 0
+    private(set) var compactBytes = 0
     let paceFromDelivery, waitForProgress: Bool
+    let compactAudio, smallKeyframes, probeDeliveryCapacity: Bool
 
-    init(start: UInt64, paceFromDelivery: Bool = false, waitForProgress: Bool = false) {
+    init(start: UInt64, paceFromDelivery: Bool = false, waitForProgress: Bool = false,
+         compactAudio: Bool = false, smallKeyframes: Bool = false, probeDeliveryCapacity: Bool = false) {
         self.start = start
         self.paceFromDelivery = paceFromDelivery
         self.waitForProgress = waitForProgress
+        self.compactAudio = compactAudio
+        self.smallKeyframes = smallKeyframes
+        self.probeDeliveryCapacity = probeDeliveryCapacity
     }
 
     mutating func record(_ kind: Kind, at time: UInt64, picture: UInt32? = nil,
@@ -56,7 +67,13 @@ struct DirectRecoveryTrace: Encodable {
         record(.queued, at: time, picture: picture, bytes: bytes, rates: rates)
     }
 
-    mutating func releasedAudio(bytes: Int) { audioBytes += bytes }
+    mutating func releasedAudio(bytes: Int, compact: Bool = false) {
+        audioBytes += bytes
+        if compact {
+            compactPackets += 1
+            compactBytes += bytes
+        }
+    }
 
     mutating func released(video: Int, bytes: Int, sequence: UInt32, at time: UInt64) {
         videoBytes += bytes
@@ -66,6 +83,30 @@ struct DirectRecoveryTrace: Encodable {
             record(.last, at: time, picture: next.picture, sequence: sequence)
             pending.removeFirst()
         }
+    }
+}
+
+/// Use observed congestion, never a benchmark's schedule, to enter recovery.
+/// A quiet feedback channel is itself evidence. Require two clean seconds
+/// before switching sound back to the normal packet format.
+struct RecoveryWindow {
+    private var lastReport: UInt64?
+    private var congestedAt: UInt64?
+
+    mutating func observe(at now: UInt64, queueMs: Int, loss: Double, cut: Bool) {
+        if cut || queueMs >= DirectBitrateController.overloadedQueue || loss >= DirectBitrateController.someLoss
+            || silent(at: now) {
+            congestedAt = now
+        }
+        lastReport = now
+    }
+
+    private func silent(at now: UInt64) -> Bool {
+        lastReport.map { now &- $0 >= DirectBitrateController.silenceLimit } ?? false
+    }
+
+    func active(at now: UInt64) -> Bool {
+        silent(at: now) || (congestedAt.map { now &- $0 < 2_000_000_000 } ?? false)
     }
 }
 #endif

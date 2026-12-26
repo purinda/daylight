@@ -33,6 +33,13 @@ class RecoveryTests(TestCase):
         self.assertEqual(stats["medianKeyframeBytes"], 1500)
         self.assertEqual(len(as_csv([self.row, {"failed": "TimeoutError"}]).splitlines()), 2)
 
+    def test_compact_audio_rate_only_covers_compact_packets(self):
+        self.trace.update(compactPackets=0, compactBytes=0)
+        self.assertIsNone(observations(self.row)["compactKbps"])
+        self.trace.update(compactPackets=200, compactBytes=5000)
+        self.assertEqual(observations(self.row)["compactKbps"], 40)
+        self.assertEqual(observations(self.row)["capacityProbes"], 0)
+
     def test_failed_or_partially_congested_window_has_no_final_rate(self):
         self.row["client"]["unexpectedEnd"] = "lost"
         self.assertIsNone(observations(self.row)["finalDecodeFps"])

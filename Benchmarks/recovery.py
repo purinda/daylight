@@ -48,7 +48,7 @@ def observations(row):
         if window > 0 and client["durationMs"] - first["ageMs"] >= restored:
             tail = round(1000 * (last["decoded"] - first["decoded"]) / window, 2)
 
-    return dict(scenario=profile["scenario"], arm=profile["experiment"], seed=profile["seed"],
+    stats = dict(scenario=profile["scenario"], arm=profile["experiment"], seed=profile["seed"],
                 outcome=media.get("failure") or client.get("unexpectedEnd", "scheduled"),
                 durationMs=round(client["durationMs"]), longestGapMs=round(client["longestGapMs"]),
                 finalDecodeFps=tail, routerDrops=row["network"]["queueDrops"],
@@ -61,6 +61,16 @@ def observations(row):
                 endVideoQueueBytes=end["rates"]["queuedBytes"], endPacingKbps=end["rates"]["pacingKbps"],
                 assemblyWaiting=media["assemblyNeedsKeyframe"], decoderWaiting=media["awaitingKeyframe"],
                 overflows=recent[-1]["overflows"] if recent else None)
+    if "compactPackets" in trace:
+        # Every compact packet carries 5 ms. Use its own active time, since
+        # a shorter session otherwise changes the fraction spent in warmup.
+        count = trace["compactPackets"]
+        stats.update(compactPackets=count,
+                     compactKbps=round(8 * trace["compactBytes"] / (count * 5), 2) if count else None,
+                     smallRecoverySubmissions=sum(e["kind"] == "smallRecovery" for e in events),
+                     capacityProbes=sum(e["kind"] == "capacityProbe" for e in events),
+                     concealedAudio=row["host"]["summary"].get("concealedAudio"))
+    return stats
 
 
 def as_csv(trials):
