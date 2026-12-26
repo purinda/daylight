@@ -14,6 +14,7 @@ final class ReferenceHostTests: LoopbackTestCase {
         let model = HostPanelModel(host: nil)
         model.refreshDisplays()
         XCTAssertFalse(model.canPreviewDisplays)
+        XCTAssertFalse(model.showsDisplaySection)
         XCTAssertEqual(model.displays, [HostDisplayChoice(id: 0, title: "Reference stream")])
         XCTAssertEqual(model.newDeviceAccess, .all)
     }

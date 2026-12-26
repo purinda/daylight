@@ -11,9 +11,8 @@ struct HostDisplayPicker: View {
     let compact: Bool
 
     var body: some View {
-        let multiple = displays.count > 1
         VStack(alignment: .leading, spacing: compact ? 7 : 10) {
-            Text(multiple ? "Start sharing with" : "Display")
+            Text(displays.isEmpty ? "Display" : "Start sharing with")
                 .font(.system(size: 15, weight: .semibold))
             if displays.isEmpty {
                 Label("No displays connected. Connect a display to this Mac.", systemImage: "display")
@@ -24,29 +23,23 @@ struct HostDisplayPicker: View {
                 let columns = Array(repeating: GridItem(.flexible(), spacing: 18), count: count)
                 LazyVGrid(columns: columns, spacing: 12) {
                     ForEach(Array(displays.enumerated()), id: \.element.id) { index, display in
-                        if multiple {
-                            let selected = selection == display.id
-                            Button { selection = display.id } label: {
-                                tile(display, number: index + 1, selected: selected)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(Text(verbatim: display.title))
-                            .accessibilityAddTraits(selected ? .isSelected : [])
-                            .help("Start sharing with \(display.title)")
-                        } else {
-                            tile(display, number: index + 1, selected: false)
+                        let selected = selection == display.id
+                        Button { selection = display.id } label: {
+                            tile(display, number: index + 1, selected: selected)
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text(verbatim: display.title))
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .help("Start sharing with \(display.title)")
                     }
                 }
                 .frame(maxWidth: CGFloat(count) * (compact ? 175 : 238))
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 4)
                 .padding(.top, 2)
-                if multiple {
-                    Text("Paired devices can switch between these displays during a session.")
-                        .foregroundStyle(Color.hostDetail)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                Text("Paired devices can switch between these displays during a session.")
+                    .foregroundStyle(Color.hostDetail)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -103,7 +96,7 @@ enum HostDisplayThumbnails {
         // No screen capture in this build, even if a future picker requests it.
         return [:]
         #else
-        guard !ids.isEmpty, !Task.isCancelled, CGPreflightScreenCaptureAccess(),
+        guard ids.count > 1, !Task.isCancelled, CGPreflightScreenCaptureAccess(),
               let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false),
               let app = content.applications.first(where: { $0.processID == getpid() }) else { return [:] }
         let configuration = SCStreamConfiguration()

@@ -14,6 +14,7 @@ final class HostPanelFixture {
     let clock = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
     let host: EmbeddedHost
     var screenAccess = true
+    var screenChecks = 0
     var canInput = true
     var grantInputOnRequest = false
     var screenRequests = 0
@@ -35,10 +36,12 @@ final class HostPanelFixture {
                                          now: { [clock] in clock.withLock { $0 } }))
     }
 
-    func makeModel(downloads: URL = .downloadsDirectory, internet: HostInternetSource = .live) async -> HostPanelModel {
+    func makeModel(downloads: URL = .downloadsDirectory, internet: HostInternetSource = .live,
+                   previewEnabled: Bool = false) async -> HostPanelModel {
         let source = HostConfigurationSource(networks: { [self] in
             AsyncStream { $0.yield(networks); $0.finish() }
-        }, displays: { self.displays }, screenAccess: { self.screenAccess }, inputAccess: { self.canInput },
+        }, displays: { self.displays }, screenAccess: { self.screenChecks += 1; return self.screenAccess },
+            inputAccess: { self.canInput },
             requestScreenAccess: { self.screenRequests += 1; return false },
             requestInputAccess: {
                 self.inputRequests += 1
@@ -49,7 +52,7 @@ final class HostPanelFixture {
         let model = HostPanelModel(host: host, configuration: source, identity: HostIdentityStore(storage: storage),
                                    name: "Harbor", hostname: "harbor.local",
                                    sharing: HostSharingModel(board: SharingPasteboard(clipboard), downloads: downloads),
-                                   internet: internet) { display, access, _ in
+                                   internet: internet, previewEnabled: previewEnabled) { display, access, _ in
             self.launched.withLock { $0 = (display, access) }
             return .synthetic
         }
@@ -352,6 +355,40 @@ final class HostPanelModelTests: LoopbackTestCase {
         XCTAssertNil(model.session)
     }
 
+    func testOnlyMultipleDisplaysRequestPreviewsAndTheRemainingDisplayIsSelected() async throws {
+        let fixture = try HostPanelFixture()
+        let displays = fixture.displays
+        fixture.displays = []
+        let model = await fixture.makeModel(previewEnabled: true)
+        defer { model.stop() }
+        XCTAssertTrue(model.showsDisplaySection)
+        XCTAssertFalse(model.canStart)
+        XCTAssertFalse(model.canPreviewDisplays)
+        fixture.displays = [displays[0]]
+        model.refreshDisplays()
+        XCTAssertEqual(model.displayID, displays[0].id)
+        XCTAssertTrue(model.canStart)
+        XCTAssertFalse(model.showsDisplaySection)
+        XCTAssertFalse(model.canPreviewDisplays)
+        XCTAssertEqual(fixture.screenChecks, 0)
+
+        fixture.displays = displays
+        fixture.screenAccess = false
+        model.refreshDisplays()
+        XCTAssertTrue(model.showsDisplaySection)
+        XCTAssertFalse(model.canPreviewDisplays)
+        model.displayID = displays[1].id
+        fixture.screenAccess = true
+        XCTAssertTrue(model.canPreviewDisplays)
+        XCTAssertEqual(model.display, displays[1])
+        fixture.displays.removeLast()
+        model.refreshDisplays()
+        XCTAssertFalse(model.showsDisplaySection)
+        XCTAssertFalse(model.canPreviewDisplays)
+        XCTAssertEqual(model.display, displays[0])
+        XCTAssertEqual(fixture.screenRequests, 0)
+    }
+
     func testDisplayLossAndNetworkLossNeverSwitchAnActiveRunToAnotherTarget() async throws {
         let fixture = try HostPanelFixture()
         let model = await fixture.makeModel()
@@ -362,7 +399,8 @@ final class HostPanelModelTests: LoopbackTestCase {
         model.refreshDisplays()
         XCTAssertEqual(fixture.host.status, .stopped)
         XCTAssertEqual(model.displayID, 42)
-        XCTAssertNotNil(model.issue)
+        XCTAssertEqual(model.issue, "The selected display disconnected.")
+        XCTAssertFalse(model.showsDisplaySection)
         model.start()
         try await fixture.wait { model.hosting }
         fixture.networks.removeAll()

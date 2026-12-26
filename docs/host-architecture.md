@@ -197,11 +197,14 @@ remain enabled.
 
 The app delegate owns a single [host model](../Sources/DaylightHosting/HostPanelModel.swift).
 The [panel](../Sources/DaylightHosting/HostPanel.swift) enumerates displays
-and active private LANs while visible. With existing Screen Recording
-permission, the Mac requests small local thumbnails for this picker and
-excludes Daylight’s own windows. It keeps them in memory while the picker
-is visible. Numbered placeholders work without permission or if the
-capture fails. Editing the allowed IP or opening
+and active private LANs while visible. With one display, the Mac selects it
+automatically and skips preview capture. With multiple displays, select
+the thumbnail of the screen to share first. With existing Screen Recording
+permission, Daylight refreshes the small local previews on return to the
+app and when the display configuration changes. It excludes its own
+windows and keeps the images in memory only while the picker is visible.
+Numbered choices work without permission or if capture fails. With no
+displays, the panel explains why hosting is unavailable. Editing the allowed IP or opening
 the panel never starts a listener. Starting requests screen access,
 opens the Keychain identity and binds the chosen route. Startup can be
 cancelled while the Keychain is waiting. Discovery is opt-in for the run.

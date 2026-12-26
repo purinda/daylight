@@ -5,6 +5,7 @@ package struct HostPanel: View {
     @ObservedObject private var model: HostPanelModel
     private let wallpaper: NSImage
     @State private var thumbnails: [CGDirectDisplayID: CGImage]
+    @State private var previewRevision = 0
     @State private var stopping = false
     @State private var ending: UUID?
 
@@ -25,10 +26,12 @@ package struct HostPanel: View {
         .task { await model.observeChoices() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
             model.refreshDisplays()
+            previewRevision += 1
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.checkSettings()
             model.refreshDisplays()
+            previewRevision += 1
         }
         .sheet(item: $model.sheet) { sheet in
             HostSheet(model: model, sheet: sheet)
@@ -123,22 +126,29 @@ package struct HostPanel: View {
         .frame(minHeight: model.connected ? 52 : height)
     }
 
+    private struct PreviewRequest: Equatable {
+        let ids: [CGDirectDisplayID]
+        let revision: Int
+    }
+
     private func configuration(compact: Bool) -> some View {
         let height: CGFloat = compact ? 37 : 43
-        let ids = model.canPreviewDisplays ? model.displays.map(\.id) : []
         return VStack(alignment: .leading, spacing: 0) {
-            HostDisplayPicker(displays: model.displays, selection: $model.displayID,
-                              thumbnails: thumbnails, compact: compact)
-                .padding(.bottom, compact ? 8 : 12)
-                .onChange(of: ids) { _, _ in thumbnails.removeAll() }
-                .task(id: ids) {
-                    guard !ids.isEmpty, !model.starting else { return }
-                    let images = await HostDisplayThumbnails.capture(ids)
-                    guard !Task.isCancelled else { return }
-                    thumbnails = images
-                }
-                .onDisappear { thumbnails.removeAll() }
-            Divider()
+            if model.showsDisplaySection {
+                let ids = model.canPreviewDisplays ? model.displays.map(\.id) : []
+                HostDisplayPicker(displays: model.displays, selection: $model.displayID,
+                                  thumbnails: thumbnails, compact: compact)
+                    .padding(.bottom, compact ? 8 : 12)
+                    .onChange(of: ids) { _, _ in thumbnails.removeAll() }
+                    .task(id: PreviewRequest(ids: ids, revision: previewRevision)) {
+                        guard !ids.isEmpty else { return }
+                        let images = await HostDisplayThumbnails.capture(ids)
+                        guard !Task.isCancelled else { return }
+                        thumbnails = model.canPreviewDisplays ? images : [:]
+                    }
+                    .onDisappear { thumbnails.removeAll() }
+                Divider()
+            }
             field("Network", "globe", height: height) {
                 if model.discovering {
                     ProgressView().controlSize(.small).accessibilityLabel("Looking for networks")

@@ -78,7 +78,7 @@ package final class HostPanelModel: ObservableObject {
 
     private let host: EmbeddedHost?
     private let configuration: HostConfigurationSource
-    private var previewEnabled = false
+    private let previewEnabled: Bool
     #if DAYLIGHT_REFERENCE_STREAM
     private var referenceOnly = false
     #endif
@@ -112,16 +112,17 @@ package final class HostPanelModel: ObservableObject {
         referenceOnly = true
         #else
         self.init(host: host, configuration: .live, identity: HostIdentityStore(storage: HostKeychainStorage()),
-                  name: computer ?? "Daylight Mac", hostname: local.map { "\($0).local" } ?? "") { display, access, gate in
+                  name: computer ?? "Daylight Mac", hostname: local.map { "\($0).local" } ?? "",
+                  previewEnabled: true) { display, access, gate in
             .display(display, systemAudio: access.audio, remoteInput: access.input, gate: gate)
         }
-        previewEnabled = true
         #endif
     }
 
     init(host: EmbeddedHost?, configuration: HostConfigurationSource, identity: HostIdentityStore,
          name: String, hostname: String, sharing: HostSharingModel? = nil, internet: HostInternetSource = .live,
-         desktop: @escaping DesktopFactory) {
+         previewEnabled: Bool = false, desktop: @escaping DesktopFactory) {
+        self.previewEnabled = previewEnabled
         self.sharing = sharing ?? HostSharingModel()
         self.host = host
         self.configuration = configuration
@@ -181,7 +182,12 @@ package final class HostPanelModel: ObservableObject {
         return false
     }
 
-    var canPreviewDisplays: Bool { previewEnabled && configuration.screenAccess() }
+    // With no displays the section explains why hosting is unavailable.
+    // A single display is selected automatically, without a capture preflight.
+    var showsDisplaySection: Bool { displays.count != 1 }
+    var canPreviewDisplays: Bool {
+        displays.count > 1 && !starting && !hosting && previewEnabled && configuration.screenAccess()
+    }
     var sharedDisplay: HostDisplayChoice? { connected ? activeDisplay ?? display : display }
     var display: HostDisplayChoice? { displays.first { $0.id == displayID } }
     var network: HostNetworkChoice? { networks.first { $0.id == networkID } }
@@ -259,7 +265,9 @@ package final class HostPanelModel: ObservableObject {
         let stillPresent = runDisplays?.retain(choices) ?? choices.contains { $0.id == displayID }
         if (hosting || starting || reviewingBeforeStart), !stillPresent {
             stop()
-            issue = "The selected display disconnected. Select a display and start hosting again."
+            issue = choices.count > 1
+                ? "The selected display disconnected. Select a display and start hosting again."
+                : "The selected display disconnected."
         }
         displays = choices
         if display == nil { displayID = runDisplays?.first.display.id ?? choices.first?.id }
