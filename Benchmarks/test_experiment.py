@@ -21,8 +21,11 @@ def trial(profile):
     row["sender"]["rateSamples"] = [initial, dict(initial, elapsedMs=21750, keyframeRequests=4, keyframes=3)]
     arm = profile["experiment"]
     row["sender"]["recovery"] = dict(paceFromDelivery=arm in ("A", "AB"), waitForProgress=arm in ("B", "AB"),
-                                     truncated=False, events=[dict(kind="feedback"), dict(kind="end")])
-    row["receiver"]["media"] = dict(keyframeTrace=[dict(kind=2, picture=1)], assemblyNeedsKeyframe=False)
+                                     truncated=False, audioBytes=2000, events=[
+                                         dict(kind="feedback"),
+                                         dict(kind="end", elapsedMs=22002, rates=dict(queuedBytes=0, pacingKbps=12500))])
+    row["receiver"]["media"] = dict(keyframeTrace=[dict(kind=2, picture=1)], assemblyNeedsKeyframe=False,
+                                    awaitingKeyframe=False)
     return row
 
 
@@ -87,6 +90,7 @@ class ExperimentTests(unittest.TestCase):
                 experiment.run("iPhone 18 Pro")
             folder, = b.OUTPUT.iterdir()
             self.assertEqual(len(json.loads((folder / "results.json").read_text())["trials"]), 1)
+            self.assertEqual(len((folder / "recovery.csv").read_text().splitlines()), 2)
             with patch.object(b, "metadata", return_value=dict(meta, revisions={"daylight": "changed"})):
                 with self.assertRaises(ValueError):
                     experiment.run("iPhone 18 Pro", folder)

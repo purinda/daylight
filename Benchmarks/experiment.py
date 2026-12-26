@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import benchmark as b
+from recovery import as_csv
 from report import fmt, median, rate_samples, validate
 
 
@@ -150,6 +151,7 @@ def run(simulator, resume=None):
         rows.append(row)
         write(folder / "results.json", json.dumps(data, allow_nan=False) + "\n")
         write(folder / "summary.md", summary(data))
+        write(folder / "recovery.csv", as_csv(rows))
     return data
 
 
