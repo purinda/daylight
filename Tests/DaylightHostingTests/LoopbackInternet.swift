@@ -22,9 +22,9 @@ final class LoopbackInternet: Sendable {
     private let network: Network
     private let queue = DispatchQueue(label: "app.daylight.test.internet")
 
-    init(_ routers: Routers = .ordinary) throws {
+    init(_ routers: Routers = .ordinary, benchmark: BenchmarkLink? = nil) throws {
         let server = try LoopbackSocket()
-        network = Network(server: server, routers: routers, queue: queue)
+        network = Network(server: server, routers: routers, queue: queue, benchmark: benchmark)
         stun = try .loopback(server.port)
         queue.sync { network.start() }
     }
@@ -36,6 +36,18 @@ final class LoopbackInternet: Sendable {
     /// Devices that asked for their public address.
     var devices: Int { queue.sync { network.devices } }
 
+    /// Start measured traffic only once the simulator has its desktop.
+    func startBenchmark() {
+        queue.sync { network.benchmark?.begin(at: DispatchTime.now().uptimeNanoseconds) }
+    }
+
+    func benchmarkReport() -> Data? {
+        guard let report = queue.sync(execute: {
+            network.benchmark?.report(at: DispatchTime.now().uptimeNanoseconds)
+        }) else { return nil }
+        return try? JSONEncoder().encode(report)
+    }
+
     /// Used only on its queue.
     private final class Network: @unchecked Sendable {
         private final class Router {
@@ -44,7 +56,13 @@ final class LoopbackInternet: Sendable {
             /// Public ports its device has sent to.
             var contacts = Set<UInt16>()
 
-            init(device: UInt16, outside: LoopbackSocket) {
+            let direction: Int
+            var timer: DispatchSourceTimer?
+            var pending: [(BenchmarkLink.Flight, Data, UInt16)] = []
+            var first = 0
+
+            init(device: UInt16, outside: LoopbackSocket, direction: Int) {
+                self.direction = direction
                 self.device = device
                 self.outside = outside
             }
@@ -58,7 +76,10 @@ final class LoopbackInternet: Sendable {
         private(set) var refused = 0
         var devices: Int { homes.count }
 
-        init(server: LoopbackSocket, routers: Routers, queue: DispatchQueue) {
+        var benchmark: BenchmarkLink?
+
+        init(server: LoopbackSocket, routers: Routers, queue: DispatchQueue, benchmark: BenchmarkLink?) {
+            self.benchmark = benchmark
             self.server = server
             self.routers = routers
             self.queue = queue
@@ -70,7 +91,11 @@ final class LoopbackInternet: Sendable {
 
         func stop() {
             server.stop()
-            homes.values.forEach { $0.outside.stop() }
+            for home in homes.values {
+                home.timer?.cancel()
+                home.timer = nil
+                home.outside.stop()
+            }
         }
 
         private func answer(_ request: Data, from device: UInt16) {
@@ -89,7 +114,16 @@ final class LoopbackInternet: Sendable {
         private func home(of device: UInt16) -> Router? {
             if let home = homes[device] { return home }
             guard let outside = try? LoopbackSocket() else { return nil }
-            let home = Router(device: device, outside: outside)
+            let home = Router(device: device, outside: outside, direction: homes.count)
+            if benchmark != nil {
+                let timer = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
+                timer.setEventHandler { [weak self, weak home] in
+                    guard let home, home.timer != nil else { return }
+                    self?.deliver(from: home)
+                }
+                home.timer = timer
+                timer.activate()
+            }
             homes[device] = home
             outside.read(on: queue) { [weak self, unowned home] in self?.carry($0, from: $1, to: home) }
             return home
@@ -103,7 +137,36 @@ final class LoopbackInternet: Sendable {
                 refused += 1
                 return
             }
-            sender.outside.send(data, to: home.device)
+            guard let timer = sender.timer else {
+                sender.outside.send(data, to: home.device)
+                return
+            }
+            let count = sender.pending.count - sender.first
+            guard let packet = benchmark?.schedule(bytes: data.count, direction: sender.direction,
+                                                   at: DispatchTime.now().uptimeNanoseconds,
+                                                   full: count >= 4096) else { return }
+            sender.pending.append((packet, data, home.device))
+            if count == 0 { timer.schedule(deadline: DispatchTime(uptimeNanoseconds: packet.deadline)) }
+        }
+
+        /// One timer per direction. A late wake sends all due packets in
+        /// order, without allocating a dispatch work item per datagram.
+        private func deliver(from sender: Router) {
+            while sender.first < sender.pending.count {
+                let (packet, data, port) = sender.pending[sender.first]
+                let now = DispatchTime.now().uptimeNanoseconds
+                guard now >= packet.deadline else {
+                    sender.timer?.schedule(deadline: DispatchTime(uptimeNanoseconds: packet.deadline))
+                    break
+                }
+                let sent = sender.outside.send(data, to: port)
+                benchmark?.complete(packet, at: now, sent: sent)
+                sender.first += 1
+            }
+            if sender.first == sender.pending.count || sender.first >= 256 {
+                sender.pending.removeFirst(sender.first)
+                sender.first = 0
+            }
         }
     }
 }
@@ -149,16 +212,17 @@ final class LoopbackSocket: Sendable {
 
     func stop() { reads.withLockUnchecked { $0?.cancel() } }
 
-    func send(_ data: Data, to port: UInt16) {
+    @discardableResult
+    func send(_ data: Data, to port: UInt16) -> Bool {
         var target = sockaddr_in(.loopback, port: port)
-        _ = data.withUnsafeBytes { bytes in
+        return data.withUnsafeBytes { bytes in
             withUnsafePointer(to: &target) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                     sendto(descriptor, bytes.baseAddress, bytes.count, 0, $0,
                            socklen_t(MemoryLayout<sockaddr_in>.size))
                 }
             }
-        }
+        } == data.count
     }
 
     private static func next(on descriptor: Int32) -> (Data, UInt16)? {

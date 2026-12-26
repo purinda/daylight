@@ -1,0 +1,102 @@
+import Foundation
+import XCTest
+
+final class BenchmarkLinkTests: XCTestCase {
+    private func model(rate: Int = 8_000, loss: Int = 0, jitter: Int = 0,
+                       events: String = "[]") throws -> BenchmarkLink {
+        let json = """
+        {"scenario":"test","seed":42,"rttMs":150,"jitterMs":\(jitter),
+        "capacityKbps":\(rate),"lossPpm":\(loss),"events":\(events)}
+        """
+        return try BenchmarkLink(profile: Data(json.utf8))
+    }
+
+    func testNoModelOnOrdinaryLoopback() throws {
+        let internet = try LoopbackInternet()
+        internet.startBenchmark()
+        XCTAssertNil(internet.benchmarkReport())
+    }
+
+    func testSetupTrafficOnlyExperiencesPropagationAndDoesNotPolluteMeasurements() throws {
+        var link = try model(loss: 1_000_000, jitter: 20)
+        let packet = try XCTUnwrap(link.schedule(bytes: 1000, direction: 0, at: 0))
+        XCTAssertEqual(packet.deadline, 75_000_000)
+        link.begin(at: 1_000_000)
+        link.complete(packet, at: packet.deadline, sent: true)
+        XCTAssertNil(link.schedule(bytes: 1000, direction: 0, at: packet.deadline))
+        link.begin(at: 80_000_000)
+        let report = link.report(at: 81_000_000)
+        XCTAssertEqual(report.elapsedMs, 80)
+        XCTAssertEqual(report.packets, 1)
+        XCTAssertEqual(report.randomDrops, 1)
+        XCTAssertEqual(report.delivered, 0)
+        XCTAssertEqual(report.pending, 0)
+    }
+
+    func testIndependentBandwidthQueuesAndDeliveryAccounting() throws {
+        var link = try model()
+        link.begin(at: 0)
+        let first = try XCTUnwrap(link.schedule(bytes: 1000, direction: 0, at: 0))
+        let second = try XCTUnwrap(link.schedule(bytes: 1000, direction: 0, at: 0))
+        let reverse = try XCTUnwrap(link.schedule(bytes: 1000, direction: 1, at: 0))
+        XCTAssertEqual(first.deadline, 76_000_000)
+        XCTAssertEqual(second.deadline, 77_000_000)
+        XCTAssertEqual(reverse.deadline, first.deadline)
+        link.complete(first, at: 76_500_000, sent: true)
+        link.complete(reverse, at: 76_600_000, sent: false)
+        let report = link.report(at: 76_900_000)
+        XCTAssertEqual(report.meanDelayMs, 76.5)
+        XCTAssertEqual(report.maxSchedulerLagMs, 0.5)
+        XCTAssertEqual(report.sendErrors, 1)
+        XCTAssertEqual(report.pending, 1)
+        XCTAssertEqual(report.peakQueueMs, 2)
+        XCTAssertEqual(report.deliveredBytes, 1000)
+    }
+
+    func testTimedOutageLossAndBottleneckEndOnSchedule() throws {
+        var link = try model(events: """
+        [{"startMs":10,"endMs":20,"outage":true},
+         {"startMs":20,"endMs":30,"lossPpm":1000000},
+         {"startMs":30,"endMs":50,"capacityKbps":80}]
+        """)
+        link.begin(at: 0)
+        func packet(_ ms: UInt64) -> UInt64? {
+            link.schedule(bytes: 1000, direction: 0, at: ms * 1_000_000)?.deadline
+        }
+        XCTAssertEqual(packet(9), 85_000_000)
+        XCTAssertNil(packet(10))
+        XCTAssertNil(packet(20))
+        XCTAssertEqual(packet(30), 205_000_000)
+        XCTAssertEqual(packet(30), 305_000_000)
+        XCTAssertNil(packet(30))
+        XCTAssertEqual(packet(50), 306_000_000)
+        XCTAssertEqual(packet(300), 376_000_000)
+        let report = link.report(at: 300_000_000)
+        XCTAssertEqual(report.outageDrops, 1)
+        XCTAssertEqual(report.randomDrops, 1)
+        XCTAssertEqual(report.queueDrops, 1)
+        XCTAssertEqual(report.packets, 8)
+    }
+
+    func testSeededLossAndJitterAreRepeatableAndOrdered() throws {
+        func replay() throws -> [UInt64?] {
+            var link = try model(loss: 50_000, jitter: 32)
+            link.begin(at: 0)
+            return (0..<500).map { tick in
+                link.schedule(bytes: 500, direction: 1, at: UInt64(tick) * 2_000_000)?.deadline
+            }
+        }
+        let sequence = try replay()
+        XCTAssertEqual(sequence, try replay())
+        let kept = sequence.compactMap { $0 }
+        XCTAssertTrue((1..<sequence.count).contains(kept.count))
+        XCTAssertEqual(kept, kept.sorted())
+    }
+
+    func testInvalidParametersAndUnboundedEventsAreRejected() {
+        XCTAssertThrowsError(try model(rate: 0))
+        XCTAssertThrowsError(try model(loss: -1))
+        XCTAssertThrowsError(try model(jitter: 76))
+        XCTAssertThrowsError(try model(events: #"[{"startMs":1,"endMs":1,"outage":true}]"#))
+    }
+}
