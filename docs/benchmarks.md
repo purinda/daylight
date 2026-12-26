@@ -328,7 +328,16 @@ python3 -B Benchmarks/experiment.py --report "$RUN/results.json"
 python3 -Bu Benchmarks/experiment.py --resume "$RUN"
 ```
 
-The runner verifies both policy flags in each sender trace. It writes
+Use `python3 -Bu Benchmarks/experiment.py --independent` for the
+[50-trial follow-up](../Benchmarks/independent-recovery.md). It runs compact
+audio and smaller recovery frames separately against the baseline. The
+capacity probe compares against delivery-based pacing (A). The retry policy
+(B) is off. Check `compactPackets`, `smallRecoverySubmissions` and
+`capacityProbes` in the CSV to see which policies actually activated.
+A zero means the corresponding change never ran in that trial. The same
+report and resume commands work for either experiment.
+
+The runner verifies the selected policy flags in each sender trace. It writes
 `summary.md`, `results.json` and `recovery.csv` under the printed directory.
 The CSV includes valid trials with early endings and omits invalid attempts.
 Check the summary for invalid counts. Exit 2 indicates observed disconnects.
