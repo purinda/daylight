@@ -74,8 +74,10 @@ struct DirectKeyframePolicy {
     /// A keyframe at or after the client's newest frame is already on its
     /// way, until it has had time to arrive.
     private func answered(_ newestFrame: UInt32?, at now: UInt64) -> Bool {
-        guard let newestKeyframe, let newestFrame,
-              Int32(bitPattern: newestKeyframe.frame &- newestFrame) >= 0 else { return false }
+        // A client still waiting for its first video packet has no frame
+        // number yet. The same in-flight keyframe answers that request.
+        guard let newestKeyframe else { return false }
+        if let newestFrame, Int32(bitPattern: newestKeyframe.frame &- newestFrame) < 0 { return false }
         guard let sent = newestKeyframe.sent else { return true }
         return now < sent + Self.answerWindow
     }

@@ -52,6 +52,17 @@ struct DirectPacer {
     /// Admit new pictures against the base rate, even during a probe.
     var videoBacklogSeconds: Double { Double(queuedVideoBytes) / bytesPerSecond }
 
+    mutating func follow(_ controller: DirectBitrateController, at now: UInt64) {
+        // Credit the elapsed time at the rate that actually applied.
+        if let active = keyframe, now < active.until {
+            refill(now: now, rate: active.rate)
+        } else {
+            refill(now: now, rate: bytesPerSecond)
+        }
+        setRate(videoKbps: controller.kbps, capacityKbps: controller.pacingKbps,
+                keyframeKbps: controller.keyframeKbps(at: now))
+    }
+
     /// The capacity is in wire kilobits per second, every datagram included.
     mutating func setRate(videoKbps: Int, capacityKbps: Double? = nil, keyframeKbps: Double? = nil) {
         let kbps = min(Double(max(1, videoKbps)) * Self.headroom, capacityKbps.map { max(1, $0) } ?? .infinity)

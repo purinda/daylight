@@ -438,8 +438,6 @@ final class DirectMediaSender: @unchecked Sendable {
         let changed = bitrate.receive(report, sent: sent, at: now)
         self.bitrate = bitrate
         pictureLog.reported(highestSequence: report.highestSequence, receivedDatagrams: report.receivedDatagrams)
-        pacer.setRate(videoKbps: bitrate.kbps, capacityKbps: bitrate.pacingKbps,
-                      keyframeKbps: bitrate.keyframeKbps(at: now))
         let loss = Int(((bitrate.recentLoss ?? 0) * 100).rounded()), queue = bitrate.queueDelayMilliseconds
         let ceiling = bitrate.parityCeilingKbps ?? 0
         counters.withLock {
@@ -455,8 +453,15 @@ final class DirectMediaSender: @unchecked Sendable {
     /// picture. The client hears of it for its own evidence. Once the path
     /// has shown its capacity, the pacer releases no faster than that.
     private func retarget(_ kbps: Int?) {
-        guard let kbps, phase == .running else { return }
-        pacer.setRate(videoKbps: kbps, capacityKbps: bitrate?.pacingKbps)
+        guard phase == .running, let bitrate else { return }
+        // Apply one consistent decision, even when only the path changed.
+        // A second update with no keyframe budget cancels a healthy probe.
+        let previous = pacer.bytesPerSecond
+        pacer.follow(bitrate, at: now)
+        guard let kbps else {
+            if pacer.bytesPerSecond > previous { pump() }
+            return
+        }
         if let encoder {
             videoWorker.async { [weak self] in
                 do {
