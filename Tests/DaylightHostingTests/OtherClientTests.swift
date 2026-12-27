@@ -73,10 +73,13 @@ final class OtherClientTests: LoopbackTestCase {
     private struct BenchmarkOptions: Decodable {
         enum Arm: String, Decodable {
             case baseline, A, B, AB, audio, keyframe, probe, combined
+            case buffer, emergency, both
             var paceFromDelivery: Bool { self == .A || self == .AB || self == .probe || self == .combined }
             var compactAudio: Bool { self == .audio || self == .combined }
             var smallKeyframes: Bool { self == .keyframe || self == .combined }
             var waitForProgress: Bool { self == .B || self == .AB }
+            var bufferGuard: Bool { self == .buffer || self == .both }
+            var emergencyBudget: Bool { self == .emergency || self == .both }
         }
         let traceRate: Bool?
         let experiment: Arm?
@@ -120,15 +123,64 @@ final class OtherClientTests: LoopbackTestCase {
     func testBenchmarkArmSelectsOnlyRequestedPolicies() throws {
         for (name, a, b) in [("baseline", false, false), ("A", true, false), ("B", false, true), ("AB", true, true),
                              ("audio", false, false), ("keyframe", false, false), ("probe", true, false),
-                             ("combined", true, false)] {
+                             ("combined", true, false), ("buffer", false, false), ("emergency", false, false),
+                             ("both", false, false)] {
             let arm = try XCTUnwrap(BenchmarkOptions.Arm(rawValue: name))
             XCTAssertEqual(arm.paceFromDelivery, a)
             XCTAssertEqual(arm.waitForProgress, b)
             XCTAssertEqual(arm.compactAudio, name == "audio" || name == "combined")
             XCTAssertEqual(arm.smallKeyframes, name == "keyframe" || name == "combined")
+            XCTAssertEqual(arm.bufferGuard, name == "buffer" || name == "both")
+            XCTAssertEqual(arm.emergencyBudget, name == "emergency" || name == "both")
         }
         XCTAssertNil(BenchmarkOptions.Arm(rawValue: "invalid"))
     }
+
+    #if DAYLIGHT_HOST_METRICS
+    func testBenchmarkTraceRetainsDiscardedHandoffsAndCountsEncodedBudgets() {
+        let rates = DirectRecoveryTrace.Rates(targetKbps: 500, pacingKbps: 500, queuedBytes: 0,
+                                              capacityKbps: nil, releasedKbps: nil, receivedKbps: nil)
+        var trace = DirectRecoveryTrace(start: 0, traceDelivery: true, bufferGuard: true, emergencyBudget: true)
+        // One block with two data packets per keyframe.
+        var packets = DirectRecoveryTrace.Packets()
+        var header = [UInt32](repeating: 0, count: 8)
+        for index in 0..<2 {
+            header[7] = (UInt32(2) << 22 | UInt32(index) << 12).littleEndian
+            header.withUnsafeBytes { packets.observe($0) }
+        }
+        trace.queued(1, bytes: 1500, first: 1, last: 2, rates: rates, at: 0, packets: packets)
+        trace.queued(2, bytes: 1500, first: 3, last: 4, rates: rates, at: 0, packets: packets)
+        trace.released(video: 1, bytes: 900, sequence: 1, at: 0)
+        trace.transition(.guardPause, at: 1, rates: rates)
+        trace.discardPending(3)
+        trace.transition(.guardResume, at: 2, rates: rates)
+        trace.queued(3, bytes: 1500, first: 2, last: 3, rates: rates, at: 3, packets: packets)
+        trace.released(video: 2, bytes: 900, sequence: 2, at: 4)
+        trace.released(video: 3, bytes: 600, sequence: 3, at: 5)
+        XCTAssertEqual(trace.delivery?.map(\.released), [1, 0, 2])
+        XCTAssertEqual(trace.events.filter { $0.kind == .last }.compactMap(\.picture), [3])
+        XCTAssertEqual(trace.discardedVideoPackets, 3)
+        XCTAssertEqual(trace.guardPauses, 1)
+        XCTAssertEqual(trace.guardResumes, 1)
+
+        trace.transition(.emergencyEnter, at: 6, rates: rates)
+        trace.budgeted(picture: 4, keyframe: true, bytes: 1201, budget: 1200, kbps: 400, at: 7)
+        trace.budgeted(picture: 5, keyframe: false, bytes: 1300, budget: 900, kbps: 500, at: 8)
+        trace.budgeted(picture: 6, keyframe: true, bytes: 1500, budget: 1500, kbps: 500, at: 9)
+        trace.transition(.emergencyExit, at: 10, rates: rates)
+        XCTAssertEqual(trace.emergencyEntries, 1)
+        XCTAssertEqual(trace.emergencyExits, 1)
+        XCTAssertEqual(trace.budgetedFrames, 3)
+        XCTAssertEqual(trace.budgetedKeyframes, 2)
+        XCTAssertEqual(trace.oversizeKeyframes, 1)
+        XCTAssertEqual(trace.minimumVideoKbps, 400)
+        XCTAssertEqual(trace.minimumFrameBudgetBytes, 900)
+        let budgets = trace.events.filter { $0.kind == .budgetedKeyframe }
+        XCTAssertEqual(budgets.compactMap(\.picture), [4, 6])
+        XCTAssertEqual(budgets.compactMap(\.bytes), [1200, 1500])
+        XCTAssertFalse(trace.truncated)
+    }
+    #endif
 
     func testRateTraceKeepsDeadlinesAndSkipsMissedPolls() {
         let start = ContinuousClock.now
@@ -416,7 +468,8 @@ final class OtherClientTests: LoopbackTestCase {
                                                      waitForProgress: arm.waitForProgress,
                                                      compactAudio: arm.compactAudio, smallKeyframes: arm.smallKeyframes,
                                                      probeDeliveryCapacity: arm == .probe,
-                                                     traceDelivery: environment["DAYLIGHT_BENCHMARK_CLIENT_TRACE"] == "1")
+                                                     traceDelivery: environment["DAYLIGHT_BENCHMARK_CLIENT_TRACE"] == "1",
+                                                     bufferGuard: arm.bufferGuard, emergencyBudget: arm.emergencyBudget)
                     #endif
                     let armed = ContinuousClock.now
                     rateTrace = RateTrace(armed: armed)

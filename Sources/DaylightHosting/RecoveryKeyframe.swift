@@ -10,6 +10,13 @@ extension HostVideoEncoder {
     func encodeRecovery(_ buffer: CVPixelBuffer, frame: UInt64, capacityKbps: Int) throws {
         try encode(RecoveryKeyframe.filtered(buffer, capacityKbps: capacityKbps), frame: frame, forceKeyframe: true)
     }
+
+    /// Pass the same nominal IDR budget through the emergency period. Restoring
+    /// full detail immediately after the IDR would make the next delta large.
+    func encodeBudgeted(_ buffer: CVPixelBuffer, frame: UInt64, forceKeyframe: Bool, budgetBytes: Int) throws {
+        let filtered = try RecoveryKeyframe.filtered(buffer, budgetBytes: budgetBytes)
+        try encode(filtered, frame: frame, forceKeyframe: forceKeyframe)
+    }
 }
 
 enum RecoveryKeyframe {
@@ -19,7 +26,27 @@ enum RecoveryKeyframe {
         capacityKbps <= 1_800 ? 8 : 4
     }
 
+    /// Starting points for benchmark calibration. VideoToolbox still decides
+    /// the actual encoded size, which depends on content and encoder history.
+    static func blockSize(budgetBytes: Int) -> Int {
+        switch budgetBytes {
+        case ...16_000: 32
+        case ...20_000: 24
+        case ...34_000: 16
+        case ...56_000: 8
+        default: 4
+        }
+    }
+
     static func filtered(_ source: CVPixelBuffer, capacityKbps: Int) throws -> CVPixelBuffer {
+        try filtered(source, block: blockSize(capacityKbps: capacityKbps), preserveMarker: false)
+    }
+
+    static func filtered(_ source: CVPixelBuffer, budgetBytes: Int) throws -> CVPixelBuffer {
+        try filtered(source, block: blockSize(budgetBytes: budgetBytes), preserveMarker: true)
+    }
+
+    private static func filtered(_ source: CVPixelBuffer, block: Int, preserveMarker: Bool) throws -> CVPixelBuffer {
         let width = CVPixelBufferGetWidth(source), height = CVPixelBufferGetHeight(source)
         let format = CVPixelBufferGetPixelFormatType(source)
         guard format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
@@ -50,7 +77,6 @@ enum RecoveryKeyframe {
         let outputUV = CVPixelBufferGetBytesPerRowOfPlane(output, 1)
         for row in 0..<(height / 2) { memcpy(chroma + row * outputUV, uv + row * inputUV, width) }
 
-        let block = blockSize(capacityKbps: capacityKbps)
         let inputY = CVPixelBufferGetBytesPerRowOfPlane(source, 0)
         let outputY = CVPixelBufferGetBytesPerRowOfPlane(output, 0)
         for top in stride(from: 0, to: height, by: block) {
@@ -67,6 +93,14 @@ enum RecoveryKeyframe {
                 memset(first + left, Int32((total + count / 2) / count), columns)
             }
             for row in 1..<rows { memcpy(first + row * outputY, first, width) }
+        }
+        // Reference-v2 IDs use 16-pixel bits offset by eight pixels from
+        // the block grid. Keep only this timing marker intact. The moving
+        // detail and all quality patches still receive the full filter.
+        if preserveMarker, block >= 16, width == 1920, height == 1080 {
+            for row in 24..<88 {
+                memcpy(luma + row * outputY + 600, y + row * inputY + 600, 48 * 16)
+            }
         }
         return output
     }

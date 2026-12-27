@@ -5,6 +5,7 @@ struct DirectRecoveryTrace: Encodable {
     enum Kind: String, Encodable {
         case request, ignored, deferred, force, queued, first, last, feedback, end
         case smallRecovery, capacityProbe
+        case guardPause, guardResume, emergencyEnter, emergencyExit, budgetedKeyframe
     }
 
     struct Event: Encodable {
@@ -48,6 +49,9 @@ struct DirectRecoveryTrace: Encodable {
     private enum CodingKeys: CodingKey {
         case events, truncated, audioBytes, videoBytes, paceFromDelivery, waitForProgress
         case compactAudio, smallKeyframes, probeDeliveryCapacity, compactBytes, compactPackets, delivery
+        case bufferGuard, emergencyBudget, guardPauses, guardResumes, discardedVideoPackets
+        case emergencyEntries, emergencyExits, budgetedFrames, budgetedKeyframes, oversizeKeyframes
+        case minimumVideoKbps, minimumFrameBudgetBytes
     }
     private let start: UInt64
     private var pending: [Pending] = []
@@ -61,16 +65,23 @@ struct DirectRecoveryTrace: Encodable {
     private(set) var compactBytes = 0
     let paceFromDelivery, waitForProgress: Bool
     let compactAudio, smallKeyframes, probeDeliveryCapacity: Bool
+    let bufferGuard, emergencyBudget: Bool
+    private(set) var guardPauses = 0, guardResumes = 0, discardedVideoPackets = 0
+    private(set) var emergencyEntries = 0, emergencyExits = 0
+    private(set) var budgetedFrames = 0, budgetedKeyframes = 0, oversizeKeyframes = 0
+    private(set) var minimumVideoKbps = 0, minimumFrameBudgetBytes = 0
 
     init(start: UInt64, paceFromDelivery: Bool = false, waitForProgress: Bool = false,
          compactAudio: Bool = false, smallKeyframes: Bool = false, probeDeliveryCapacity: Bool = false,
-         traceDelivery: Bool = false) {
+         traceDelivery: Bool = false, bufferGuard: Bool = false, emergencyBudget: Bool = false) {
         self.start = start
         self.paceFromDelivery = paceFromDelivery
         self.waitForProgress = waitForProgress
         self.compactAudio = compactAudio
         self.smallKeyframes = smallKeyframes
         self.probeDeliveryCapacity = probeDeliveryCapacity
+        self.bufferGuard = bufferGuard
+        self.emergencyBudget = emergencyBudget
         delivery = traceDelivery ? [] : nil
     }
 
@@ -79,6 +90,38 @@ struct DirectRecoveryTrace: Encodable {
         guard events.count < 8_192 else { truncated = true; return }
         events.append(Event(elapsedMs: Int((time - start) / 1_000_000), kind: kind,
                             picture: picture, sequence: sequence, bytes: bytes, rates: rates))
+    }
+
+    mutating func transition(_ kind: Kind, at time: UInt64, rates: Rates) {
+        switch kind {
+        case .guardPause: guardPauses += 1
+        case .guardResume: guardResumes += 1
+        case .emergencyEnter: emergencyEntries += 1
+        case .emergencyExit: emergencyExits += 1
+        default:
+            assertionFailure("Expected a congestion transition")
+            return
+        }
+        record(kind, at: time, rates: rates)
+    }
+
+    /// Count encoder output, including delta frames. For keyframes the queued
+    /// event carries the actual size and this event carries the requested limit.
+    mutating func budgeted(picture: UInt32, keyframe: Bool, bytes: Int, budget: Int, kbps: Int, at time: UInt64) {
+        minimumVideoKbps = budgetedFrames == 0 ? kbps : min(minimumVideoKbps, kbps)
+        minimumFrameBudgetBytes = budgetedFrames == 0 ? budget : min(minimumFrameBudgetBytes, budget)
+        budgetedFrames += 1
+        guard keyframe else { return }
+        budgetedKeyframes += 1
+        if bytes > budget { oversizeKeyframes += 1 }
+        record(.budgetedKeyframe, at: time, picture: picture, bytes: budget)
+    }
+
+    /// Reclaimed ordinals may be reused. Preserve partial delivery evidence
+    /// while retiring all pending matches against the discarded queue.
+    mutating func discardPending(_ count: Int) {
+        discardedVideoPackets += count
+        pending.removeAll(keepingCapacity: true)
     }
 
     // Track video ordinals separately from packet sequences. Audio can

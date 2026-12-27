@@ -134,6 +134,17 @@ struct DirectPacer {
         if failed { keyframe = nil }
     }
 
+    #if DAYLIGHT_HOST_METRICS
+    /// Cancel only unsent video. The stack still owns released datagrams.
+    mutating func discardUnsentVideo() -> Int {
+        let count = video.count
+        video = DatagramQueue()
+        queuedVideoBytes = 0
+        keyframe = nil
+        return count
+    }
+    #endif
+
     /// Discard everything not yet released. Released datagrams stay counted
     /// until their completions arrive.
     mutating func removeQueued() {

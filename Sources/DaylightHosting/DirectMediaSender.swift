@@ -117,6 +117,9 @@ final class DirectMediaSender: @unchecked Sendable {
         let timestamp: UInt32
         let sourceID: UInt64
         let kbps, generation: Int
+        #if DAYLIGHT_HOST_METRICS
+        var budgetBytes: Int?
+        #endif
         #if DEBUG || DAYLIGHT_HOST_METRICS
         let submittedAt = DispatchTime.now().uptimeNanoseconds
         #endif
@@ -129,10 +132,12 @@ final class DirectMediaSender: @unchecked Sendable {
     #if DAYLIGHT_HOST_METRICS
     private var trace: DirectRecoveryTrace?
     private var recoveryWindow = RecoveryWindow()
+    private var experiment: CongestionExperiment?
 
     // Only the synthetic loopback fixture arms this after warmup.
     func startRecoveryTrace(paceFromDelivery: Bool, waitForProgress: Bool, compactAudio: Bool,
-                            smallKeyframes: Bool, probeDeliveryCapacity: Bool, traceDelivery: Bool) {
+                            smallKeyframes: Bool, probeDeliveryCapacity: Bool, traceDelivery: Bool,
+                            bufferGuard: Bool = false, emergencyBudget: Bool = false) {
         queue.sync {
             bitrate?.paceFromDelivery = paceFromDelivery
             bitrate?.probeDeliveryCapacity = probeDeliveryCapacity
@@ -141,7 +146,12 @@ final class DirectMediaSender: @unchecked Sendable {
                                         waitForProgress: keyframes.waitForProgress,
                                         compactAudio: compactAudio, smallKeyframes: smallKeyframes,
                                         probeDeliveryCapacity: bitrate?.probeDeliveryCapacity == true,
-                                        traceDelivery: traceDelivery)
+                                        traceDelivery: traceDelivery,
+                                        bufferGuard: bufferGuard, emergencyBudget: emergencyBudget)
+            if bufferGuard || emergencyBudget {
+                experiment = CongestionExperiment(bufferGuard: bufferGuard, emergencyBudget: emergencyBudget,
+                                                  audio: audio != nil, at: now, released: log.released)
+            }
         }
     }
 
@@ -154,11 +164,31 @@ final class DirectMediaSender: @unchecked Sendable {
     }
 
     private var rates: DirectRecoveryTrace.Rates {
-        .init(targetKbps: bitrate?.kbps ?? configuration.startBitrateKbps,
+        .init(targetKbps: targetKbps,
               pacingKbps: Int((pacer.bytesPerSecond / 125).rounded()), queuedBytes: pacer.queuedVideoBytes,
               capacityKbps: bitrate?.capacityKbps.map { Int($0.rounded()) },
               releasedKbps: bitrate?.releasedKbps.map { Int($0.rounded()) },
               receivedKbps: bitrate?.latest.map { Int($0.wireKbps.rounded()) })
+    }
+
+    private func applyExperiment(_ next: CongestionExperiment, at time: UInt64) {
+        guard let previous = experiment else { return }
+        experiment = next
+        if next.paused != previous.paused {
+            if next.paused {
+                trace?.discardPending(pacer.discardUnsentVideo())
+                // Advance only the local video ordinal. Neither the actual
+                // wire sequence nor any delivery count includes a discard.
+                videoReleased = videoQueued
+                keyframeEnd = nil
+            } else {
+                forceKeyframe = true
+            }
+            trace?.transition(next.paused ? .guardPause : .guardResume, at: time, rates: rates)
+        }
+        if previous.emergency != next.emergency {
+            trace?.transition(next.emergency ? .emergencyEnter : .emergencyExit, at: time, rates: rates)
+        }
     }
     #endif
     private static let submissionLimit = 8
@@ -323,6 +353,16 @@ final class DirectMediaSender: @unchecked Sendable {
 
     private func tick() {
         guard phase == .running, let videoTimer else { return }
+        #if DAYLIGHT_HOST_METRICS
+        if var next = experiment {
+            let time = now
+            next.tick(at: time, released: log.released)
+            if next.paused != experiment?.paused || next.limitKbps != experiment?.limitKbps {
+                applyExperiment(next, at: time)
+                retarget(nil)
+            }
+        }
+        #endif
         // Count every elapsed interval, including coalesced timer firings.
         lastVideoTick = lastVideoTick.map { $0 + UInt64(max(1, videoTimer.data)) } ?? 0
         prepareLatestVideo()
@@ -344,6 +384,12 @@ final class DirectMediaSender: @unchecked Sendable {
         let generation = (source as? VersionedVideoSource)?.videoGeneration
         let time = now
         let urgent = forceKeyframe || !firstKeyframeSent || pending != nil
+        #if DAYLIGHT_HOST_METRICS
+        if let experiment, !experiment.canSubmit(at: time, normal: targetKbps, urgent: urgent) {
+            counters.withLock { $0.skippedTicks += 1 }
+            return
+        }
+        #endif
         guard cadence.shouldSubmit(generation, forced: urgent, at: time) else {
             counters.withLock { $0.idleTicks += 1 }
             #if DEBUG || DAYLIGHT_HOST_METRICS
@@ -360,10 +406,18 @@ final class DirectMediaSender: @unchecked Sendable {
             return
         }
         preparingVideo = true
+        #if DAYLIGHT_HOST_METRICS
+        // One second of the video allocation, before parity and headers.
+        let budget = experiment?.emergency == true ? targetKbps * 125 : nil
+        experiment?.submitted(at: time)
+        #endif
         // The video worker applies any later retarget after this picture.
         if let timestamp = HostVideoEncoder.timestamp(frame: tick, fps: configuration.fps) {
             submissions.append(Submission(timestamp: timestamp, sourceID: captureID, kbps: targetKbps,
                                           generation: pictureLog.generation))
+            #if DAYLIGHT_HOST_METRICS
+            submissions[submissions.count - 1].budgetBytes = budget
+            #endif
             if submissions.count > Self.submissionLimit { submissions.removeFirst() }
         }
         if pending != nil { candidate?.submittedAt = time }
@@ -379,7 +433,9 @@ final class DirectMediaSender: @unchecked Sendable {
             do {
                 if let buffer = source.latestVideo() {
                     #if DAYLIGHT_HOST_METRICS
-                    if reduce {
+                    if let budget {
+                        try encoder.encodeBudgeted(buffer, frame: tick, forceKeyframe: force, budgetBytes: budget)
+                    } else if reduce {
                         try encoder.encodeRecovery(buffer, frame: tick, capacityKbps: recoveryKbps)
                     } else {
                         try encoder.encode(buffer, frame: tick, forceKeyframe: force)
@@ -414,6 +470,9 @@ final class DirectMediaSender: @unchecked Sendable {
         // An encoder callback can outlive a cancelled switch. Never send
         // pixels whose source cannot be tied to the active selection.
         guard let submission = submitted(ticks) else { forceKeyframe = true; return }
+        #if DAYLIGHT_HOST_METRICS
+        if experiment?.accepts(submittedAt: submission.submittedAt) == false { return }
+        #endif
         let switching = submission.sourceID != sourceID
         if switching && (candidate?.id != submission.sourceID || !keyframe) {
             forceKeyframe = true
@@ -464,6 +523,10 @@ final class DirectMediaSender: @unchecked Sendable {
         if keyframe, frame != nil { metrics?.queuedKeyframe(at: time, accelerated: accelerated, bytes: bytes.count) }
         #endif
         #if DAYLIGHT_HOST_METRICS
+        if let budget = submission.budgetBytes, let frame {
+            trace?.budgeted(picture: frame, keyframe: keyframe, bytes: bytes.count, budget: budget,
+                            kbps: submission.kbps, at: time)
+        }
         if keyframe, let frame {
             trace?.queued(frame, bytes: bytes.count, first: previous + 1, last: videoQueued,
                           rates: rates, at: time, packets: packets)
@@ -493,7 +556,13 @@ final class DirectMediaSender: @unchecked Sendable {
     }
 
     /// The target the encoder follows.
-    private var targetKbps: Int { bitrate?.kbps ?? configuration.startBitrateKbps }
+    private var targetKbps: Int {
+        let normal = bitrate?.kbps ?? configuration.startBitrateKbps
+        #if DAYLIGHT_HOST_METRICS
+        if let experiment { return experiment.videoKbps(normal: normal) }
+        #endif
+        return normal
+    }
 
     // MARK: Audio
 
@@ -511,6 +580,7 @@ final class DirectMediaSender: @unchecked Sendable {
     private func audioTick() {
         guard phase == .running, let audioTimer, let audio else { return }
         #if DAYLIGHT_HOST_METRICS
+        if let experiment, experiment.emergencyBudget { audio.compact = experiment.emergency }
         if trace?.compactAudio == true { audio.compact = recoveryWindow.active(at: now) }
         #endif
         do {
@@ -571,6 +641,14 @@ final class DirectMediaSender: @unchecked Sendable {
         pictureLog.reported(highestSequence: report.highestSequence, receivedDatagrams: report.receivedDatagrams)
         pacer.setRate(videoKbps: bitrate.kbps, capacityKbps: bitrate.pacingKbps,
                       keyframeKbps: bitrate.keyframeKbps(at: now))
+        #if DAYLIGHT_HOST_METRICS
+        if var next = experiment {
+            let time = now
+            next.observe(report, sent: sent, queueMs: bitrate.queueDelayMilliseconds,
+                         loss: bitrate.recentLoss ?? 0, normal: bitrate.kbps, at: time)
+            applyExperiment(next, at: time)
+        }
+        #endif
         let loss = Int(((bitrate.recentLoss ?? 0) * 100).rounded()), queue = bitrate.queueDelayMilliseconds
         let ceiling = bitrate.parityCeilingKbps ?? 0
         counters.withLock {
@@ -590,16 +668,34 @@ final class DirectMediaSender: @unchecked Sendable {
                       rates: rates)
         #endif
         #if DEBUG || DAYLIGHT_HOST_METRICS
-        metrics?.feedback(report, target: bitrate.kbps, pacing: pacer.bytesPerSecond / 125)
+        metrics?.feedback(report, target: targetKbps, pacing: pacer.bytesPerSecond / 125)
         #endif
     }
 
     /// The pacer follows a new target at once and the encoder from its next
     /// picture. The client hears of it for its own evidence. Once the path
     /// has shown its capacity, the pacer releases no faster than that.
-    private func retarget(_ kbps: Int?) {
-        guard let kbps, phase == .running else { return }
+    private func retarget(_ changed: Int?) {
+        guard phase == .running else { return }
+        #if DAYLIGHT_HOST_METRICS
+        if let experiment {
+            let kbps = targetKbps
+            if let limit = experiment.limitKbps {
+                pacer.setRate(videoKbps: kbps, capacityKbps: Double(limit))
+            } else {
+                pacer.setRate(videoKbps: kbps, capacityKbps: bitrate?.pacingKbps,
+                              keyframeKbps: bitrate?.keyframeKbps(at: now))
+            }
+            if counters.withLock({ $0.bitrateKbps }) != kbps { applyTarget(kbps) }
+            return
+        }
+        #endif
+        guard let kbps = changed else { return }
         pacer.setRate(videoKbps: kbps, capacityKbps: bitrate?.pacingKbps)
+        applyTarget(kbps)
+    }
+
+    private func applyTarget(_ kbps: Int) {
         if let encoder {
             videoWorker.async { [weak self] in
                 do {
