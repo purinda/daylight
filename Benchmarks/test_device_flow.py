@@ -15,6 +15,9 @@ def exercise(device, route, picture=None):
         exchange(root, device, common, 5000, field=True)
         client, host = (json.loads((root / f"field-{side}.json").read_text()) for side in ("client", "host"))
         _, result = match(client, [host])
+        recovery = host["recovery"]
+        if recovery["bufferGuard"] is not True or recovery["emergencyBudget"] is not True:
+            raise RuntimeError(f"{route} did not arm both congestion policies")
         if (client["path"] != route or client["outcome"] != "shortRun" or
                 not 4900 <= client["durationMs"] < 7000 or result["unreadable"] or host["sendErrors"]):
             raise RuntimeError(f"{route} did not produce a clean timed reference session")

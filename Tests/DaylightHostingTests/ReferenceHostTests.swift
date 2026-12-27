@@ -99,6 +99,9 @@ final class ReferenceHostTests: LoopbackTestCase {
             controller.channel.send(.play)
             try await until { await run.activity()?.session?.phase == .streaming(width: 1920, height: 1080, fps: 60) }
             XCTAssertNil(run.sharing())
+            // This controller never reports media progress. Leave time for
+            // the 300 ms silence trigger and a compact audio block.
+            try await Task.sleep(for: .milliseconds(700))
             controller.channel.send(.end(.disconnected))
             try await until { await run.activity()?.session == nil }
             let saved = await run.activity()?.devices.permissions[peer]
@@ -115,6 +118,13 @@ final class ReferenceHostTests: LoopbackTestCase {
             XCTAssertEqual((report["referenceTicks"] as? [Int])?.first, 0)
             XCTAssertNotNil(report["summary"])
             XCTAssertNotNil(report["surfaceMS"])
+            let recovery = try XCTUnwrap(report["recovery"] as? [String: Any])
+            XCTAssertEqual(recovery["bufferGuard"] as? Bool, true)
+            XCTAssertEqual(recovery["emergencyBudget"] as? Bool, true)
+            XCTAssertEqual(recovery["guardPauses"] as? Int, 1)
+            XCTAssertEqual(recovery["emergencyEntries"] as? Int, 1)
+            XCTAssertGreaterThan(try XCTUnwrap(recovery["compactPackets"] as? Int), 0)
+            XCTAssertNil(recovery["events"])
         }
     }
 }

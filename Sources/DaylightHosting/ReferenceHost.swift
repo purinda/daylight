@@ -33,6 +33,30 @@ struct ReferenceHost: Sendable {
         let clock = ContinuousClock.now
     }
 
+    /// Keep only the aggregate policy evidence from a field run. The
+    /// transitions and per-packet sequence numbers stay in memory.
+    struct Recovery: Encodable {
+        let bufferGuard, emergencyBudget: Bool
+        let guardPauses, guardResumes, discardedVideoPackets: Int
+        let emergencyEntries, emergencyExits, compactPackets: Int
+        let budgetedFrames, budgetedKeyframes, oversizeKeyframes, minimumVideoKbps: Int
+
+        init(_ trace: DirectRecoveryTrace) {
+            bufferGuard = trace.bufferGuard
+            emergencyBudget = trace.emergencyBudget
+            guardPauses = trace.guardPauses
+            guardResumes = trace.guardResumes
+            discardedVideoPackets = trace.discardedVideoPackets
+            emergencyEntries = trace.emergencyEntries
+            emergencyExits = trace.emergencyExits
+            compactPackets = trace.compactPackets
+            budgetedFrames = trace.budgetedFrames
+            budgetedKeyframes = trace.budgetedKeyframes
+            oversizeKeyframes = trace.oversizeKeyframes
+            minimumVideoKbps = trace.minimumVideoKbps
+        }
+    }
+
     // Deliberately no connection addresses, account, device or session IDs,
     // event data, screenshots, audio or packet contents.
     struct Record: Encodable {
@@ -48,10 +72,11 @@ struct ReferenceHost: Sendable {
         let pictures, heldBack, reports, keyframeRequests, sendErrors, bitrateKbps: Int
         let surfaceMS: DirectHostMetrics.Distribution?
         let summary: DirectHostMetrics.Summary?
+        let recovery: Recovery?
     }
 
     func finish(start: Start, local: Bool, counters: DirectMediaSender.Statistics,
-                measurements: DirectHostMetrics.Measurements?) throws {
+                measurements: DirectHostMetrics.Measurements?, recovery: DirectRecoveryTrace?) throws {
         let elapsed = start.clock.duration(to: .now)
         let record = Record(path: local ? "lan" : "internet", startedMs: start.startedMs,
                             durationMs: elapsed / .milliseconds(1), referenceTicks: reference.ticks,
@@ -59,7 +84,8 @@ struct ReferenceHost: Sendable {
                             reports: counters.reports, keyframeRequests: counters.keyframeRequests,
                             sendErrors: counters.sendErrors, bitrateKbps: counters.bitrateKbps,
                             surfaceMS: preparation.distribution,
-                            summary: measurements?.summary(duration: elapsed / .seconds(1)))
+                            summary: measurements?.summary(duration: elapsed / .seconds(1)),
+                            recovery: recovery.map(Recovery.init))
         let destination: URL
         if let output {
             // Loopback tests never write to the user's cache.

@@ -302,6 +302,15 @@ final class DirectHostSession: @unchecked Sendable {
         guard phase == .starting, let granted = admission, granted.id == id else { return }
         phase = .running
         let configuration = granted.reply.media
+        #if DAYLIGHT_REFERENCE_STREAM
+        // The same synthetic desktop serves both local and account sessions.
+        // Wait until the first keyframe has left the pacer, as in loopback.
+        if granted.desktop.reference != nil, let sender = media as? DirectMediaSender {
+            sender.startRecoveryTrace(paceFromDelivery: false, waitForProgress: false, compactAudio: false,
+                                      smallKeyframes: false, probeDeliveryCapacity: false, traceDelivery: false,
+                                      bufferGuard: true, emergencyBudget: true)
+        }
+        #endif
         #if DEBUG || DAYLIGHT_HOST_METRICS
         if let metrics = (media as? DirectMediaSender)?.metrics {
             channel.hostMetrics = metrics
@@ -365,7 +374,7 @@ final class DirectHostSession: @unchecked Sendable {
             sender.settleReferenceFrames()
             do {
                 try reference.finish(start: start, local: source != nil, counters: sender.statistics,
-                                     measurements: measurements)
+                                     measurements: measurements, recovery: sender.recoveryTrace())
             } catch {
                 Logger(subsystem: "app.daylight", category: "benchmark").error("Could not write host measurements")
             }

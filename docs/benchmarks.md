@@ -175,6 +175,14 @@ The Mac sends synthetic video and, if allowed, silence. The test skips
 the real display, remote input, clipboard and files. Nothing changes the
 device's stored grants or picture preferences.
 
+Both reference routes now use [A+B](../Benchmarks/congestion.md) after
+the initial keyframe. The Mac gates video on delivery progress and lowers
+the video and audio budgets during congestion. Install the matching iOS
+reference build with DaylightKit compact Opus support. The phone needs
+no launch environment variables. The five-second picture watchdog and
+device transport settings are unchanged. The 1,500-byte IPv4 fixture
+limit applies only to the synthetic router in the simulator experiment.
+
 From the Mac checkout with the sibling projects on matching revisions,
 set `DAYLIGHT_PUBLIC_ORIGIN` to the usual account service HTTPS origin
 and `DEVELOPMENT_TEAM` to the local Apple developer team. These commands
@@ -227,6 +235,15 @@ Keep both device clocks on automatic time. Failed and incomplete attempts
 stay in the report without full-duration scores. If a full run has no
 unique match, its iPhone submission rate and gaps are still valid. The
 report withholds host, delivery and picture quality scores in that case.
+
+New Mac traces include a `recovery` summary. Check `bufferGuard` and
+`emergencyBudget` to verify the enabled policies. Zero pauses and zero
+emergency entries mean the policies did not need to intervene. Compare
+`guardPauses` with `guardResumes` and `emergencyEntries` with
+`emergencyExits` to see whether recovery was still active at the end.
+`discardedVideoPackets` counts only unsent video. `minimumVideoKbps`
+is the lowest requested rate on a budgeted picture, or zero if none
+was queued. Older traces have no recovery summary.
 
 The phone logs its first decoder pixel format (FourCC), conversion count,
 sampling time and unreadable marker reasons. Hardware decoders can deliver

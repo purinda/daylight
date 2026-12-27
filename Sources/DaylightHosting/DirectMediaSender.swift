@@ -134,7 +134,7 @@ final class DirectMediaSender: @unchecked Sendable {
     private var recoveryWindow = RecoveryWindow()
     private var experiment: CongestionExperiment?
 
-    // Only the synthetic loopback fixture arms this after warmup.
+    // Synthetic fixtures only. Both arm after the initial keyframe.
     func startRecoveryTrace(paceFromDelivery: Bool, waitForProgress: Bool, compactAudio: Bool,
                             smallKeyframes: Bool, probeDeliveryCapacity: Bool, traceDelivery: Bool,
                             bufferGuard: Bool = false, emergencyBudget: Bool = false) {

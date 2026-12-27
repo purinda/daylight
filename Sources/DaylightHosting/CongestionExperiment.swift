@@ -1,5 +1,5 @@
 #if DAYLIGHT_HOST_METRICS
-/// Synthetic stream only. No clock, scenario or link capacity from the router.
+/// Synthetic streams only. No clock, scenario or link capacity from the router.
 /// Compare the two responses to the same receiver evidence independently.
 struct CongestionExperiment {
     let bufferGuard, emergencyBudget: Bool
