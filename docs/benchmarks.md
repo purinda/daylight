@@ -376,6 +376,15 @@ run `python3 -Bu Benchmarks/experiment.py --client-trace`. This repeats
 adds client transfer reports and matches each host recovery picture
 to valid video fragments received by the simulator. No payloads are saved.
 
+To [compare the buffer guard and emergency budget](../Benchmarks/congestion.md),
+run `python3 -Bu Benchmarks/experiment.py --congestion`. This repeats the
+client trace schedule with baseline, buffer (A), emergency (B) and both.
+These labels apply only to this comparison. The older A and B flags stay
+off. The session CSV adds guard pauses, discarded packets, emergency
+transitions and encoder budget counters. A partial keyframe handoff can
+include a deliberate discard. Check the guard counters before attributing
+missing fragments to the network.
+
 The simulator and router run on the same Mac. Subtract each
 `receiver.clientQUIC` sample's `fromAgeMs` and `toAgeMs` from
 `receiver.endOnRouterMs` to put it on the router timeline. Client
