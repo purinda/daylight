@@ -1,3 +1,4 @@
+import ImageIO
 import Metal
 import os
 import VideoToolbox
@@ -56,6 +57,35 @@ final class VideoDecoderTests: XCTestCase {
 
     func testH264VideoToolboxRoundTripAndReconfiguration() throws {
         try roundTrip(codec: kCMVideoCodecType_H264)
+    }
+
+    func testTheBoundedJPEGKeepsTheDecodedOrientationAcrossShutdown() async throws {
+        for (width, height, targetWidth, targetHeight) in [(1920, 1080, 960, 540), (1080, 1920, 540, 960)] {
+            let decoder = VideoDecoder()
+            let first = try XCTUnwrap(encode(width: width, height: height).first)
+            XCTAssertTrue(decoder.submit(first))
+            let deadline = ContinuousClock.now + .seconds(3)
+            while decoder.latest == nil, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let frame = try XCTUnwrap(decoder.latest)
+            XCTAssertTrue(decoder.contains(frame))
+            let encoding = VideoPresenter.lastFrameJPEG(frame)
+            decoder.shutdown()
+            XCTAssertFalse(decoder.contains(frame))
+            let result = await encoding.value
+            let data = try XCTUnwrap(result)
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+            let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            XCTAssertEqual(image.width, targetWidth)
+            XCTAssertEqual(image.height, targetHeight)
+            let gray = try XCTUnwrap(CGContext(data: nil, width: 16, height: 16, bitsPerComponent: 8,
+                bytesPerRow: 16, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+            gray.draw(image, in: CGRect(x: 0, y: 0, width: 16, height: 16))
+            let pixels = try XCTUnwrap(gray.data).assumingMemoryBound(to: UInt8.self)
+            XCTAssertGreaterThan(pixels[0], 225)
+            XCTAssertLessThan(pixels[255], 30)
+        }
     }
 
     private func roundTrip(codec: CMVideoCodecType) throws {

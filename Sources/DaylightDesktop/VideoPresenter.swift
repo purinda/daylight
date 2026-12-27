@@ -1,5 +1,6 @@
 import CoreImage
 import CoreImage.CIFilterBuiltins
+import ImageIO
 import Metal
 import os
 import QuartzCore
@@ -31,16 +32,38 @@ struct PresentationRequest: Equatable {
 struct PresentationState {
     private var submitted: PresentationRequest?
     private var completed: PresentationRequest?
+    // Keep only a reference to an existing decoder surface when requested.
+    // A frame already in flight when retention is enabled is not eligible.
+    private var retainSubmission = false
+    private var lastFrame: DecodedFrame?
+    var keepsLastFrame = false {
+        didSet {
+            if !keepsLastFrame {
+                retainSubmission = false
+                lastFrame = nil
+            }
+        }
+    }
 
     mutating func begin(_ request: PresentationRequest) -> Bool {
         guard submitted == nil, request != completed else { return false }
         submitted = request
+        retainSubmission = keepsLastFrame
         return true
     }
 
-    mutating func finish(success: Bool) {
-        if success { completed = submitted }
+    mutating func finish(success: Bool, frame: DecodedFrame? = nil) {
+        if success {
+            completed = submitted
+            if retainSubmission, let frame, frame.number == submitted?.number { lastFrame = frame }
+        }
+        retainSubmission = false
         submitted = nil
+    }
+
+    mutating func takeLastFrame() -> DecodedFrame? {
+        defer { keepsLastFrame = false }
+        return lastFrame
     }
 }
 
@@ -77,6 +100,12 @@ final class VideoPresenter: @unchecked Sendable {
 
     var fps: Int { history.withLock { $0.count(at: CACurrentMediaTime()) } }
     var sharpeningReady: Bool { sharpener.withLock { $0 != nil } }
+    var keepsLastFrame: Bool {
+        get { state.withLock { $0.keepsLastFrame } }
+        set { state.withLock { $0.keepsLastFrame = newValue } }
+    }
+
+    func takeLastFrame() -> DecodedFrame? { state.withLock { $0.takeLastFrame() } }
 
     static func clampedSharpening(_ value: Double) -> Double {
         value.isFinite ? min(1, max(0, value)) : 0
@@ -102,9 +131,7 @@ final class VideoPresenter: @unchecked Sendable {
                     history.withLock { $0.record(number: number, time: drawable.presentedTime) }
                 }
                 command.addCompletedHandler { [state, frame] buffer in
-                    withExtendedLifetime(frame) {
-                        state.withLock { $0.finish(success: buffer.status == .completed) }
-                    }
+                    state.withLock { $0.finish(success: buffer.status == .completed, frame: frame) }
                 }
                 command.present(drawable)
                 command.commit()
@@ -112,7 +139,28 @@ final class VideoPresenter: @unchecked Sendable {
         }
     }
 
-    private func scale(_ image: CIImage, to target: CGRect) -> CIImage {
+    /// The source already has the desktop's orientation. Only a Metal
+    /// destination needs the vertical flip used by the display path.
+    static func lastFrameJPEG(_ frame: DecodedFrame) -> Task<Data?, Never> {
+        Task.detached(priority: .utility) {
+            autoreleasepool {
+                guard !Task.isCancelled, let color = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+                let source = CIImage(cvPixelBuffer: frame.pixels)
+                let size = source.extent.size
+                guard size == frame.size, size.width >= 2, size.height >= 2 else { return nil }
+                let ratio = min(1, 960 / max(size.width, size.height))
+                let target = CGRect(x: 0, y: 0, width: max(1, (size.width * ratio).rounded()),
+                                    height: max(1, (size.height * ratio).rounded()))
+                let image = scale(source, to: target).settingProperties([:])
+                let context = CIContext(options: [.cacheIntermediates: false])
+                let quality = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
+                let data = context.jpegRepresentation(of: image, colorSpace: color, options: [quality: 0.82])
+                return Task.isCancelled ? nil : data
+            }
+        }
+    }
+
+    private static func scale(_ image: CIImage, to target: CGRect) -> CIImage {
         guard image.extent.size != target.size else { return image }
         let x = target.width / image.extent.width
         let y = target.height / image.extent.height
@@ -154,7 +202,7 @@ final class VideoPresenter: @unchecked Sendable {
                 sharpening: Double = 0) throws {
         let image = CIImage(cvPixelBuffer: frame.pixels)
         let target = CGRect(x: 0, y: 0, width: texture.width, height: texture.height)
-        let scaled = scale(image, to: target)
+        let scaled = Self.scale(image, to: target)
         let amount = Self.clampedSharpening(sharpening)
         func draw(to output: MTLTexture) throws {
             let destination = CIRenderDestination(mtlTexture: output, commandBuffer: command)

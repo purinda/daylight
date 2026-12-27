@@ -1,11 +1,86 @@
 import AppKit
 import CoreText
 import CoreVideo
+import ImageIO
 import Metal
 import XCTest
 @testable import DaylightDesktop
 
 final class VideoPresenterTests: XCTestCase {
+    @MainActor
+    func testAViewWithoutASuccessfulDrawProducesNoJPEG() {
+        _ = NSApplication.shared
+        let view = DesktopView(frame: .zero)
+        XCTAssertFalse(view.keepsLastFrame)
+        view.keepsLastFrame = true
+        XCTAssertNil(view.takeLastFrameJPEG())
+        XCTAssertFalse(view.keepsLastFrame)
+        view.keepsLastFrame = true
+        view.shutdown()
+        view.keepsLastFrame = true
+        XCTAssertFalse(view.keepsLastFrame)
+        XCTAssertNil(view.takeLastFrameJPEG())
+    }
+
+    func testOnlyTheLastSuccessfulDrawIsAvailableOnce() throws {
+        let source = try colorBars(fullRange: false)
+        var state = PresentationState()
+        func begin(_ number: UInt64) {
+            XCTAssertTrue(state.begin(.init(number: number, size: source.size, sharpening: 0)))
+        }
+        begin(1)
+        state.finish(success: true, frame: source)
+        XCTAssertNil(state.takeLastFrame(), "Retention is off by default")
+
+        state.keepsLastFrame = true
+        begin(2)
+        state.finish(success: true, frame: .init(number: 2, pixels: source.pixels))
+        begin(3)
+        state.finish(success: true, frame: .init(number: 3, pixels: source.pixels))
+        begin(4)
+        state.finish(success: false, frame: .init(number: 4, pixels: source.pixels))
+        begin(5)
+        let last = try XCTUnwrap(state.takeLastFrame())
+        XCTAssertEqual(last.number, 3)
+        XCTAssertTrue(last.pixels === source.pixels)
+        state.finish(success: true, frame: .init(number: 5, pixels: source.pixels))
+        XCTAssertNil(state.takeLastFrame(), "A late command must not repopulate a consumed frame")
+
+        state.keepsLastFrame = true
+        begin(6)
+        state.finish(success: true, frame: .init(number: 6, pixels: source.pixels))
+        begin(7)
+        state.keepsLastFrame = false
+        state.keepsLastFrame = true
+        state.finish(success: true, frame: .init(number: 7, pixels: source.pixels))
+        XCTAssertNil(state.takeLastFrame(), "Re-enabling cannot resurrect either old draw")
+    }
+
+    func testJPEGConvertsBothRec709RangesToSRGBWithoutUpscaling() async throws {
+        for fullRange in [false, true] {
+            let frame = try colorBars(fullRange: fullRange)
+            let result = await VideoPresenter.lastFrameJPEG(frame).value
+            let data = try XCTUnwrap(result)
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+            XCTAssertEqual(CGImageSourceGetType(source) as String?, "public.jpeg")
+            let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            XCTAssertEqual(image.width, 64)
+            XCTAssertEqual(image.height, 32)
+            XCTAssertEqual(image.colorSpace?.name, CGColorSpace.sRGB)
+            let context = try XCTUnwrap(CGContext(data: nil, width: 64, height: 32, bitsPerComponent: 8,
+                bytesPerRow: 256, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: 64, height: 32))
+            let pixels = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+            XCTAssertLessThan(pixels[8 * 4], 10)
+            XCTAssertGreaterThan(pixels[24 * 4], 245)
+            XCTAssertTrue((110...155).contains(pixels[40 * 4]))
+            XCTAssertGreaterThan(pixels[56 * 4], 235)
+            XCTAssertLessThan(pixels[56 * 4 + 1], 30)
+            XCTAssertLessThan(pixels[56 * 4 + 2], 30)
+        }
+    }
+
     @MainActor
     func testViewClampsSharpening() async {
         _ = NSApplication.shared

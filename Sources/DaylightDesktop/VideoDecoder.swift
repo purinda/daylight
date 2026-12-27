@@ -28,6 +28,11 @@ struct DecoderOutput {
 
     init(firstNumber: UInt64 = 1) { self.firstNumber = firstNumber }
 
+    /// A GPU completion can arrive after a codec change or decoder reset.
+    func contains(_ frame: DecodedFrame) -> Bool {
+        !failed && frame.number >= firstNumber && frame.number <= (latest?.number ?? 0)
+    }
+
     mutating func reserve(now: @autoclosure () -> DispatchTime = .now()) -> Admission {
         guard !failed else { return .rejected }
         // A cold configuration can leave several pictures in the client
@@ -77,6 +82,7 @@ final class VideoDecoder: @unchecked Sendable {
     private var session: VTDecompressionSession?
 
     var latest: DecodedFrame? { output.withLock { $0.latest } }
+    func contains(_ frame: DecodedFrame) -> Bool { output.withLock { $0.contains(frame) } }
 
     func submit(_ data: Data, codec: CMVideoCodecType = kCMVideoCodecType_H264) -> Bool {
         submitLock.lock()

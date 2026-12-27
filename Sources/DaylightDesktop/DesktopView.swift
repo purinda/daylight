@@ -42,6 +42,20 @@ public final class DesktopView: NSView, Sendable {
     public var frameSize: CGSize { decoder.latest?.size ?? .zero }
     public var presentedFPS: Int { stopped ? 0 : presenter?.fps ?? 0 }
 
+    /// Off by default. Disabling immediately forgets the last successful
+    /// draw and excludes any frame still being drawn.
+    package var keepsLastFrame: Bool {
+        get { presenter?.keepsLastFrame ?? false }
+        set { presenter?.keepsLastFrame = newValue && !stopped }
+    }
+
+    /// Call once when playback ends, before shutdown. The task keeps only
+    /// its source frame, so teardown need not wait for JPEG encoding.
+    package func takeLastFrameJPEG() -> Task<Data?, Never>? {
+        guard !stopped, let frame = presenter?.takeLastFrame(), decoder.contains(frame) else { return nil }
+        return VideoPresenter.lastFrameJPEG(frame)
+    }
+
     public override convenience init(frame: NSRect) {
         self.init(frame: frame, remote: RemoteInput())
     }
@@ -148,6 +162,7 @@ public final class DesktopView: NSView, Sendable {
         onClipboardShortcut = nil
         onClipboardTextInterrupted = nil
         stopObserving()
+        keepsLastFrame = false
         presenter?.layer.removeFromSuperlayer()
         decoder.shutdown()
         picture = .zero
