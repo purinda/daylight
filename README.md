@@ -3,7 +3,7 @@
 </h1>
 
 <p align="center">
-  <a href="https://github.com/purinda/daylight/releases/tag/v1.4.0"><img src="https://img.shields.io/badge/release-v1.4.0-117D87?logo=github&amp;logoColor=white" alt="Release 1.4.0"></a>
+  <a href="https://github.com/purinda/daylight/releases/tag/v1.5.0"><img src="https://img.shields.io/badge/release-v1.5.0-117D87?logo=github&amp;logoColor=white" alt="Release 1.5.0"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-176FA4?logo=apple&amp;logoColor=white" alt="macOS 14 or later">
   <img src="https://img.shields.io/badge/Apple%20silicon-arm64-245B73" alt="Apple silicon, arm64">
   <a href="https://github.com/SunshineStream/Sunshine"><img src="https://img.shields.io/badge/host-Sunshine-CC603C" alt="Host running Sunshine"></a>
@@ -16,7 +16,7 @@
 </p>
 
 <h3 align="center">
-  <a href="https://github.com/purinda/daylight/releases/download/v1.4.0/Daylight-1.4.0-arm64.zip"><ins>Download Daylight 1.4.0</ins></a>
+  <a href="https://github.com/purinda/daylight/releases/download/v1.5.0/Daylight-1.5.0-arm64.zip"><ins>Download Daylight 1.5.0</ins></a>
   &nbsp;·&nbsp; <a href="#get-started"><ins>Get started →</ins></a>
 </h3>
 
@@ -40,7 +40,7 @@
 ## Get started
 
 On an Apple silicon Mac running macOS 14 or later,
-[download the ZIP](https://github.com/purinda/daylight/releases/download/v1.4.0/Daylight-1.4.0-arm64.zip).
+[download the ZIP](https://github.com/purinda/daylight/releases/download/v1.5.0/Daylight-1.5.0-arm64.zip).
 Quit any earlier copy, unzip the download and move **Daylight** to Applications.
 Nerdstorm Pty Ltd signs this download with Developer ID and Apple has notarized it.
 If you used an earlier build, macOS may ask for permission to share your screen or control your Mac again.
@@ -59,12 +59,24 @@ If you used an earlier build, macOS may ask for permission to share your screen 
   and click **Connect**. The [Sunshine clipboard](#shared-clipboard) uses SSH
   for two-way text on Linux.
 
-[Release notes](https://github.com/purinda/daylight/releases/tag/v1.4.0) ·
-[SHA-256 checksum](https://github.com/purinda/daylight/releases/download/v1.4.0/Daylight-1.4.0-arm64.zip.sha256) ·
+[Release notes](https://github.com/purinda/daylight/releases/tag/v1.5.0) ·
+[SHA-256 checksum](https://github.com/purinda/daylight/releases/download/v1.5.0/Daylight-1.5.0-arm64.zip.sha256) ·
 [Build from source](#build-and-open) · [Test results](docs/roadmap.md#validation-results)
 
 [Direct connections and account discovery](docs/direct-connections.md) explains local pairing and how two signed-in devices find each other.
-The [network diagram](docs/direct-connections.md#how-a-client-device-reaches-a-mac) shows how a client device reaches a Mac from another network without port forwarding, which still has to be tested across real routers.
+The [network diagram](docs/direct-connections.md#how-a-client-device-reaches-a-mac) shows how a client device reaches a Mac from another network without port forwarding. Some networks prevent a direct connection.
+
+## New in 1.5.0
+
+- Pick up where you left off with a [last screen thumbnail](#last-screen-thumbnails)
+  for each paired computer. Turn off **Remember Last Screen** to clear the
+  picture and stop saving it on this Mac.
+- Choose which display to share first on a Mac with multiple screens. A
+  [compatible iPhone or iPad can switch displays](#switching-displays-from-iphone-or-ipad)
+  without disconnecting. Paired devices can see every display offered by the host.
+- Supported mobile clients can draw the pointer locally, so it can move
+  between video frames. Daylight also keeps the Mac host active during
+  playback and reduces repeated frames on a still desktop.
 
 ## Build and open
 
@@ -75,7 +87,7 @@ Run from the project root with the Xcode toolchain selected for this shell.
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 ./Scripts/build-app.sh
-open build/1.4.0/Daylight.app
+open build/1.5.0/Daylight.app
 ```
 
 The first build uses [the dependency script](Scripts/prepare-dependencies.sh)
@@ -94,7 +106,7 @@ Daylight is licensed under the [GNU General Public License, version 3 only](LICE
 (`GPL-3.0-only`). The app includes the licence and third-party notices in
 `Contents/Resources/Licenses`. Third-party components retain their own licences.
 
-For the release build, use the [1.4.0 source](https://github.com/purinda/daylight/archive/refs/tags/v1.4.0.zip)
+For the release build, use the [1.5.0 source](https://github.com/purinda/daylight/archive/refs/tags/v1.5.0.zip)
 and the [build instructions](#build-and-open). Set `DAYLIGHT_PUBLIC_ORIGIN=https://api.daylight-rd.app`
 for the same account service as the download. The [native dependency list](Scripts/dependencies.md)
 and [Cargo lockfile](Rust/daylight-host/Cargo.lock) identify the exact sources
@@ -328,7 +340,7 @@ whenever hosting is on.
 
 ### Test from another Mac
 
-1. Open Daylight 1.4.0 on both Macs. Connect them to the same trusted
+1. Open Daylight 1.5.0 on both Macs. Connect them to the same trusted
    private network. On the host, choose **Host This Mac** and select the
    starting display and network. Leave the optional IP field empty to accept requests
    from any IPv4 address reaching that interface, or enter the other Mac’s
@@ -385,7 +397,9 @@ client. Keyboard and mouse access lets a trusted peer operate apps on this Mac.
 
 ### Switching displays from iPhone or iPad
 
-Select a thumbnail under **Start sharing with** before starting the Mac host.
+With a single display, Daylight starts sharing that screen automatically
+when you start hosting. With multiple displays, select a thumbnail under
+**Start sharing with** before starting the Mac host.
 If Screen Recording access is still pending, Daylight shows numbered tiles.
 An authorised iPhone or iPad can view any of the listed displays, including
 when keyboard and mouse access is disabled. Open **Display** in the session
