@@ -96,6 +96,14 @@ package struct StartupFailure: LocalizedError {
     /// on a previous LAN launch is insufficient.
     var pairedForDirect = false
 
+    package var invalidatesLastScreen: Bool {
+        switch cause {
+        case .unauthorized, .changedCertificate, .changedHost, .missingPairing: return true
+        case .rejected(403): return verifiedDaylight
+        default: return false
+        }
+    }
+
     /// Only a failed anonymous reachability check can offer another route.
     /// A later request may have launched a desktop, or rejected this client.
     /// The caller must separately check pairing and current account presence.

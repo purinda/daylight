@@ -37,7 +37,7 @@ final class DaylightDelegate: NSObject, NSApplicationDelegate {
         // forgetting or pairing again also ends a direct attempt.
         client = SunshineSessionClient()
         session = SessionModel(client: client, clipboard: SharedClipboard(), preferences: .standard,
-                               workspace: NSWorkspace.shared.notificationCenter)
+                               screenCache: LastScreenCache(), workspace: NSWorkspace.shared.notificationCenter)
         let environment = ProcessInfo.processInfo.environment
         #if arch(arm64)
         let origin = AccountOrigin(info: info)

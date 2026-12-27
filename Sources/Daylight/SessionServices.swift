@@ -7,7 +7,7 @@ import DaylightPairing
 import DaylightStream
 
 protocol HostSessions: Sendable {
-    func pairingStatus(id: UUID) async -> PairingStatus
+    func localPairing(id: UUID) async -> (status: PairingStatus, clientID: UUID)?
     func pair(id: UUID, endpoint: HostEndpoint, onPIN: @escaping @Sendable (String) -> Void) async throws
     func forget(id: UUID) async throws
     func prepare(_ computer: SavedComputer, mode: DesktopMode, preferHEVC: Bool) async throws -> PreparedStream
@@ -75,6 +75,8 @@ extension SunshineSessionClient: HostSessions {
 @MainActor
 protocol SessionSurface: AnyObject, Sendable {
     nonisolated func submit(_ annexB: Data, codec: CMVideoCodecType) -> Bool
+    var keepsLastFrame: Bool { get set }
+    func takeLastFrameJPEG() -> Task<Data?, Never>?
     var inputEnabled: Bool { get set }
     var macHost: Bool { get set }
     var terminalProfile: Bool { get set }
@@ -89,6 +91,15 @@ protocol SessionSurface: AnyObject, Sendable {
     func releaseInput()
     func shutdown()
     func focus()
+}
+
+// Headless surfaces used by transport tests have no presented picture.
+extension SessionSurface {
+    var keepsLastFrame: Bool {
+        get { false }
+        set {}
+    }
+    func takeLastFrameJPEG() -> Task<Data?, Never>? { nil }
 }
 
 extension DesktopView: SessionSurface {

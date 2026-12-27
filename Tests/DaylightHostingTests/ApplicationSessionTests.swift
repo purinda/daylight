@@ -14,7 +14,9 @@ import os
 private struct ApplicationClient: HostSessions {
     let client: SunshineSessionClient
 
-    func pairingStatus(id: UUID) async -> PairingStatus { await client.pairingStatus(id: id) }
+    func localPairing(id: UUID) async -> (status: PairingStatus, clientID: UUID)? {
+        await client.localPairing(id: id)
+    }
     func forget(id: UUID) async throws { try await client.forget(id: id) }
     func pair(id: UUID, endpoint: HostEndpoint, onPIN: @escaping @Sendable (String) -> Void) async throws {
         try await client.pair(id: id, endpoint: endpoint, onPIN: onPIN)

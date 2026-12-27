@@ -68,6 +68,7 @@ final class SessionModel: ObservableObject {
         }
     }
 
+    let lastScreens: LastScreens
     private let client: any HostSessions
     private static let pasteKey = "sunshinePaste"
     private let preferences: UserDefaults?
@@ -113,12 +114,14 @@ final class SessionModel: ObservableObject {
         client: any HostSessions = SunshineSessionClient(),
         clipboard: (any ClipboardLink)? = nil,
         preferences: UserDefaults? = nil,
+        screenCache: LastScreenCache? = nil,
         workspace: NotificationCenter? = nil,
         makeSurface: @escaping @MainActor () -> any SessionSurface = { DesktopView(frame: .zero) }
     ) {
         self.client = client
         self.clipboard = clipboard
         self.preferences = preferences
+        lastScreens = LastScreens(defaults: preferences, cache: screenCache)
         clipboardAccounts = ClipboardPreferences(preferences)
         video = VideoPreferences(preferences)
         sunshinePaste = preferences?.object(forKey: Self.pasteKey) as? Bool ?? true
@@ -153,9 +156,22 @@ final class SessionModel: ObservableObject {
         guard !busy else { return }
         let request = UUID()
         statusRequest = request
-        let paired = await client.pairingStatus(id: computer.id)
+        let local = await client.localPairing(id: computer.id)
         guard !Task.isCancelled, statusRequest == request else { return }
-        pairing[computer.id] = paired
+        await lastScreens.restore(computer.id, pairing: local?.clientID)
+        guard !Task.isCancelled, statusRequest == request else { return }
+        pairing[computer.id] = local?.status ?? .unpaired
+    }
+
+    /// Only look up credentials for other rows that actually have saved images.
+    func restoreSidebar(_ ids: [UUID]) async {
+        let request = statusRequest
+        for id in await lastScreens.pending(ids) {
+            guard !busy, !Task.isCancelled, request == statusRequest else { return }
+            let local = await client.localPairing(id: id)
+            guard !busy, !Task.isCancelled, request == statusRequest else { return }
+            await lastScreens.restore(id, pairing: local?.clientID)
+        }
     }
 
     func pair(_ computer: SavedComputer) {
@@ -174,13 +190,14 @@ final class SessionModel: ObservableObject {
                 // A replacement pairing must not inherit the old SSH account.
                 if pairing[computer.id]?.isPaired == true { clipboardAccounts[computer] = nil }
                 try Task.checkCancellation()
-                pairing[computer.id] = await client.pairingStatus(id: computer.id)
             } catch {
                 pin = nil
                 report("Couldn’t pair with \(computer.name)", error)
-                // A cancelled re-pair may still have valid existing credentials.
-                pairing[computer.id] = await client.pairingStatus(id: computer.id)
             }
+            // A cancelled re-pair may still have valid existing credentials.
+            let local = await client.localPairing(id: computer.id)
+            await lastScreens.restore(computer.id, pairing: local?.clientID)
+            pairing[computer.id] = local?.status ?? .unpaired
         }
     }
 
@@ -192,6 +209,7 @@ final class SessionModel: ObservableObject {
             do {
                 // Keep the entry visible if removing its credentials fails, so the user can retry.
                 try await client.forget(id: computer.id)
+                await lastScreens.forget(computer.id)
                 clipboardAccounts[computer] = nil
                 pairing[computer.id] = .unpaired
                 try library.forget(computer)
@@ -231,6 +249,7 @@ final class SessionModel: ObservableObject {
                 try Task.checkCancellation()
                 let view = makeSurface()
                 inputAllowed = stream.inputAllowed
+                view.keepsLastFrame = lastScreens.canCapture(computer.id)
                 view.macHost = stream.invite != nil
                 view.sharpening = Double(settings.sharpeningPercent) / 100
                 view.terminalProfile = terminal
@@ -255,6 +274,9 @@ final class SessionModel: ObservableObject {
                 try await start(stream, surface: view, id: id)
                 invite = stream.invite
             } catch {
+                if (error as? StartupFailure)?.invalidatesLastScreen == true {
+                    await lastScreens.clear(computer.id)
+                }
                 if !Task.isCancelled, let prompt = offerInternet(after: error, to: computer, mode: requested,
                                                                  preferHEVC: settings.preferHEVC) {
                     self.failure = prompt
@@ -328,6 +350,9 @@ final class SessionModel: ObservableObject {
                     throw CancellationError()
                 }
             } catch {
+                if case DirectDesktopFailure.denied = error {
+                    await lastScreens.clear(computer.id)
+                }
                 if !Task.isCancelled { explainInternetFailure(error, offer: offer) }
                 finish()
                 return
@@ -335,6 +360,7 @@ final class SessionModel: ObservableObject {
 
             let view = makeDirectSurface { [weak desktop] payload in desktop?.send(input: payload) ?? false }
             inputAllowed = desktop.inputAllowed
+            view.keepsLastFrame = lastScreens.canCapture(computer.id)
             view.macHost = true
             view.sharpening = sharpening
             view.terminalProfile = terminal
@@ -350,6 +376,7 @@ final class SessionModel: ObservableObject {
             } catch {
                 if !Task.isCancelled {
                     let ending = error as? DirectDesktopEnding ?? .mediaFailed
+                    if ending == .revoked { await lastScreens.clear(computer.id) }
                     failure = Failure(title: "Stream ended", message: ending.explanation(on: computer.name))
                 }
                 finish()
@@ -387,7 +414,11 @@ final class SessionModel: ObservableObject {
                 guard let self, self.attempt == id, self.phase == .starting || self.phase == .playing,
                       let host = self.host else { return }
                 self.failure = Failure(title: "Stream ended", message: ending.explanation(on: host.name))
+                // Revocation can arrive while starting or during playback.
+                // Stop retaining frames before disconnect can request one.
+                if ending == .revoked { self.surface?.keepsLastFrame = false }
                 self.disconnect()
+                if ending == .revoked { await self.lastScreens.clear(host.id) }
             }
         }
         try await withCheckedThrowingContinuation { continuation in
@@ -626,13 +657,14 @@ final class SessionModel: ObservableObject {
             invitationTask?.cancel()
             releaseInput()
             stopClipboard()
-            operation = Task { await stopStream() }
+            let frame = surface?.takeLastFrameJPEG()
+            operation = Task { await stopStream(frame: frame) }
         case .idle, .stopping, .forgetting:
             break
         }
     }
 
-    private func stopStream() async {
+    private func stopStream(frame: Task<Data?, Never>? = nil) async {
         if let control {
             await withCheckedContinuation { done in
                 worker.async {
@@ -652,6 +684,11 @@ final class SessionModel: ObservableObject {
 #if arch(arm64)
         await sharing?.drain()
 #endif
+        // Encoding overlaps teardown. Keep this attempt active until its one
+        // write completes, including when disconnecting to quit the app.
+        if let host, let jpeg = await frame?.value {
+            await lastScreens.save(jpeg, for: host.id)
+        }
         finish()
     }
 

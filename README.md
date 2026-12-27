@@ -183,6 +183,19 @@ Use **… → Pair Again** only after verifying a changed server independently.
 **… → Forget Computer** removes credentials and the saved entry from this
 Mac. To revoke access, remove the Mac from Sunshine’s paired devices.
 
+## Last screen thumbnails
+
+After a session, Daylight keeps a small still image of the last display you
+viewed. The **Last session** preview is on by default for each paired
+computer. It can show sensitive content to anyone who can see the computer
+list on this Mac. It stays in this Mac’s local cache and never goes to the
+account service or your other clients.
+
+Select the computer and turn off **… → Remember Last Screen** to clear the
+thumbnail and stop saving it. Turning it back on takes effect on the next
+session. Forgetting or replacing the pairing clears the old image. If no
+picture arrived, the last good image stays unless access was revoked.
+
 ## Sharper desktop text
 
 Daylight saves picture settings for each computer. Select a computer

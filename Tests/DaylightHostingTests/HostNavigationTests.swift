@@ -126,7 +126,8 @@ extension HostNavigationTests {
         let credentials = try ClientCredentials.generate()
         let pin = try ClientCredentials.certificateDER(credentials.certificate)
         pairings.save(.init(client: credentials, serverDER: pin, daylight: true), for: saved.id)
-        let session = SessionModel(client: SunshineSessionClient(store: pairings))
+        let cache = LastScreenCache(folder: folder.appending(component: "LastScreens"))
+        let session = SessionModel(client: SunshineSessionClient(store: pairings), screenCache: cache)
         library.destination = .computer(saved.id)
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
@@ -171,6 +172,26 @@ extension HostNavigationTests {
         XCTAssertEqual(library.destination, .computer(saved.id))
         XCTAssertEqual(library.selected?.name, "Harbor")
         try renderHostView(picker, named: "account-saved", width: 944, maxHeight: 650)
+
+        // Use only the repository's fictional desktop. The same native picker
+        // renders with the last picture, then returns to Alpine Dawn on opt-out.
+        let mock = try XCTUnwrap(NSImage(contentsOf: root.appending(path: "docs/mockups/02-desktop.png")))
+        let frame = NSImage(size: NSSize(width: 800, height: 450), flipped: false) { bounds in
+            let size = mock.size
+            mock.draw(in: bounds, from: NSRect(x: size.width * 0.05, y: size.height * 0.15,
+                                               width: size.width * 0.9, height: size.height * 0.68),
+                      operation: .copy, fraction: 1)
+            return true
+        }
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: XCTUnwrap(frame.tiffRepresentation)))
+        let jpeg = try XCTUnwrap(bitmap.representation(using: .jpeg, properties: [:]))
+        await session.lastScreens.save(jpeg, for: saved.id)
+        XCTAssertNotNil(session.lastScreens.image(for: saved.id))
+        try renderHostView(picker, named: "last-screen", width: 944, maxHeight: 650)
+        await session.lastScreens.setEnabled(false, for: saved.id)
+        XCTAssertNil(session.lastScreens.image(for: saved.id))
+        XCTAssertEqual(library.selected, saved)
+        XCTAssertEqual(session.pairing[saved.id], .daylight)
 
         // Losing account presence changes the online indicator and the
         // directory section, never the selected computer or its pairing.

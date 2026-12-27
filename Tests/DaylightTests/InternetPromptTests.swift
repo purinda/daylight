@@ -32,7 +32,9 @@ private actor LocalNetwork: HostSessions {
 
     func pair(as status: PairingStatus) { self.status = status }
 
-    func pairingStatus(id: UUID) -> PairingStatus { status }
+    func localPairing(id: UUID) -> (status: PairingStatus, clientID: UUID)? {
+        status.isPaired ? (status, id) : nil
+    }
 
     func pair(id: UUID, endpoint: HostEndpoint, onPIN: @escaping @Sendable (String) -> Void) throws {
         throw LookupFixtureError()
@@ -157,6 +159,12 @@ private final class DirectSurface: SessionSurface {
     let sendInput: RemoteInputPayloadSender
     init(_ sendInput: @escaping RemoteInputPayloadSender) { self.sendInput = sendInput }
 
+    var keepsLastFrame = false
+    var jpeg: Data?
+    func takeLastFrameJPEG() -> Task<Data?, Never>? {
+        guard keepsLastFrame, let jpeg else { return nil }
+        return Task { jpeg }
+    }
     var inputEnabled = false
     var macHost = false
     var terminalProfile = false
@@ -381,6 +389,30 @@ final class InternetPromptTests: XCTestCase {
             _ = try await offer(session, computer)
         }
         XCTAssertTrue(route.requests.isEmpty)
+    }
+
+    func testInternetLastScreenSurvivesLossAndClearsOnRevocation() async throws {
+        let computer = try harbor()
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = LastScreenCache(folder: folder)
+        let route = AccountRoute(listing: computer.id)
+        let session = SessionModel(client: LocalNetwork(), screenCache: cache)
+        session.makeDirectSurface = { DirectSurface($0) }
+        session.internet = route
+        for ending in [DirectDesktopEnding.lost, .revoked] {
+            let desktop = RemoteDesktop()
+            route.outcomes = [.success(desktop)]
+            let prompt = try await offer(session, computer)
+            session.connectOverInternet(prompt.id)
+            await session.operation?.value
+            let surface = try XCTUnwrap(session.surface as? DirectSurface)
+            XCTAssertTrue(surface.keepsLastFrame)
+            surface.jpeg = try sampleJPEG()
+            desktop.end(ending)
+            try await wait { !session.busy }
+            XCTAssertEqual(session.lastScreens.image(for: computer.id) == nil, ending == .revoked)
+        }
     }
 
     func testAcceptedOfferPlaysThePairedDesktopWithoutTheSSHClipboard() async throws {

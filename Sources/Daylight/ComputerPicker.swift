@@ -63,6 +63,7 @@ struct ComputerPicker: View {
         }
         .task(id: library.selection) {
             if let computer = library.selected { await session.refreshPairing(for: computer) }
+            await session.restoreSidebar(library.computers.map(\.id).filter { $0 != library.selection })
         }
         #if arch(arm64)
         .onChange(of: hosting.requestingPairing, initial: true) { _, pending in
@@ -119,7 +120,8 @@ struct ComputerPicker: View {
 
             List(selection: $sidebarSelection) {
                 ForEach(library.computers) { computer in
-                    ComputerSidebarLabel(name: computer.name, online: accountHosts.host(id: computer.id) != nil)
+                    ComputerSidebarLabel(name: computer.name, online: accountHosts.host(id: computer.id) != nil,
+                                         thumbnail: session.lastScreens.image(for: computer.id))
                         .listRowBackground(selectionBackground(.computer(computer.id)))
                         .help(computer.endpoint.displayAddress)
                         .contextMenu {
@@ -232,7 +234,7 @@ struct ComputerPicker: View {
                 Text(host.name).font(.system(size: 27, weight: .bold)).lineLimit(1)
                 Text("On your account").font(.system(size: 14)).foregroundStyle(PanelStyle.detail)
             }
-            landscape
+            landscape()
             HStack {
                 detailLabel("Pairing", icon: "lock.open")
                 Spacer()
@@ -258,7 +260,7 @@ struct ComputerPicker: View {
 
     private var welcome: some View {
         VStack(spacing: 0) {
-            landscape
+            landscape()
             Text("Add your first computer")
                 .font(.system(size: 26, weight: .bold))
                 .padding(.top, 32)
@@ -294,6 +296,16 @@ struct ComputerPicker: View {
                 Spacer()
                 Menu {
                     if paired == true {
+                        Toggle("Remember Last Screen", isOn: Binding(
+                            get: { session.lastScreens.enabled(for: computer.id) },
+                            set: { value in
+                                Task { await session.lastScreens.setEnabled(value, for: computer.id) }
+                            }
+                        ))
+                        .help("Save a thumbnail on this Mac after each session. Turn this off to delete it.")
+                        Text("Save a thumbnail on this Mac after each session.\nTurn this off to delete it.")
+                            .font(.caption)
+                        Divider()
                         Button("Pair Again…") { rePair = true }
                         Divider()
                     }
@@ -306,7 +318,7 @@ struct ComputerPicker: View {
                 .fixedSize()
                 .accessibilityLabel("Computer actions")
             }
-            landscape
+            landscape(thumbnail: paired == true ? session.lastScreens.image(for: computer.id) : nil)
 
             HStack {
                 detailLabel("Pairing", icon: paired == true ? "lock" : "lock.open")
@@ -390,26 +402,48 @@ struct ComputerPicker: View {
 
     private var wallpaper: NSImage { NSImage(named: "alpine-dawn") ?? NSImage() }
 
-    private var landscape: some View {
+    private func landscape(thumbnail: NSImage? = nil) -> some View {
         Color.clear
             .frame(minHeight: 160, idealHeight: 248, maxHeight: 300)
             .overlay {
-                Image(nsImage: wallpaper)
-                    .resizable().scaledToFill()
+                Image(nsImage: thumbnail ?? wallpaper)
+                    .resizable().scaledToFill().accessibilityHidden(true)
             }
             .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-            .accessibilityHidden(true)
+            .overlay(alignment: .bottomLeading) {
+                if thumbnail != nil {
+                    Label("Last session", systemImage: "clock")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 11).padding(.vertical, 7)
+                        .background(.black.opacity(0.76), in: Capsule())
+                        .padding(14)
+                }
+            }
     }
 }
 
 private struct ComputerSidebarLabel: View {
     let name: String
     let online: Bool
+    var thumbnail: NSImage?
     @Environment(\.colorScheme) private var appearance
 
     var body: some View {
         HStack {
-            Label(name, systemImage: "desktopcomputer").lineLimit(1)
+            Label {
+                Text(name).lineLimit(1)
+            } icon: {
+                if let thumbnail {
+                    Image(nsImage: thumbnail)
+                        .resizable().scaledToFill()
+                        .frame(width: 24, height: 19)
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .accessibilityHidden(true)
+                } else {
+                    Image(systemName: "desktopcomputer")
+                }
+            }
             if online {
                 Spacer(minLength: 4)
                 HStack(spacing: 5) {

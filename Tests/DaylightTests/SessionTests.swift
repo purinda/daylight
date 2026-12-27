@@ -67,6 +67,13 @@ private final class TestSurface: SessionSurface {
             if oldValue != inputEnabled { stream.record(inputEnabled ? "enable" : "disable") }
         }
     }
+    var keepsLastFrame = false
+    var lastJPEG: Data?
+    func takeLastFrameJPEG() -> Task<Data?, Never>? {
+        guard keepsLastFrame, let lastJPEG else { return nil }
+        XCTAssertFalse(stream.events.contains("shutdown"))
+        return Task { lastJPEG }
+    }
     var macHost = false
     var terminalProfile = false
     var sharpening = 0.0
@@ -158,7 +165,9 @@ private actor TestHosts: HostSessions {
         self.launchFailure = launchFailure
     }
 
-    func pairingStatus(id: UUID) -> PairingStatus { paired ? .paired : .unpaired }
+    func localPairing(id: UUID) -> (status: PairingStatus, clientID: UUID)? {
+        paired ? (.paired, id) : nil
+    }
 
     func pair(id: UUID, endpoint: HostEndpoint, onPIN: @escaping @Sendable (String) -> Void) async throws {
         pendingPIN = onPIN
@@ -371,6 +380,52 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(stream.events.isEmpty)
         XCTAssertFalse(model.busy)
         XCTAssertNil(model.failure)
+    }
+
+    func testDisconnectUsesLastPictureAndEmptyReconnectPreservesItUntilDisabled() async throws {
+        let host = try studio()
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = LastScreenCache(folder: folder)
+        let streams = [TestStream(), TestStream(), TestStream()]
+        let hosts = TestHosts(requests: streams.map { $0.prepare(.success) })
+        var surfaces = streams.map(TestSurface.init)
+        surfaces[0].lastJPEG = try sampleJPEG()
+        surfaces[2].lastJPEG = try sampleJPEG(width: 99)
+        let model = SessionModel(client: hosts, screenCache: cache) { surfaces.removeFirst() }
+        await model.refreshPairing(for: host)
+        for index in 0...2 {
+            if index == 2 { await model.lastScreens.setEnabled(false, for: host.id) }
+            model.connect(host)
+            await model.operation?.value
+            XCTAssertEqual(model.surface?.keepsLastFrame, index != 2)
+            if index == 0 {
+                streams[0].end()
+                try await wait { !model.busy }
+            } else {
+                model.disconnect()
+                await model.operation?.value
+            }
+            let saved = await cache.load(host.id, pairing: host.id)
+            XCTAssertEqual(saved?.width, index == 2 ? nil : 80)
+            XCTAssertEqual(model.lastScreens.image(for: host.id) == nil, index == 2)
+        }
+    }
+
+    func testUnreachableRetainsTheLastScreenButRejectedCredentialsClearIt() async throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let host = try studio()
+        let cache = LastScreenCache(folder: folder)
+        for cause in [SessionError.timedOut, .unauthorized] {
+            let client = TestHosts(launchFailure: StartupFailure(step: .verify, cause: cause))
+            let model = SessionModel(client: client, screenCache: cache)
+            await model.refreshPairing(for: host)
+            await model.lastScreens.save(try sampleJPEG(), for: host.id)
+            model.connect(host)
+            await model.operation?.value
+            XCTAssertEqual(model.lastScreens.image(for: host.id) == nil, cause == .unauthorized)
+        }
     }
 
     func testVideoInputReleaseRecaptureAndSingleStop() async throws {

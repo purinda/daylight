@@ -41,7 +41,7 @@ final class LastScreens {
         defaults?.set(disabled.map(\.uuidString).sorted(), forKey: Self.key)
     }
 
-    private func clear(_ id: UUID) async {
+    func clear(_ id: UUID) async {
         revisions[id] = nil
         images[id] = nil
         await cache?.remove(id)
@@ -151,6 +151,7 @@ actor LastScreenCache {
               let width = properties[kCGImagePropertyPixelWidth] as? Int, (1...960).contains(width),
               let height = properties[kCGImagePropertyPixelHeight] as? Int, (1...960).contains(height)
         else { return nil }
-        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+        let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+        return CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete ? image : nil
     }
 }
