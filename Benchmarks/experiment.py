@@ -8,7 +8,7 @@ import sys
 
 import benchmark as b
 from delivery import check_delivery, frame_csv
-from recovery import as_csv, check_mtu, check_transport
+from recovery import as_csv, check_congestion, check_mtu, check_transport, outcome
 from report import fmt, median, rate_samples, validate
 
 
@@ -21,6 +21,9 @@ INDEPENDENT = "independent-recovery-v1"
 COMBINED = "combined-recovery-v1"
 REALISTIC = "ipv4-mtu-1500-v1"
 CLIENT_TRACE = "client-delivery-v1"
+CONGESTION = "congestion-v1"
+CLIENT_TRACES = (CLIENT_TRACE, CONGESTION)
+MTU_TRACES = (REALISTIC, *CLIENT_TRACES)
 
 
 def policies(schema):
@@ -30,6 +33,8 @@ def policies(schema):
         return ("baseline", "audio", "keyframe", "A", "probe")
     if schema in (COMBINED, REALISTIC, CLIENT_TRACE):
         return ("baseline", "A", "keyframe", "combined")
+    if schema == CONGESTION:
+        return ("baseline", "buffer", "emergency", "both")
     raise ValueError("Unknown comparison")
 
 
@@ -49,9 +54,9 @@ def plan(schema=SCHEMA):
                 shift = offset if schema == SCHEMA else SCENARIOS.index(name)
                 arm = arms[(turn - i + 2 * shift) % len(arms)]
                 profile = dict(pair[name], experiment=arm)
-                if schema in (REALISTIC, CLIENT_TRACE):
+                if schema in MTU_TRACES:
                     profile["mtu"] = 1500
-                if schema == CLIENT_TRACE:
+                if schema in CLIENT_TRACES:
                     profile["clientTrace"] = True
                 yield profile
 
@@ -60,21 +65,24 @@ def check_trace(row, schema=SCHEMA):
     arm = row["profile"]["experiment"]
     trace = row["sender"]["recovery"]
     media = row["receiver"]["media"]
-    chosen = (trace["paceFromDelivery"], trace["waitForProgress"], trace.get("compactAudio", False),
-              trace.get("smallKeyframes", False), trace.get("probeDeliveryCapacity", False))
-    if chosen != (arm in ("A", "AB", "probe", "combined"), arm in ("B", "AB"), arm in ("audio", "combined"),
-                  arm in ("keyframe", "combined"), arm == "probe"):
-        raise ValueError("The active sender policies did not match the trial")
+    if schema == CONGESTION:
+        check_congestion(row)
+    else:
+        chosen = (trace["paceFromDelivery"], trace["waitForProgress"], trace.get("compactAudio", False),
+                  trace.get("smallKeyframes", False), trace.get("probeDeliveryCapacity", False))
+        if chosen != (arm in ("A", "AB", "probe", "combined"), arm in ("B", "AB"), arm in ("audio", "combined"),
+                      arm in ("keyframe", "combined"), arm == "probe"):
+            raise ValueError("The active sender policies did not match the trial")
     events = trace["events"]
     if (trace["truncated"] or not events or events[-1]["kind"] != "end" or
             not any(e["kind"] == "feedback" for e in events) or
             not media.get("keyframeTrace") or "assemblyNeedsKeyframe" not in media):
         raise ValueError("Missing or incomplete endpoint trace")
-    if schema in (COMBINED, REALISTIC, CLIENT_TRACE):
+    if schema == COMBINED or schema in MTU_TRACES:
         check_transport(row)
-        if schema in (REALISTIC, CLIENT_TRACE):
+        if schema in MTU_TRACES:
             check_mtu(row)
-        if schema == CLIENT_TRACE:
+        if schema in CLIENT_TRACES:
             check_delivery(row)
         if row["profile"]["scenario"] == "step-1500k-hold" and row["network"]["heldPackets"] == 0:
             raise ValueError("No traffic experienced the scheduled hold")
@@ -107,6 +115,9 @@ def summary(data):
                     "QUIC transfer reports are separate views of one connection."),
         CLIENT_TRACE: ("Same four policies and 1,500-byte IPv4 MTU. Client transport reports "
                        "and packet counts for individual recovery pictures are enabled."),
+        CONGESTION: ("The buffer guard and emergency budget run separately and together against baseline. "
+                     "All four use a 1,500-byte IPv4 MTU, client QUIC reports and recovery packet counts. "
+                     "Earlier experimental policies are disabled."),
     }[data["schema"]]
     lines = [
         "# Keyframe recovery experiment", "",
@@ -148,7 +159,7 @@ def summary(data):
         requests = samples[-1]["keyframeRequests"] - samples[0]["keyframeRequests"]
         frames = samples[-1]["keyframes"] - samples[0]["keyframes"]
         missing = 100 * h["missing"] / h["datagrams"] if h.get("datagrams") and "missing" in h else None
-        end = row["receiver"].get("media", {}).get("failure") or c.get("unexpectedEnd", "scheduled")
+        end = outcome(row, congestion=data["schema"] == CONGESTION)
         lines.append(f"{prefix} {end} | {c['durationMs']:.0f} | {c['longestGapMs']:.0f} | {requests} | "
                      f"{frames} | {row['network']['queueDrops']} | {fmt(h.get('queueMS', {}).get('p95'))} | "
                      f"{fmt(missing, 2)} |")
@@ -198,8 +209,8 @@ def run(simulator, resume=None, schema=SCHEMA):
         rows.append(row)
         write(folder / "results.json", json.dumps(data, allow_nan=False) + "\n")
         write(folder / "summary.md", summary(data))
-        write(folder / "recovery.csv", as_csv(rows))
-        if schema == CLIENT_TRACE:
+        write(folder / "recovery.csv", as_csv(rows, congestion=schema == CONGESTION))
+        if schema in CLIENT_TRACES:
             write(folder / "frames.csv", frame_csv(rows))
     return data
 
@@ -216,6 +227,8 @@ def main():
                       help="Repeat --combined with an IPv4 MTU of 1500 and QUIC diagnostics")
     mode.add_argument("--client-trace", action="store_const", dest="schema", const=CLIENT_TRACE,
                       help="Repeat --mtu-1500 with client QUIC and recovery packet counts")
+    mode.add_argument("--congestion", action="store_const", dest="schema", const=CONGESTION,
+                      help="Compare the buffer guard, emergency budget and both using the client trace schedule")
     mode.add_argument("--resume", type=Path, metavar="DIRECTORY", help="Continue an interrupted run")
     mode.add_argument("--report", type=Path, metavar="RESULTS.json", help="Summarise without starting a simulator")
     args = parser.parse_args()

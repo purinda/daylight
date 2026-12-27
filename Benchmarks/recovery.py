@@ -6,6 +6,29 @@ from statistics import median
 import delivery
 
 
+GUARD_COUNTERS = ("guardPauses", "guardResumes", "discardedVideoPackets")
+BUDGET_COUNTERS = ("emergencyEntries", "emergencyExits", "budgetedFrames", "budgetedKeyframes",
+                   "oversizeKeyframes", "minimumVideoKbps", "minimumFrameBudgetBytes")
+
+
+def check_congestion(row):
+    """A policy may remain inactive. Its counters must still be present and zero when disabled."""
+    arm = row["profile"]["experiment"]
+    trace = row["sender"]["recovery"]
+    guard, budget = arm in ("buffer", "both"), arm in ("emergency", "both")
+    legacy = ("paceFromDelivery", "waitForProgress", "compactAudio", "smallKeyframes", "probeDeliveryCapacity")
+    if (arm not in ("baseline", "buffer", "emergency", "both") or any(trace.get(k) is not False for k in legacy)
+            or trace.get("bufferGuard") is not guard or trace.get("emergencyBudget") is not budget):
+        raise ValueError("The active sender policies did not match the congestion trial")
+    for enabled, keys in ((guard, GUARD_COUNTERS), (budget, (*BUDGET_COUNTERS, "compactPackets"))):
+        for key in keys:
+            value = trace.get(key)
+            if type(value) is not int or value < 0 or (not enabled and value):
+                raise ValueError(f"Invalid congestion counter {key}")
+    if not row["receiver"].get("origin"):
+        raise ValueError("Missing session end origin")
+
+
 def check_transport(row):
     """Check accounting only. A delivery deficit is a result, not a harness error."""
     network = row["network"]
@@ -94,7 +117,14 @@ def control_summary(row):
     return out
 
 
-def observations(row):
+def outcome(row, *, congestion=False):
+    receiver = row["receiver"]
+    if congestion and receiver["origin"] == "controlTimeout":
+        return "controlTimeout"
+    return receiver["media"].get("failure") or row["client"].get("unexpectedEnd", "scheduled")
+
+
+def observations(row, *, congestion=False):
     profile, client = row["profile"], row["client"]
     trace = row["sender"]["recovery"]
     media = row["receiver"]["media"]
@@ -139,7 +169,7 @@ def observations(row):
             tail = round(1000 * (last["decoded"] - first["decoded"]) / window, 2)
 
     stats = dict(scenario=profile["scenario"], arm=profile["experiment"], seed=profile["seed"],
-                outcome=media.get("failure") or client.get("unexpectedEnd", "scheduled"),
+                outcome=outcome(row, congestion=congestion),
                 durationMs=round(client["durationMs"]), longestGapMs=round(client["longestGapMs"]),
                 finalDecodeFps=tail, routerDrops=row["network"]["queueDrops"],
                 queueP95Ms=row["host"]["summary"].get("queueMS", {}).get("p95"),
@@ -166,11 +196,15 @@ def observations(row):
         stats.update(mtu_summary(row))
     if profile.get("clientTrace"):
         stats.update(delivery.summary(row))
+    if congestion:
+        stats["origin"] = row["receiver"]["origin"]
+        for key in ("bufferGuard", "emergencyBudget", *GUARD_COUNTERS, *BUDGET_COUNTERS):
+            stats[key] = trace[key]
     return stats
 
 
-def as_csv(trials):
-    rows = [observations(r) for r in trials if "failed" not in r]
+def as_csv(trials, *, congestion=False):
+    rows = [observations(r, congestion=congestion) for r in trials if "failed" not in r]
     if not rows:
         return ""
     output = io.StringIO()
