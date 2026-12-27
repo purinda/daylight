@@ -35,10 +35,16 @@ public actor SunshineSessionClient {
     }
 
     package func pairingStatus(id: UUID) async -> PairingStatus {
+        await localPairing(id: id)?.status ?? .unpaired
+    }
+
+    /// The client ID changes on every successful pairing. Read both values
+    /// from the same verified local credentials, without exposing key material.
+    package func localPairing(id: UUID) async -> (status: PairingStatus, clientID: UUID)? {
         guard let pairing = try? store.load(id),
-              (try? pairing.client.identity()) != nil else { return .unpaired }
+              (try? pairing.client.identity()) != nil else { return nil }
         let daylight = pairing.daylight ?? (legacyDaylightClients[id] == pairing.client.id)
-        return daylight ? .daylight : .paired
+        return (daylight ? .daylight : .paired, pairing.client.id)
     }
 
     /// Only a pairing marked by the authenticated Daylight handshake can

@@ -16,10 +16,14 @@ final class CredentialsTests: XCTestCase {
             store.save(try PropertyListDecoder().decode(Pairing.self, from: data), for: id)
             let actual = await client.pairingStatus(id: id)
             XCTAssertEqual(actual, status)
+            let local = await client.localPairing(id: id)
+            XCTAssertEqual(local?.clientID, credentials.id)
         }
         try await client.forget(id: id)
         let forgotten = await client.pairingStatus(id: id)
         XCTAssertEqual(forgotten, .unpaired)
+        let removed = await client.localPairing(id: id)
+        XCTAssertNil(removed)
     }
 
     func testGeneratedIdentityRoundTripsWithoutKeychain() throws {
