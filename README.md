@@ -12,8 +12,8 @@
 <h2 align="center">Remote desktop for Mac, iPhone and iPad</h2>
 
 <p align="center">
-  Check on a build from your iPhone or finish a presentation on your iPad.<br>
-  Pair once at home and reach your Mac from another room or another country.
+  Host your Mac or connect to another desktop with hardware-accelerated video and stereo sound.<br>
+  Pick up where you left off from another Mac, an iPhone or an iPad.
 </p>
 
 <h3 align="center">
@@ -23,21 +23,30 @@
 
 <p align="center">
   <a href="#get-started">Get started</a> ·
+  <a href="#connect-from-another-mac">Mac</a> ·
+  <a href="#connect-from-iphone">iPhone</a> ·
+  <a href="#connect-from-ipad">iPad</a> ·
   <a href="#connect-over-the-internet">Internet access</a> ·
-  <a href="#connect-from-another-mac">Mac to Mac</a> ·
   <a href="#connect-to-sunshine">Sunshine</a> ·
   <a href="#build-and-open">Build from source</a>
 </p>
 
 <p align="center">
-  <a href="docs/screenshots/iphone-discover.jpg"><img src="docs/screenshots/iphone-discover.jpg" width="30%" alt="Daylight on iPhone finds Studio Mac under On this network with a Pair button."></a>
-  &nbsp;
-  <a href="docs/screenshots/iphone-pair.jpg"><img src="docs/screenshots/iphone-pair.jpg" width="30%" alt="The iPhone shows a four-digit PIN to enter on Studio Mac."></a>
-  &nbsp;
-  <a href="docs/screenshots/iphone-internet.jpg"><img src="docs/screenshots/iphone-internet.jpg" width="30%" alt="Away from home, Studio Mac appears online under On your account with a Connect button."></a>
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/controls.jpg">
+    <img src="docs/screenshots/daylight.png" alt="An earlier Daylight build opens a saved computer, displays a remote text editor, reveals the previous session toolbar and shows two-way clipboard settings." width="100%">
+  </picture>
 </p>
 
-<p align="center"><sub>Find your Mac, pair with a PIN and reconnect over the internet. iPhone screenshots use sample computers.</sub></p>
+<p align="center">
+  <sub>Daylight for Mac · 15-second tour from an earlier build using sample computers</sub><br>
+  <a href="docs/screenshots/discover.jpg">Discovery</a> ·
+  <a href="docs/screenshots/computers.jpg">Computers</a> ·
+  <a href="docs/screenshots/desktop.jpg">Desktop</a> ·
+  <a href="docs/screenshots/controls.jpg">Session controls</a> ·
+  <a href="docs/screenshots/clipboard.jpg">Clipboard</a> ·
+  <a href="docs/screenshots/settings.jpg">Settings</a>
+</p>
 
 ## Get started
 
@@ -55,29 +64,98 @@ Install Daylight on the Mac you want to control and on the device you’ll use t
 [iPhone and iPad source](https://github.com/purinda/daylight-ios) ·
 [DaylightKit](https://github.com/purinda/daylight-kit)
 
-## Connect from iPhone or iPad
-
 ### Pair on your local network
 
-**No account is needed.** Join the same trusted network on both devices.
+**No account is needed.** Connect both devices to the same trusted network.
 Your Mac can use Ethernet while your iPhone or iPad uses Wi-Fi.
 
-1. **On the Mac**, open **Host This Mac**, turn on **Show on Local Network**
-   and click **Start Hosting**. Allow screen recording and keyboard and mouse
-   control when prompted. If macOS restarts Daylight, click **Start Hosting** again.
-2. **On your iPhone or iPad**, tap **Continue** on first launch and allow
-   **Local Network** access. Under **On this network**, tap **Pair** beside
-   your Mac, then **Continue** to show a four-digit PIN.
-3. **On the Mac**, check the requesting device, enter the PIN within 90 seconds,
+1. On the Mac you want to control, open **Host This Mac**. If you have
+   several displays, choose which one to share first.
+2. Turn on **Show on Local Network** and click **Start Hosting**. Allow screen
+   recording and keyboard and mouse control when prompted. If macOS restarts
+   Daylight, click **Start Hosting** again.
+3. Start pairing from [another Mac](#connect-from-another-mac),
+   [iPhone](#connect-from-iphone) or [iPad](#connect-from-ipad). Each device
+   needs its own pairing.
+
+Keep the Mac awake with Daylight open. If it doesn’t appear on your iPhone
+or iPad, tap **Enter Address…** and enter the local IP address shown on the
+Mac. If a PIN expires, tap **Pair** again.
+
+## Connect from another Mac
+
+After you [start hosting](#pair-on-your-local-network), choose **Add Computer**
+on the second Mac. Select the host, click **Add**, then **Pair**. Enter the
+four-digit PIN on the host, review access and click **Pair & Allow**. On the
+second Mac, click **Connect**. Your Mac remembers the pairing.
+
+[Hosting and permissions](#embedded-mac-host) ·
+[Mac-to-Mac sharing](#mac-to-mac-sharing) ·
+[Internet access from a Mac](docs/direct-connections.md#sign-in-with-apple)
+
+## Connect from iPhone
+
+<p align="center">
+  <a href="docs/screenshots/iphone-discover.jpg"><img src="docs/screenshots/iphone-discover.jpg" width="27%" alt="Daylight on iPhone finds Studio Mac under On this network with a Pair button."></a>
+  &nbsp;
+  <a href="docs/screenshots/iphone-pair.jpg"><img src="docs/screenshots/iphone-pair.jpg" width="27%" alt="The iPhone shows a four-digit PIN to enter on Studio Mac."></a>
+  &nbsp;
+  <a href="docs/screenshots/iphone-internet.jpg"><img src="docs/screenshots/iphone-internet.jpg" width="27%" alt="Away from home, Studio Mac appears online under On your account with a Connect button."></a>
+</p>
+
+<p align="center"><sub>Local discovery, pairing and internet access on iPhone with sample computers.</sub></p>
+
+1. [Start hosting on your Mac](#pair-on-your-local-network). On your iPhone,
+   tap **Continue** on first launch and allow **Local Network** access.
+2. Under **On this network**, tap **Pair** beside your Mac, then **Continue**.
+   Your iPhone shows a four-digit PIN.
+3. On the Mac, check the requesting device, enter the PIN within 90 seconds,
    review its permissions and click **Pair & Allow**.
-4. **On your iPhone or iPad**, tap **Connect Now**. Next time, tap **Connect**
-   beside the Mac. Each device needs its own pairing.
+4. Tap **Connect Now** on your iPhone. Next time, tap **Connect**. Before
+   leaving home, [set up internet access](#connect-over-the-internet).
 
-If your Mac is missing, check that it’s hosting and try **Enter Address…**
-with its local IP address. If the PIN expires, tap **Pair** again.
-You can reopen these steps in **Settings → Setup Guide**.
+<p align="center">
+  <a href="docs/screenshots/iphone-desktop.jpg"><img src="docs/screenshots/iphone-desktop.jpg" width="47%" alt="The iPhone in landscape with the session toolbar open above the Mac desktop."></a>
+  &nbsp;
+  <a href="docs/screenshots/iphone-files.jpg"><img src="docs/screenshots/iphone-files.jpg" width="47%" alt="Clipboard and Files on iPhone showing a transfer in progress and a PDF saved in Finder, Downloads, Daylight."></a>
+</p>
 
-### Connect over the internet
+Tap the handle at the top to open the toolbar. In **Trackpad** mode, slide
+one finger to move the pointer. In **Touch** mode, tap where you want to
+click. In either mode, drag with two fingers to scroll or tap with two
+fingers to right-click.
+
+Tap **Keyboard** to type, **Display** to [switch monitors](#switching-displays-from-iphone-or-ipad)
+or **Clipboard & Files** to [send text and files](#share-text-and-files).
+
+## Connect from iPad
+
+<p align="center">
+  <a href="docs/screenshots/ipad-displays.jpg"><img src="docs/screenshots/ipad-displays.jpg" width="49%" alt="Daylight on iPad with the Display menu open and two Mac monitors to choose from."></a>
+  &nbsp;
+  <a href="docs/screenshots/ipad-files.jpg"><img src="docs/screenshots/ipad-files.jpg" width="45%" alt="Clipboard and Files on iPad showing a file arriving and a PDF sent to the Mac."></a>
+</p>
+
+1. [Start hosting on your Mac](#pair-on-your-local-network). On your iPad,
+   tap **Continue** on first launch and allow **Local Network** access.
+2. Under **On this network**, tap **Pair** beside the Mac, then **Continue**.
+   Enter the iPad’s four-digit PIN on the Mac within 90 seconds, review
+   access and click **Pair & Allow**. Tap **Connect Now** on your iPad.
+3. To [connect away from home](#connect-over-the-internet), set up internet
+   access before you leave. On a Wi-Fi-only iPad, try it on another Wi-Fi
+   network or a phone’s hotspot.
+
+Tap the handle at the top to open the toolbar. **Controls** shows the touch
+gestures. You can also use a hardware keyboard and a mouse or trackpad.
+The pointer follows your mouse or trackpad in either touch mode. iPadOS
+keeps ⌘Tab and ⌘Space for switching apps and searching on the iPad.
+
+If your Mac has multiple displays, tap **Display** to
+[switch screens](#switching-displays-from-iphone-or-ipad) during the session.
+To take a document with you, [send it to your iPad](#share-text-and-files)
+and open **Files → Browse → On My iPad → Daylight → Received**.
+
+## Connect over the internet
 
 **Pair locally before you leave.** Keep the Mac awake with the Daylight
 window open and hosting turned on.
@@ -89,31 +167,16 @@ window open and hosting turned on.
    the Mac under **On your account** and tap **Connect**. At home, it may
    appear only under **On this network**.
 
+You can revisit the steps in **Settings → Setup Guide** on iPhone or iPad.
+From another Mac, [sign in on both Macs](docs/direct-connections.md#sign-in-with-apple)
+and choose **Try Over the Internet** when Daylight offers it.
+
 Daylight uses your account to help the devices find each other. Your desktop,
 audio, input, clipboard and files travel directly between them over an encrypted
 connection. Some networks block direct connections. If the Mac is online but
 won’t connect, try a different network. [See how it works](docs/direct-connections.md#how-a-client-device-reaches-a-mac).
 
-### Control your Mac
-
-<p align="center">
-  <a href="docs/screenshots/iphone-desktop.jpg"><img src="docs/screenshots/iphone-desktop.jpg" width="47%" alt="The iPhone in landscape with the session toolbar open above the Mac desktop."></a>
-  &nbsp;
-  <a href="docs/screenshots/iphone-files.jpg"><img src="docs/screenshots/iphone-files.jpg" width="47%" alt="Clipboard and Files on iPhone showing a transfer in progress and a PDF saved in Finder, Downloads, Daylight."></a>
-</p>
-
-Daylight streams the desktop with stereo sound when the Mac allows audio.
-Tap the handle at the top of the screen to reveal the toolbar.
-
-- **Trackpad** lets you slide one finger to move the pointer and tap to click.
-  Switch to **Touch** to tap exactly where you want to click. In either mode,
-  drag with two fingers to scroll or tap with two fingers to right-click.
-- **Keyboard** opens the on-screen keyboard. On iPad, you can also use a
-  hardware keyboard, mouse or trackpad.
-- **Display** lets you [switch screens](#switching-displays-from-iphone-or-ipad)
-  when your Mac is sharing more than one display.
-
-### Share text and files
+## Share text and files
 
 Open **Clipboard & Files** during a session. When sharing is enabled, text
 you copy on the Mac is ready to paste on your iPhone or iPad. To send text
@@ -129,18 +192,6 @@ your iPhone or iPad. From your Mac, choose **Host This Mac → Send File…**.
 | iPad | **Files → Browse → On My iPad → Daylight → Received** |
 
 To change what a device can share, open **Host This Mac → Paired Devices…** on the Mac.
-
-## Connect from another Mac
-
-Install Daylight on both Macs. On the Mac you want to control, open
-**Host This Mac**, turn on **Show on Local Network** and click **Start Hosting**.
-On the other Mac, choose **Add Computer**, select the host and click **Add**,
-then **Pair**. Enter the PIN on the host, review access and click **Pair & Allow**.
-Click **Connect** on the other Mac.
-
-[Hosting and permissions](#embedded-mac-host) ·
-[Mac-to-Mac sharing](#mac-to-mac-sharing) ·
-[Internet access from a Mac](docs/direct-connections.md#sign-in-with-apple)
 
 ## Connect to Sunshine
 
@@ -556,28 +607,6 @@ See the [architecture](docs/host-architecture.md) and
 [delivery checklist](docs/host-milestones.md).
 
 ## Mockups and plans
-
-<details>
-<summary>Earlier Mac app tour and screenshots</summary>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/controls.jpg">
-    <img src="docs/screenshots/daylight.png" alt="An earlier Daylight build opens a saved computer, displays a remote text editor, reveals the previous session toolbar and shows two-way clipboard settings." width="100%">
-  </picture>
-</p>
-
-<p align="center">
-  <sub>15-second tour and screenshots from an earlier build · Sample computers and a simulated desktop with the previous toolbar</sub><br>
-  <a href="docs/screenshots/discover.jpg">Discovery</a> ·
-  <a href="docs/screenshots/computers.jpg">Computers</a> ·
-  <a href="docs/screenshots/desktop.jpg">Desktop</a> ·
-  <a href="docs/screenshots/controls.jpg">Session controls</a> ·
-  <a href="docs/screenshots/clipboard.jpg">Clipboard</a> ·
-  <a href="docs/screenshots/settings.jpg">Settings</a>
-</p>
-
-</details>
 
 Open the [interactive mockups](docs/mockups/index.html) locally in a browser.
 The [computer picker](docs/mockups/01-hosts.png), [desktop controls](docs/mockups/02-desktop.png)

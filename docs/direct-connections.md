@@ -5,7 +5,8 @@ Mac. Pair once on the same local network. Local connections work while
 signed out. For internet access, sign in with the same Apple Account in
 Daylight on both devices and keep the Mac awake and hosting.
 
-On iPhone or iPad, follow the [mobile setup guide](../README.md#connect-from-iphone-or-ipad).
+Follow the setup steps for [iPhone](../README.md#connect-from-iphone) or
+[iPad](../README.md#connect-from-ipad).
 Away from home, tap **Connect** under **On your account**. On a Mac,
 **Connect** tries the local network first and can offer **Try Over the
 Internet** if the saved Mac is unreachable.
