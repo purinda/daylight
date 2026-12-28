@@ -12,8 +12,17 @@ struct HostFileTransfer: Identifiable {
     let size: UInt64
     var download: SharedDownload?
     var state: State = .active
+    var destination: SharingDestination?
 
     var displayName: String { download?.savedName ?? name }
+
+    /// A receipt confirms the save, but older clients don't identify the
+    /// folder. Don't infer the device from the certificate label.
+    var sentDestinations: [SharingDestination] {
+        guard state == .sent, id.direction == .outgoing else { return [] }
+        if let destination { return [destination] }
+        return [.iPhoneReceived, .iPadReceived, .macDownloads]
+    }
 }
 
 /// Both roles use the negotiated permissions on one live sharing channel.
@@ -140,7 +149,10 @@ final class HostSharingModel: ObservableObject {
             guard permissions.contains(.receiveFiles) else { return }
             receiveFile(id: id, name: name, size: size, from: session)
         case .sent(let id):
-            if outgoing?.id == id { outgoing?.state = .sent }
+            guard var file = outgoing, file.id == id else { return }
+            file.destination = session.destination
+            file.state = .sent
+            outgoing = file
         case .received(let id):
             if incoming?.id == id { incoming?.state = .saved }
         case .declined(let id):

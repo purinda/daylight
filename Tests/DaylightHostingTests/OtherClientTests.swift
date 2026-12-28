@@ -39,6 +39,8 @@ import XCTest
 /// file first. This test writes `sharing-received` after checking both
 /// and `sharing-sent` once the return file is acknowledged. Both markers
 /// are empty. All text and file contents travel on the sharing stream.
+/// DAYLIGHT_OTHER_CLIENT_DESTINATION=iPhone or iPad also checks the
+/// folder advertised by a current client after it saves the return file.
 ///
 /// The made-up desktop has a pointer for a client that asks where it is. It
 /// starts in the middle of the picture, moves a point for each step of a
@@ -262,6 +264,13 @@ final class OtherClientTests: LoopbackTestCase {
             case .sending:
                 guard let file = model.outgoing, file.state != .active else { return }
                 guard file.state == .sent else { throw Failure.transferFailed }
+                if let device = ProcessInfo.processInfo.environment["DAYLIGHT_OTHER_CLIENT_DESTINATION"] {
+                    switch device {
+                    case "iPhone": XCTAssertEqual(file.sentDestinations, [.iPhoneReceived])
+                    case "iPad": XCTAssertEqual(file.sentDestinations, [.iPadReceived])
+                    default: XCTFail("Expected iPhone or iPad for the destination check")
+                    }
+                }
                 try Data().write(to: directory.appending(component: "sharing-sent"), options: .withoutOverwriting)
                 stage = .complete
             case .complete: break

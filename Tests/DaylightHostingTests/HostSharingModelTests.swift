@@ -53,13 +53,15 @@ final class HostSharingModelTests: XCTestCase {
 
     private func exercise(_ permissions: SharingPermissions, board shared: NSPasteboard? = nil,
                           provider: SharingPasteboard.ReadString? = nil,
+                          destination: SharingDestinationHint? = nil,
                           _ test: (HostSharingModel, SharingSession, NSPasteboard, SharingPeer, URL) async throws -> Void) async throws {
         let queue = DispatchQueue(label: "test.daylight.sharing.controls")
         let a = LocalChannel(queue), b = LocalChannel(queue)
         a.peer = b
         b.peer = a
         let all: SharingPermissions = [.sendText, .receiveText, .sendFiles, .receiveFiles]
-        let local = SharingSession(queue: queue, pipe: a, engine: try .init(local: permissions, remote: all.rawValue))
+        let local = SharingSession(queue: queue, pipe: a, engine: try .init(local: permissions, remote: all.rawValue),
+                                   destination: destination)
         let remote = SharingSession(queue: queue, pipe: b, engine: try .init(local: all, remote: permissions.rawValue))
         let first = shared ?? NSPasteboard.withUniqueName(), second = NSPasteboard.withUniqueName()
         let root = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
@@ -193,7 +195,8 @@ final class HostSharingModelTests: XCTestCase {
     }
 
     func testBidirectionalFilesKeepBothNamesAndWaitForBothReceipts() async throws {
-        try await exercise([.sendFiles, .receiveFiles]) { model, local, _, peer, folder in
+        let hint = SharingDestinationHint()
+        try await exercise([.sendFiles, .receiveFiles], destination: hint) { model, local, _, peer, folder in
             let source = folder.appending(component: "Trail guide.pdf")
             let bytes = Data(repeating: 0x4e, count: 1_048_577)
             try bytes.write(to: source)
@@ -219,14 +222,18 @@ final class HostSharingModelTests: XCTestCase {
                 try SlowStorage(url: received, size: size, stage: .flush, pause: pause)
             }
             try await pause.waitUntilBlocked()
+            hint.record(.iPhoneReceived)
             XCTAssertGreaterThan(model.progress(for: outgoing), 0)
             XCTAssertEqual(model.outgoing?.state, .active)
+            XCTAssertEqual(model.outgoing?.sentDestinations, [])
             XCTAssertFalse(FileManager.default.fileExists(atPath: received.path))
             held = false
             pause.release()
             try await peer.inbox.take(.sent(sent))
             try await peer.inbox.take(.received(incoming))
             try await waitUntil { model.incoming?.state == .saved && model.outgoing?.state == .sent }
+            XCTAssertEqual(model.outgoing?.sentDestinations, [.iPhoneReceived])
+            XCTAssertEqual(model.incoming?.sentDestinations, [])
             XCTAssertEqual(model.incoming?.displayName, "Trail guide 2.pdf")
             XCTAssertTrue(try Data(contentsOf: folder.appending(path: "Daylight/Trail guide 2.pdf")) == bytes)
             XCTAssertEqual(try Data(contentsOf: saved), Data([42]))
@@ -247,6 +254,39 @@ final class HostSharingModelTests: XCTestCase {
         }
     }
 
+    func testOnlyConfirmedSendsShowTheReceivingFolderIncludingLegacyFallback() async throws {
+        let phone = "Files › Browse › On My iPhone › Daylight › Received"
+        let pad = "Files › Browse › On My iPad › Daylight › Received"
+        let mac = "Finder › Downloads › Daylight"
+        let cases: [(SharingDestination?, String, [String])] = [
+            (.iPhoneReceived, "iphone", [phone]), (.iPadReceived, "ipad", [pad]),
+            (.macDownloads, "mac", [mac]), (nil, "legacy", [phone, pad, mac])
+        ]
+        for (destination, name, paths) in cases {
+            let hint = destination.map { SharingDestinationHint($0) }
+            try await exercise([.sendFiles], destination: hint) { model, _, _, peer, folder in
+                let source = folder.appending(component: "Invoice 2041.pdf")
+                try Data([42]).write(to: source)
+                model.sendFile(source)
+                try await waitUntil { model.outgoing != nil }
+                let offer = try await peer.inbox.takeOffer(for: XCTUnwrap(model.outgoing).id, source: source, size: 1)
+                let saved = folder.appending(component: "peer.pdf")
+                try await peer.session.accept(offer) { try SharedFileDestination(url: saved, size: $0) }
+                try await waitUntil { model.outgoing?.state == .sent }
+                let file = try XCTUnwrap(model.outgoing)
+                XCTAssertEqual(file.sentDestinations.map(\.folderPath), paths)
+                let panel = HostSharingControls(model: model, deviceName: "Device 8EDF4A61")
+                    .frame(width: 472).padding(16).background(Color(nsColor: .windowBackgroundColor))
+                try renderHostView(panel, named: "sent-\(name)", width: 504, maxHeight: 275)
+                let compact = SharingTransferRow(model: model, file: file, deviceName: "Studio Mac")
+                    .frame(width: 326).background(Color(nsColor: .windowBackgroundColor))
+                try renderHostView(compact, named: "sent-\(name)-compact", width: 326, maxHeight: 200)
+                model.dismissTransfer(file.id)
+                XCTAssertNil(model.outgoing)
+            }
+        }
+    }
+
     func testCancellationAndDeclineAreScopedToOneFileDirection() async throws {
         try await exercise([.sendFiles, .receiveFiles]) { model, _, _, peer, folder in
             let source = folder.appending(component: "item")
@@ -264,6 +304,7 @@ final class HostSharingModelTests: XCTestCase {
             model.cancel(outgoing.id)
             try await peer.inbox.take(.cancelled(remote))
             try await waitUntil { model.outgoing?.state == .cancelled }
+            XCTAssertEqual(model.outgoing?.sentDestinations, [])
 
             let next = try await peer.session.prepareOffer(source)
             let withdrawn = try peer.session.offer(next)
@@ -313,6 +354,7 @@ final class HostSharingModelTests: XCTestCase {
             try renderHostView(row, named: "09-sending", width: 326, maxHeight: 90)
             try peer.session.decline(offer)
             try await waitUntil { model.outgoing?.state == .declined }
+            XCTAssertEqual(model.outgoing?.sentDestinations, [])
         }
     }
 }

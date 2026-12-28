@@ -425,6 +425,11 @@ the host. No item needs a separate confirmation.
   The receiving Mac saves it in `~/Downloads/Daylight`, keeps both copies
   on a name collision and leaves the file closed. If macOS asks, allow
   Downloads access. A shared or linked Daylight folder cannot be used.
+- Once the other device confirms the save, the sender shows the folder
+  under **Sent to**. On a Mac, open **Finder → Downloads → Daylight**.
+  On an iPhone or iPad, open **Files → Browse → On My iPhone** or
+  **On My iPad**, then **Daylight → Received**. If an older client
+  doesn't identify its folder, the hosting Mac lists all three paths.
 - Cancel a transfer or stop sharing on either Mac without ending the desktop.
   Reconnect to restart sharing. A failed sharing request leaves video running.
 

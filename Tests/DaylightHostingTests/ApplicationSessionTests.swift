@@ -175,6 +175,8 @@ final class ApplicationSessionTests: LoopbackTestCase {
                     try content.write(to: source)
                     sender.sendFile(source)
                     try await fixture.wait { recipient.incoming?.state == .saved && sender.outgoing?.state == .sent }
+                    XCTAssertEqual(sender.outgoing?.sentDestinations, [.macDownloads])
+                    XCTAssertEqual(recipient.incoming?.sentDestinations, [])
                     XCTAssertEqual(try Data(contentsOf: to.appending(path: "Daylight/Sample.txt")), content)
                 }
                 XCTAssertEqual(remoteBoard.changeCount, hostChange)

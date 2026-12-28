@@ -78,6 +78,24 @@ struct HostSharingControls: View {
     }
 }
 
+extension SharingDestination {
+    var folderPath: String {
+        switch self {
+        case .macDownloads: "Finder › Downloads › Daylight"
+        case .iPhoneReceived: "Files › Browse › On My iPhone › Daylight › Received"
+        case .iPadReceived: "Files › Browse › On My iPad › Daylight › Received"
+        }
+    }
+
+    fileprivate var deviceSymbol: String {
+        switch self {
+        case .macDownloads: "desktopcomputer"
+        case .iPhoneReceived: "iphone"
+        case .iPadReceived: "ipad"
+        }
+    }
+}
+
 @MainActor
 struct SharingTransferRow: View {
     @ObservedObject var model: HostSharingModel
@@ -127,9 +145,29 @@ struct SharingTransferRow: View {
                 Button("Cancel") { model.cancel(file.id) }
                     .accessibilityLabel("Cancel transfer of \(file.displayName)")
             } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { title; detail }.fixedSize(horizontal: true, vertical: false)
-                    VStack(alignment: .leading, spacing: 2) { title; detail }
+                VStack(alignment: .leading, spacing: 5) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { title; detail }.fixedSize(horizontal: true, vertical: false)
+                        VStack(alignment: .leading, spacing: 2) { title; detail }
+                    }
+                    let destinations = file.sentDestinations
+                    if destinations.count > 1 {
+                        Text("Find it on the receiving device")
+                            .font(.callout.weight(.medium))
+                            .padding(.top, 3)
+                    }
+                    ForEach(destinations, id: \.self) { destination in
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            Image(systemName: destinations.count > 1 ? destination.deviceSymbol : "folder")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Color.accentColor)
+                                .frame(width: 16)
+                                .accessibilityHidden(true)
+                            Text(verbatim: destination.folderPath)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityLabel(destination.folderPath.replacingOccurrences(of: " › ", with: ", "))
+                        }
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .help(file.displayName)
