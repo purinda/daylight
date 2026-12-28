@@ -3,81 +3,164 @@
 </h1>
 
 <p align="center">
-  <a href="https://github.com/purinda/daylight/releases/tag/v1.5.1"><img src="https://img.shields.io/badge/release-v1.5.1-117D87?logo=github&amp;logoColor=white" alt="Release 1.5.1"></a>
+  <a href="https://github.com/purinda/daylight/releases/tag/v1.5.1"><img src="https://img.shields.io/badge/release-v1.5.1-117D87?logo=github&amp;logoColor=white" alt="Mac release 1.5.1"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-176FA4?logo=apple&amp;logoColor=white" alt="macOS 14 or later">
   <img src="https://img.shields.io/badge/Apple%20silicon-arm64-245B73" alt="Apple silicon, arm64">
-  <a href="https://github.com/SunshineStream/Sunshine"><img src="https://img.shields.io/badge/host-Sunshine-CC603C" alt="Host running Sunshine"></a>
+  <a href="https://apps.apple.com/app/id6851637783"><img src="https://img.shields.io/badge/iOS%20%26%20iPadOS-18%2B-176FA4?logo=apple&amp;logoColor=white" alt="iOS and iPadOS 18 or later"></a>
 </p>
 
-<h2 align="center">Remote desktop for Mac and Sunshine</h2>
+<h2 align="center">Remote desktop for Mac, iPhone and iPad</h2>
 
 <p align="center">
-  Host your Mac or connect to another desktop with hardware-accelerated video, stereo audio and familiar Mac shortcuts.
+  Check on a build from your iPhone or finish a presentation on your iPad.<br>
+  Pair once at home and reach your Mac from another room or another country.
 </p>
 
 <h3 align="center">
-  <a href="https://github.com/purinda/daylight/releases/download/v1.5.1/Daylight-1.5.1-arm64.zip"><ins>Download Daylight 1.5.1</ins></a>
-  &nbsp;·&nbsp; <a href="#get-started"><ins>Get started →</ins></a>
+  <a href="https://github.com/purinda/daylight/releases/download/v1.5.1/Daylight-1.5.1-arm64.zip">Download for Mac</a>
+  · <a href="https://apps.apple.com/app/id6851637783">iPhone &amp; iPad</a>
 </h3>
 
 <p align="center">
-  <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/controls.jpg">
-    <img src="docs/screenshots/daylight.png" alt="An earlier Daylight build opens a saved computer, displays a remote text editor, reveals the previous session toolbar and shows two-way clipboard settings." width="100%">
-  </picture>
+  <a href="#get-started">Get started</a> ·
+  <a href="#connect-over-the-internet">Internet access</a> ·
+  <a href="#connect-from-another-mac">Mac to Mac</a> ·
+  <a href="#connect-to-sunshine">Sunshine</a> ·
+  <a href="#build-and-open">Build from source</a>
 </p>
 
 <p align="center">
-  <sub>15-second tour and screenshots from an earlier build · Sample computers and a simulated desktop with the previous toolbar</sub><br>
-  <a href="docs/screenshots/discover.jpg">Discovery</a> ·
-  <a href="docs/screenshots/computers.jpg">Computers</a> ·
-  <a href="docs/screenshots/desktop.jpg">Desktop</a> ·
-  <a href="docs/screenshots/controls.jpg">Session controls</a> ·
-  <a href="docs/screenshots/clipboard.jpg">Clipboard</a> ·
-  <a href="docs/screenshots/settings.jpg">Settings</a>
+  <a href="docs/screenshots/iphone-discover.jpg"><img src="docs/screenshots/iphone-discover.jpg" width="30%" alt="Daylight on iPhone finds Studio Mac under On this network with a Pair button."></a>
+  &nbsp;
+  <a href="docs/screenshots/iphone-pair.jpg"><img src="docs/screenshots/iphone-pair.jpg" width="30%" alt="The iPhone shows a four-digit PIN to enter on Studio Mac."></a>
+  &nbsp;
+  <a href="docs/screenshots/iphone-internet.jpg"><img src="docs/screenshots/iphone-internet.jpg" width="30%" alt="Away from home, Studio Mac appears online under On your account with a Connect button."></a>
 </p>
+
+<p align="center"><sub>Find your Mac, pair with a PIN and reconnect over the internet. iPhone screenshots use sample computers.</sub></p>
 
 ## Get started
 
-On an Apple silicon Mac running macOS 14 or later,
-[download the ZIP](https://github.com/purinda/daylight/releases/download/v1.5.1/Daylight-1.5.1-arm64.zip).
-Quit any earlier copy, unzip the download and move **Daylight** to Applications.
-Nerdstorm Pty Ltd signs this download with Developer ID and Apple has notarized it.
-If you used an earlier build, macOS may ask for permission to share your screen or control your Mac again.
+Install Daylight on the Mac you want to control and on the device you’ll use to control it.
 
-- **For iPhone and iPad**, turn on **Host This Mac** and pair on the same network.
-  The mobile client can receive stereo sound, copy text and send files in either
-  direction when the host allows it. Files sent to your Mac go to **Downloads → Daylight**.
+- **Mac** · [Download Daylight 1.5.1](https://github.com/purinda/daylight/releases/download/v1.5.1/Daylight-1.5.1-arm64.zip)
+  for an Apple silicon Mac running macOS 14 or later. Quit any earlier copy,
+  unzip the download and move **Daylight** to **Applications**. Nerdstorm Pty Ltd
+  signs the app and Apple notarises it.
+- **iPhone or iPad** · [Install Daylight from the App Store](https://apps.apple.com/app/id6851637783).
+  Requires iOS or iPadOS 18 or later. The Mac hosts the desktop.
 
-- **Between two Macs**, install Daylight on both and choose
-  [Host This Mac](#embedded-mac-host) on the Mac you want to control.
-  [Clipboard and file sharing](#mac-to-mac-sharing) work in both directions
-  without SSH.
-- **For [Sunshine](https://github.com/SunshineStream/Sunshine)**, start a host
-  with H.264 and an application named **Desktop**. [Add your computer](#add-a-computer)
-  and [pair with Sunshine](#pair-and-test-a-desktop), or select a saved computer
-  and click **Connect**. The [Sunshine clipboard](#shared-clipboard) uses SSH
-  for two-way text on Linux.
-
-[Release notes](https://github.com/purinda/daylight/releases/tag/v1.5.1) ·
+[Mac release notes](https://github.com/purinda/daylight/releases/tag/v1.5.1) ·
 [SHA-256 checksum](https://github.com/purinda/daylight/releases/download/v1.5.1/Daylight-1.5.1-arm64.zip.sha256) ·
-[Build from source](#build-and-open) · [Test results](docs/roadmap.md#validation-results)
+[iPhone and iPad source](https://github.com/purinda/daylight-ios) ·
+[DaylightKit](https://github.com/purinda/daylight-kit)
 
-[Direct connections and account discovery](docs/direct-connections.md) explains local pairing and how two signed-in devices find each other.
-The [network diagram](docs/direct-connections.md#how-a-client-device-reaches-a-mac) shows how a client device reaches a Mac from another network without port forwarding. Some networks prevent a direct connection.
+## Connect from iPhone or iPad
+
+### Pair on your local network
+
+**No account is needed.** Join the same trusted network on both devices.
+Your Mac can use Ethernet while your iPhone or iPad uses Wi-Fi.
+
+1. **On the Mac**, open **Host This Mac**, turn on **Show on Local Network**
+   and click **Start Hosting**. Allow screen recording and keyboard and mouse
+   control when prompted. If macOS restarts Daylight, click **Start Hosting** again.
+2. **On your iPhone or iPad**, tap **Continue** on first launch and allow
+   **Local Network** access. Under **On this network**, tap **Pair** beside
+   your Mac, then **Continue** to show a four-digit PIN.
+3. **On the Mac**, check the requesting device, enter the PIN within 90 seconds,
+   review its permissions and click **Pair & Allow**.
+4. **On your iPhone or iPad**, tap **Connect Now**. Next time, tap **Connect**
+   beside the Mac. Each device needs its own pairing.
+
+If your Mac is missing, check that it’s hosting and try **Enter Address…**
+with its local IP address. If the PIN expires, tap **Pair** again.
+You can reopen these steps in **Settings → Setup Guide**.
+
+### Connect over the internet
+
+**Pair locally before you leave.** Keep the Mac awake with the Daylight
+window open and hosting turned on.
+
+1. On the Mac, click **Sign in with Apple** in Daylight’s sidebar.
+2. On your iPhone or iPad, open Daylight’s **Settings**. Under **Connect from anywhere**,
+   tap **Sign in with Apple**. Use the same Apple Account on both devices.
+3. Test it on mobile data or a different Wi-Fi network. In Daylight, find
+   the Mac under **On your account** and tap **Connect**. At home, it may
+   appear only under **On this network**.
+
+Daylight uses your account to help the devices find each other. Your desktop,
+audio, input, clipboard and files travel directly between them over an encrypted
+connection. Some networks block direct connections. If the Mac is online but
+won’t connect, try a different network. [See how it works](docs/direct-connections.md#how-a-client-device-reaches-a-mac).
+
+### Control your Mac
+
+<p align="center">
+  <a href="docs/screenshots/iphone-desktop.jpg"><img src="docs/screenshots/iphone-desktop.jpg" width="47%" alt="The iPhone in landscape with the session toolbar open above the Mac desktop."></a>
+  &nbsp;
+  <a href="docs/screenshots/iphone-files.jpg"><img src="docs/screenshots/iphone-files.jpg" width="47%" alt="Clipboard and Files on iPhone showing a transfer in progress and a PDF saved in Finder, Downloads, Daylight."></a>
+</p>
+
+Daylight streams the desktop with stereo sound when the Mac allows audio.
+Tap the handle at the top of the screen to reveal the toolbar.
+
+- **Trackpad** lets you slide one finger to move the pointer and tap to click.
+  Switch to **Touch** to tap exactly where you want to click. In either mode,
+  drag with two fingers to scroll or tap with two fingers to right-click.
+- **Keyboard** opens the on-screen keyboard. On iPad, you can also use a
+  hardware keyboard, mouse or trackpad.
+- **Display** lets you [switch screens](#switching-displays-from-iphone-or-ipad)
+  when your Mac is sharing more than one display.
+
+### Share text and files
+
+Open **Clipboard & Files** during a session. When sharing is enabled, text
+you copy on the Mac is ready to paste on your iPhone or iPad. To send text
+back, copy it on your device and tap **Paste** in **Clipboard & Files**.
+
+To send a file up to 8 GB, tap **Send a File…** in **Clipboard & Files** on
+your iPhone or iPad. From your Mac, choose **Host This Mac → Send File…**.
+
+| Receiving device | Where to find the file |
+| --- | --- |
+| Mac | **Finder → Downloads → Daylight** |
+| iPhone | **Files → Browse → On My iPhone → Daylight → Received** |
+| iPad | **Files → Browse → On My iPad → Daylight → Received** |
+
+To change what a device can share, open **Host This Mac → Paired Devices…** on the Mac.
+
+## Connect from another Mac
+
+Install Daylight on both Macs. On the Mac you want to control, open
+**Host This Mac**, turn on **Show on Local Network** and click **Start Hosting**.
+On the other Mac, choose **Add Computer**, select the host and click **Add**,
+then **Pair**. Enter the PIN on the host, review access and click **Pair & Allow**.
+Click **Connect** on the other Mac.
+
+[Hosting and permissions](#embedded-mac-host) ·
+[Mac-to-Mac sharing](#mac-to-mac-sharing) ·
+[Internet access from a Mac](docs/direct-connections.md#sign-in-with-apple)
+
+## Connect to Sunshine
+
+On the same trusted network, you can also connect to a computer running
+[Sunshine](https://github.com/SunshineStream/Sunshine). Make sure it offers
+an app named **Desktop** and supports H.264.
+
+- **iPhone or iPad** · Tap **Pair** beside the computer under **On this network**.
+  Enter the code on Sunshine’s **PIN** page, then connect. Internet access
+  through a Daylight account, display switching and **Clipboard & Files**
+  require a Daylight Mac host.
+- **Mac** · [Add the computer](#add-a-computer) and [pair with Sunshine](#pair-and-test-a-desktop).
+  The Mac client also supports [two-way text with Linux over SSH](#shared-clipboard).
 
 ## New in 1.5.1
 
-After you send a file, Daylight shows where to find it on the receiving
-device. The folder appears under **Sent to** once the save is confirmed.
-
-- On another Mac, open **Finder → Downloads → Daylight**.
-- On iPhone or iPad, open **Files → Browse → On My iPhone** or **On My iPad**,
-  then **Daylight → Received**.
-
-Use Daylight 1.5.1 on both Macs or Daylight 1.1.1 on iPhone or iPad for
-a single folder path. If an older client can't identify its folder, the
-hosting Mac lists the possible locations. Files still go to the same folders.
+After the receiving device confirms a file is saved, the sender shows its
+folder under **Sent to**. Use Daylight 1.5.1 on both Macs or 1.5.1 on the
+Mac and 1.1.1 on iPhone or iPad for a single folder path. With older clients,
+the host may list several [possible locations](#share-text-and-files).
 
 ## Build and open
 
@@ -141,6 +224,9 @@ the [two-Mac test](#test-from-another-mac).
 
 ## Add a computer
 
+These steps are for the Mac client. On iPhone or iPad, use
+[On this network](#pair-on-your-local-network).
+
 1. In Daylight, choose **Add Computer** or press ⌘N.
    This starts Bonjour discovery for `_nvstream._tcp` on the local network.
    Allow local network access if macOS asks.
@@ -200,14 +286,17 @@ Mac. To revoke access, remove the Mac from Sunshine’s paired devices.
 
 After a session, Daylight keeps a small still image of the last display you
 viewed. The **Last session** preview is on by default for each paired
-computer. It can show sensitive content to anyone who can see the computer
-list on this Mac. It stays in this Mac’s local cache and never goes to the
-account service or your other clients.
+computer. Anyone who can see the computer list on this device may see
+sensitive content. The thumbnail stays in the device’s local cache.
 
-Select the computer and turn off **… → Remember Last Screen** to clear the
-thumbnail and stop saving it. Turning it back on takes effect on the next
-session. Forgetting or replacing the pairing clears the old image. If no
-picture arrived, the last good image stays unless access was revoked.
+To clear the thumbnail and stop saving it, turn off **Remember Last Screen**.
+
+- **iPhone or iPad** · Open **Settings → Paired Macs** and select the computer.
+- **Mac** · Select the computer and open the **…** menu.
+
+Turning it back on takes effect on the next session. Forgetting or
+replacing the pairing clears the old image. If no picture arrived, the
+last good image stays unless access was revoked.
 
 ## Sharper desktop text
 
@@ -234,6 +323,10 @@ See [picture settings](docs/desktop.md#picture-settings) for the starting
 bitrates and how Daylight adjusts them between sessions.
 
 ## Shared Clipboard
+
+This section covers the Mac client connected to Sunshine on Linux. For a
+Daylight host, see [iPhone and iPad sharing](#share-text-and-files) or
+[Mac-to-Mac sharing](#mac-to-mac-sharing).
 
 **Mac → remote desktop** uses ordinary Sunshine keyboard events by default.
 Select a US keyboard layout on the host, copy `actual` on the Mac, focus a
@@ -281,6 +374,10 @@ host key stay on this Mac. Reconnecting never transfers text by itself.
 
 ## Troubleshooting
 
+For iPhone and iPad, check [local pairing](#pair-on-your-local-network)
+or [internet access](#connect-over-the-internet). The checks below cover
+the Mac client and Sunshine.
+
 - For an empty list, check Sunshine is advertising on the same network.
   Guest Wi-Fi, VPNs and multicast filtering can hide Bonjour announcements.
   **Retry** restarts browsing. Manual entry is always available.
@@ -315,6 +412,8 @@ host key stay on this Mac. Reconnecting never transfers text by itself.
 
 ## Tests
 
+[See the release test results](docs/roadmap.md#validation-results).
+
 With the same Xcode environment, run
 
 ```sh
@@ -335,7 +434,8 @@ through Add, server lookup, saving, reopening and forgetting.
 ## Embedded Mac host
 
 **Host This Mac** runs inside Daylight and starts off. You can host one
-connection at a time. Keep Daylight open while you use the other Mac.
+connection at a time. Keep the Mac awake and Daylight open while you
+connect from an iPhone, iPad or another Mac.
 Only pair devices you trust. Their access stays in effect across sessions
 whenever hosting is on.
 
@@ -456,6 +556,28 @@ See the [architecture](docs/host-architecture.md) and
 [delivery checklist](docs/host-milestones.md).
 
 ## Mockups and plans
+
+<details>
+<summary>Earlier Mac app tour and screenshots</summary>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/controls.jpg">
+    <img src="docs/screenshots/daylight.png" alt="An earlier Daylight build opens a saved computer, displays a remote text editor, reveals the previous session toolbar and shows two-way clipboard settings." width="100%">
+  </picture>
+</p>
+
+<p align="center">
+  <sub>15-second tour and screenshots from an earlier build · Sample computers and a simulated desktop with the previous toolbar</sub><br>
+  <a href="docs/screenshots/discover.jpg">Discovery</a> ·
+  <a href="docs/screenshots/computers.jpg">Computers</a> ·
+  <a href="docs/screenshots/desktop.jpg">Desktop</a> ·
+  <a href="docs/screenshots/controls.jpg">Session controls</a> ·
+  <a href="docs/screenshots/clipboard.jpg">Clipboard</a> ·
+  <a href="docs/screenshots/settings.jpg">Settings</a>
+</p>
+
+</details>
 
 Open the [interactive mockups](docs/mockups/index.html) locally in a browser.
 The [computer picker](docs/mockups/01-hosts.png), [desktop controls](docs/mockups/02-desktop.png)

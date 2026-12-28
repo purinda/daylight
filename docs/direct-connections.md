@@ -1,27 +1,27 @@
 # Direct connections and account discovery
 
-Account-enabled builds let you find your own Macs with Sign in with Apple.
-Two paired Apple silicon Macs can open a direct desktop. After a signed
-invitation, the host checks the device's saved access. The Macs carry
-video, audio, input, clipboard and files on one authenticated QUIC
-connection. So far this has run only between two endpoints on one Mac.
-**Connect always tries the local network first.** When a saved Mac is
-unreachable locally, Daylight can offer a direct internet connection.
-You can use the local network while signed out. Existing saved computers,
-permissions and pairing keys are unchanged.
+You can connect to a Mac running Daylight from an iPhone, iPad or another
+Mac. Pair once on the same local network. Local connections work while
+signed out. For internet access, sign in with the same Apple Account in
+Daylight on both devices and keep the Mac awake and hosting.
+
+On iPhone or iPad, follow the [mobile setup guide](../README.md#connect-from-iphone-or-ipad).
+Away from home, tap **Connect** under **On your account**. On a Mac,
+**Connect** tries the local network first and can offer **Try Over the
+Internet** if the saved Mac is unreachable.
+
+For an internet connection, the host checks the signed invitation and the
+device's saved access. Video, audio, input, clipboard and files travel
+directly between the devices over one authenticated QUIC connection.
 
 ## How a client device reaches a Mac
 
 ![Network diagram of a client device and a Mac on different networks. Each sends out through its own router. A public STUN server tells each its own public address, and the Daylight coordinator passes a signed request and the reply between them over HTTPS. The two then open one encrypted link straight between them.](assets/direct-connection.svg)
 
-A client device is whatever you connect from: a Mac, an iPad or an iPhone.
-Only a Mac can use this route today. iPad and iPhone are to follow.
-
 **Neither side has to act as a public server, and neither router needs a
 forwarded port.** Both sides send outwards first. When they send to each
 other at the same moment, each router takes the other side's packets for
-replies and lets them in. This is called UDP hole punching. So far it has run
-only between two endpoints on one Mac, not across real routers.
+replies and lets them in. This is called UDP hole punching.
 
 | Part | What it has to allow |
 | --- | --- |
@@ -53,7 +53,10 @@ destination. The current path is IPv4 only. See the
 
 ## Sign in with Apple
 
-**Add Computer** sits below your saved computers. **Sign in with Apple**
+On iPhone and iPad, open **Settings → Connect from anywhere → Sign in with Apple**
+in Daylight. A nearby Mac may appear only under **On this network**.
+
+On Mac, **Add Computer** sits below your saved computers. **Sign in with Apple**
 appears at the bottom of the sidebar on an Apple silicon build with
 [the coordinator's address configured](distribution.md#coordinator-configuration).
 This address is part of the signed app. A runtime environment variable
@@ -62,7 +65,7 @@ cannot redirect an account-enabled app to another sign-in service.
 1. Sign in on each Mac with the same Apple Account. Daylight opens Apple's
    page in a private browser session. Cancel to stay signed out.
 2. Start Hosting on the host. Its name and host ID are visible to other
-   Macs signed in to this account. The signed-in Mac skips its own listing.
+   devices signed in to this account. The signed-in Mac skips its own listing.
 3. Pair once on the LAN using the existing PIN flow. Choose **Connect**
    to try the LAN first. Accept **Try Over the Internet** to attempt a
    direct connection if the local attempt fails.
@@ -109,9 +112,9 @@ visible, so an expired entry can remain on screen until their next refresh.
 
 ## Connect on the same network
 
-While hosting, a Mac also answers paired devices on its own network with no
-account, directory or coordinator. The Mac client doesn't use this yet. Its
-local connections still use GameStream.
+While hosting, a Mac also answers paired iPhones and iPads on its own network
+without an account, directory or coordinator. The Mac client still uses
+GameStream for local connections.
 
 1. The device signs a wake request with its pairing key, in a context used
    only for waking. The request names the host and carries a timestamp and a
@@ -518,9 +521,8 @@ opens a view-only desktop without changing the saved local endpoint.
   until the app restarts. The fix awaits a decision.
 - [x] Apply **Allowed Local IP** only on the LAN. A blocked device's
   invitation gets no response, so the device sees an unreachable host.
-- [ ] Check a connection on the same network between two devices. So far it
-  has run only on loopback, not through a real network interface, the macOS
-  firewall or Local Network access.
+- [x] Connect a physical iPhone to a Mac on the same Wi-Fi network and
+  over a separate 5G connection.
 - [ ] Test separate Macs and routers, blocked UDP, port-dependent NATs and
   the oldest supported macOS. The current IPv4 path has no relay fallback.
 - [ ] Measure sustained frame rate and latency across real networks.

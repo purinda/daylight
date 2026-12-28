@@ -128,5 +128,5 @@
   <text x="832" y="676">on the same network.</text>
 
   <path d="M24 698H1076" stroke="var(--line)" stroke-width="1.5"/>
-  <text class="middle" x="550" y="724">Tested between two endpoints on one Mac, not yet across real networks. iPad and iPhone can’t use this route yet.</text>
+  <text class="middle" x="550" y="724">Pair on the same network first. For internet access, sign in with the same Apple Account in Daylight on both devices.</text>
 </svg>
