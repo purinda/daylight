@@ -559,3 +559,16 @@ Both ends hold input until the client decodes that frame or a newer one.
 The host then reopens the input device on the new display only if control
 was already authorised. A missing confirmation ends the session after
 six seconds. The client also ends an unanswered handoff after eight seconds.
+
+## File destination
+
+After PLAY, a client allowed to receive files can send one optional media
+message on the ordered control stream. Its three bytes are version 1,
+kind 15 and a folder code. Code 1 means Downloads/Daylight on Mac. Codes
+2 and 3 mean Daylight/Received in Files on iPhone and iPad respectively.
+
+The host keeps the first valid hint for this desktop only. It can arrive
+after the separate sharing stream opens. The sender uses it for guidance
+only after the receiver confirms the save. Older hosts ignore the message
+and older clients leave the destination unknown. The message carries no
+path or filename and has no effect on permissions or transfer receipts.

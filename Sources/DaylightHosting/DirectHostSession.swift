@@ -65,6 +65,7 @@ final class DirectHostSession: @unchecked Sendable {
 
     /// The verified pairing certificate of the controller.
     let peer: Data
+    let destinationHint = SharingDestinationHint()
     private let link: DirectSession
     private let queue = DispatchQueue(label: "app.daylight.direct.host", qos: .userInteractive)
     private let queueKey = DispatchSpecificKey<Bool>()
@@ -193,6 +194,10 @@ final class DirectHostSession: @unchecked Sendable {
             // and nothing is kept to replay later.
             break
         case .success(.media(let message)) where phase == .starting || phase == .running:
+            if let destination = SharingDestination(wire: message) {
+                if admission?.reply.sharing.contains(.sendFiles) == true { destinationHint.record(destination) }
+                return
+            }
             #if DEBUG || DAYLIGHT_HOST_METRICS
             if let metrics = channel.hostMetrics, let ms = DirectHostMetrics.recoveryMilliseconds(message) {
                 metrics.recovered(milliseconds: ms)

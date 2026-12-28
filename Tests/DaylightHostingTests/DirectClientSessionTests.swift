@@ -201,6 +201,30 @@ final class DirectClientSessionTests: LoopbackTestCase {
         }
     }
 
+    func testMacAdvertisesDownloadsAfterPlayOnlyWhenReceivingFiles() async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        let (client, peer) = try await pairDirectClient(hosting.run)
+        for receive in [true, false] {
+            var launch = request
+            launch.sharing = receive ? [.sendFiles, .receiveFiles] : [.sendFiles]
+            let session = try await DirectClientSession.launch(launch, over: link(hosting.run, client, peer),
+                                                               media: FakeClientMediaFactory().factory)
+            try session.play(video: { _, _ in true }, ended: { _ in })
+            let remote = try await SharingSession.connect(direct: session, grants: launch.sharing)
+            defer { remote.stop() }
+            // Input travels on the same ordered stream as the hint.
+            let before = hosting.input.count
+            XCTAssertTrue(session.send(input: keyA))
+            try await wait { hosting.input.count > before && hosting.run.sharing() != nil }
+            let local = try XCTUnwrap(hosting.run.sharing())
+            XCTAssertEqual(local.destination, receive ? .macDownloads : nil)
+            XCTAssertEqual(remote.destination, .macDownloads)
+            session.stop()
+            try await wait { await hosting.run.activity()?.session == nil }
+        }
+    }
+
     func testAClosingLinkEndsWithTheHostsReasonRatherThanAMediaFailure() async throws {
         let hosting = try await startHosting()
         defer { hosting.host.stop() }

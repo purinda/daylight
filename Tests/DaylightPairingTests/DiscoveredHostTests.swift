@@ -50,7 +50,7 @@ final class DiscoveredHostTests: XCTestCase {
                     fields = "<\(flag)>1</\(flag)><sessionUrl0>\(streamURL)</sessionUrl0>\(inputField)"
                 case "/daylight-share":
                     let uuid = try XCTUnwrap(launchID.withLock { $0 })
-                    XCTAssertEqual(query, "version=1&launch=\(uuid)")
+                    XCTAssertEqual(query, "version=1&launch=\(uuid)&destination=macDownloads")
                     let ticket = Data(repeating: 3, count: 32).base64EncodedString()
                     fields = "<version>1</version><port>49110</port><launch>\(uuid)</launch><binding>\(ticket)</binding>"
                 default:

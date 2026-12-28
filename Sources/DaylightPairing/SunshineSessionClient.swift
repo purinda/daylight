@@ -310,7 +310,10 @@ extension SunshineSessionClient {
         // Reuse the public GameStream request UUID, never any launch key.
         // A delayed request cannot select a later stream of the same peer.
         let launch = request.launchID.queryValue
-        let ticketReply = try await send(http, "/daylight-share", "version=1&launch=\(launch)", 5)
+        // Only an authenticated Daylight host receives this optional folder
+        // hint. Earlier hosts read just the version and launch ID.
+        let query = "version=1&launch=\(launch)&destination=macDownloads"
+        let ticketReply = try await send(http, "/daylight-share", query, 5)
         try Task.checkCancellation()
         guard ticketReply.authenticatedPeer == address else { throw SessionError.invalidResponse }
         let reply = try SunshineResponse(ticketReply.body)

@@ -40,6 +40,7 @@ final class SharingSession: @unchecked Sendable {
     private let reads = DispatchQueue(label: "app.daylight.sharing.reads", qos: .utility)
     private let writes = DispatchQueue(label: "app.daylight.sharing.writes", qos: .utility)
     private let engine: SharingProtocol
+    private let destinationHint: SharingDestinationHint?
     private let hostCleanup: DispatchGroup?
     private let didClose: (SharingSession) -> Void
     private let sessionID = UUID()
@@ -86,11 +87,13 @@ final class SharingSession: @unchecked Sendable {
     private var watchdog: DispatchSourceTimer?
 
     init(queue: DispatchQueue, pipe: SharingChannel, engine: SharingProtocol,
+         destination: SharingDestinationHint? = nil,
          hostCleanup: DispatchGroup? = nil,
          now: @escaping HostRuntime.Clock = { .now }, didClose: @escaping (SharingSession) -> Void = { _ in }) {
         self.queue = queue
         self.pipe = pipe
         self.engine = engine
+        destinationHint = engine.permissions.contains(.sendFiles) ? destination : nil
         self.hostCleanup = hostCleanup
         self.didClose = didClose
         self.now = now
@@ -108,6 +111,9 @@ final class SharingSession: @unchecked Sendable {
     }
 
     var permissions: SharingPermissions { queue.sync { pipe.isReady ? engine.permissions : [] } }
+
+    /// Read when a file has been committed. Older clients send no hint.
+    var destination: SharingDestination? { destinationHint?.value }
 
     /// Poll only for visible transfers. Keep per-chunk updates off the
     /// event stream and count only bytes written by the receiving peer.

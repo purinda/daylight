@@ -663,6 +663,13 @@ before opening or replacing a listener. The client requires an identical
 The certificate, local decision, live stream and single-use ticket are
 still required. No media key or ticket goes into this query.
 
+Mac clients include the optional field `destination=macDownloads` on the
+authenticated ticket request. The host binds this folder hint to that
+ticket alone. Missing and unknown values leave the destination unspecified.
+The hint only helps the sender locate a completed transfer and never selects
+a path or changes permissions. [Direct desktops](direct-connections.md#file-destination)
+carry an equivalent hint on their own control stream.
+
 For example, a controller can resume while an old request is still
 waiting for HTTPS. Even though the certificate and address are unchanged,
 the old request cannot replace the new invitation or use its grants.

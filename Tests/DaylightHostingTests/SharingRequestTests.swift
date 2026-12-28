@@ -4,6 +4,38 @@ import XCTest
 @testable import DaylightPairing
 
 extension LoopbackStreamTests {
+    func testFileDestinationBelongsOnlyToTheTicketUsedForSharing() async throws {
+        let store = IsolatedPairings()
+        let (host, run, endpoint, client, peer) = try await pairedHost(sharing: true, store: store)
+        defer { host.stop() }
+        for field in [nil, "unknown", "macDownloads"] as [String?] {
+            let controller = SunshineSessionClient(store: store) { http, path, query, timeout in
+                guard path == "/daylight-share" else {
+                    return try await http.reply(path, query: query, timeout: timeout)
+                }
+                let suffix = field.map { "&destination=\($0)" } ?? ""
+                let changed = query.replacingOccurrences(of: "&destination=macDownloads", with: suffix)
+                return try await http.reply(path, query: changed, timeout: timeout)
+            }
+            try run.authorize(peer, .synthetic, [.sendFiles])
+            let launch = try await client.launchDesktop(id: run.id, endpoint: endpoint, width: 1280,
+                                                        height: 720, fps: 60, bitrateKbps: 15_000)
+            try await receivePictures(launch, from: host) {
+                let request = try XCTUnwrap(launch.sharingRequest)
+                // Retiring a ticket also retires its destination.
+                _ = try await client.sharingInvitation(for: request)
+                let ticket = try await controller.sharingInvitation(for: request)
+                let remote = try await SharingSession.connect(ticket, grants: [.receiveFiles])
+                defer { remote.stop() }
+                let local = try XCTUnwrap(run.sharing())
+                XCTAssertEqual(local.permissions, [.sendFiles])
+                XCTAssertEqual(local.destination, field == "macDownloads" ? .macDownloads : nil)
+                XCTAssertNil(remote.destination, "The client cannot send files")
+            }
+            try await expectDisconnect(host)
+        }
+    }
+
     func testDesktopStillStreamsWithoutAUsableLaunchIdentifier() async throws {
         let store = IsolatedPairings()
         let (host, run, endpoint, _, peer) = try await pairedHost(sharing: true, store: store)

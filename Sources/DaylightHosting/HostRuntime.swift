@@ -187,7 +187,8 @@ final class HostRuntime: @unchecked Sendable {
             rtsp = streaming ? try RTSPListener(queue: queue, network: network) : nil
             https = try ControlListener(queue: queue, network: network, identity: pairing.identity,
                                         verify: pairing.permitsTLS, pendingShare: { [weak gate] der, fields, source in
-                gate?.request(for: der, source: source, version: fields["version"], launchID: fields["launch"])
+                gate?.request(for: der, source: source, version: fields["version"], launchID: fields["launch"],
+                              destination: fields["destination"] == "macDownloads" ? .macDownloads : nil)
             }, handle: handle)
             http = try ControlListener(queue: queue, network: network, identity: nil, verify: { _ in false }, pendingPIN: {
                 [weak pairing] fields, source in pairing?.waitForPIN(fields, queue: queue, source: source)
@@ -728,6 +729,7 @@ final class HostRuntime: @unchecked Sendable {
                       service.direct === session, service.current?.id == id,
                       let gate = service.sharing else { return stream.forceCancel() }
                 gate.bindDirect(owner: session.peer, launchID: launchID,
+                                destination: session.destinationHint,
                                 pipe: SharingPipe.established(stream, queue: queue))
             }
         }

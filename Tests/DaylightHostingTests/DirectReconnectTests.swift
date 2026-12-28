@@ -58,6 +58,37 @@ final class DirectReconnectTests: LoopbackTestCase {
         XCTAssertFalse(hosting.run.sharing() === oldSharing, "The new desktop kept the old desktop's sharing")
     }
 
+    func testFileDestinationIsOptionalBoundToOneLinkAndMayArriveAfterSharing() async throws {
+        let hosting = try await startHosting()
+        defer { hosting.host.stop() }
+        let (_, peer) = try await pairDirectClient(hosting.run)
+        var launch = request
+        launch.sharing.insert(.receiveFiles)
+        for (code, expected) in [(UInt8(2), SharingDestination.iPhoneReceived), (3, .iPadReceived)] {
+            let (_, controller) = try await connect(hosting.run, peer)
+            defer { controller.close() }
+            controller.send(.launch(launch))
+            let reply = try await controller.next()
+            XCTAssertTrue(reply.isLaunched)
+            controller.send(.media(Data([1, 15, 1]))) // Too early.
+            controller.send(.play)
+            let pipe = try await bindSharing(controller, on: hosting.run)
+            defer { pipe.stop() }
+            let local = try XCTUnwrap(hosting.run.sharing())
+            XCTAssertNil(local.destination, "An older client has no hint, even on reconnect")
+            for invalid in [[1, 15], [1, 15, 0], [1, 15, 4], [1, 15, 1, 0], [2, 15, 1]] as [[UInt8]] {
+                controller.send(.media(Data(invalid)))
+            }
+            try await controller.settle()
+            XCTAssertNil(local.destination)
+            controller.send(.media(Data([1, 15, code])))
+            controller.send(.media(Data([1, 15, 1]))) // Cannot overwrite the first valid hint.
+            try await controller.settle()
+            XCTAssertEqual(local.destination, expected)
+            XCTAssertEqual(local.permissions, HostAccess.all.sharing)
+        }
+    }
+
     func testTheNewLinksLaunchIsNeverBusyWhileTheDevicesOldDesktopStops() async throws {
         let hosting = try await startHosting()
         defer { hosting.host.stop() }

@@ -108,7 +108,7 @@ struct DirectLaunchReply: Equatable, Sendable {
 
     let media: DirectMediaConfiguration
     let inputAllowed: Bool
-    /// Negotiated directions, relative to the client.
+    /// The host's own directions. Sharing binds only the directions both endpoints allow.
     let sharing: SharingPermissions
 
     var wire: Data {

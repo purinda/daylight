@@ -28,7 +28,7 @@ final class SharingInvitationTests: XCTestCase {
                 return SunshineHTTP.Reply(body: data, authenticatedPeer: http.trust == nil ? nil : DaylightIPv4(endpoint.host))
             }
             XCTAssertEqual(path, "/daylight-share")
-            XCTAssertEqual(query, "version=1&launch=\(launch)")
+            XCTAssertEqual(query, "version=1&launch=\(launch)&destination=macDownloads")
             XCTAssertNotNil(http.trust)
             XCTAssertEqual(verifiedIP, endpoint.host)
             let ticket = Data(repeating: 7, count: 32).base64EncodedString()

@@ -54,6 +54,7 @@ final class DirectClientSession: @unchecked Sendable {
     private let link: DirectSession
     private let queue: DispatchQueue
     private let channel: DirectControlChannel
+    private let receivesFiles: Bool
     private let makeMedia: DirectClientMediaFactory
     private let accepting = OSAllocatedUnfairLock(initialState: false)
     private var phase = Phase.launched
@@ -69,11 +70,12 @@ final class DirectClientSession: @unchecked Sendable {
     }
 
     private init(link: DirectSession, queue: DispatchQueue, channel: DirectControlChannel,
-                 reply: DirectLaunchReply, media: @escaping DirectClientMediaFactory) {
+                 request: DirectLaunchRequest, reply: DirectLaunchReply, media: @escaping DirectClientMediaFactory) {
         self.link = link
         self.queue = queue
         self.channel = channel
         self.reply = reply
+        receivesFiles = request.sharing.contains(.receiveFiles) && reply.sharing.contains(.sendFiles)
         makeMedia = media
     }
 
@@ -120,7 +122,8 @@ final class DirectClientSession: @unchecked Sendable {
             link.stop()
             throw error
         }
-        let session = DirectClientSession(link: link, queue: queue, channel: channel, reply: reply, media: media)
+        let session = DirectClientSession(link: link, queue: queue, channel: channel,
+                                          request: request, reply: reply, media: media)
         queue.async { router.attach(session) }
         return session
     }
@@ -156,6 +159,7 @@ final class DirectClientSession: @unchecked Sendable {
             phase = .playing
             receiver.start()
             channel.send(.play)
+            if receivesFiles { channel.send(.media(SharingDestination.macDownloads.wire)) }
             accepting.withLock { $0 = reply.inputAllowed }
         }
     }
